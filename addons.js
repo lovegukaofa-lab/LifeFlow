@@ -474,20 +474,18 @@ window.saveBioProfile = function() {
   document.getElementById('bioProfileModal').style.display = 'none';
 };
 
-// แสดงรูปโปรไฟล์ + ไบโอสั้นๆ บนการ์ดหน้าหลักอัตโนมัติ
-const _prevRenderDashBio = window.renderDashboard;
-window.renderDashboard = function() {
-  _prevRenderDashBio();
-  const hpBar = document.getElementById('hpBar') || document.querySelector('[style*="หลอดเลือดวินัย"]')?.parentElement;
-  const profileCard = document.querySelector('.card') || document.getElementById('examDisplay')?.parentElement?.previousElementSibling;
-  if (!profileCard) return;
+// แสดงรูปโปรไฟล์ + ไบโอสั้นๆ บนหน้าหลักอัตโนมัติ (เกาะตำแหน่งจาก widgetBox ชัวร์ 100%)
+function injectBioMiniHeader() {
+  if (!currentUser) return;
+  const widgetBox = document.getElementById('addonWidgetBox');
+  if (!widgetBox) return;
 
   let headerBox = document.getElementById('bioMiniHeader');
   if (!headerBox) {
     headerBox = document.createElement('div');
     headerBox.id = 'bioMiniHeader';
-    headerBox.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid #1e293b;';
-    profileCard.insertBefore(headerBox, profileCard.firstChild);
+    headerBox.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;padding:10px 12px;border-radius:12px;background:#0f172a;border:1px solid #1e293b;';
+    widgetBox.parentNode.insertBefore(headerBox, widgetBox);
   }
 
   const bio = currentUser.bioData || { quote: 'วินัยสร้างอิสระ เป้าหมายคือเกรดนิยม', major: 'สาขาการบัญชี' };
@@ -503,7 +501,13 @@ window.renderDashboard = function() {
         <div style="font-size:12px;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">"${bio.quote || 'กดแก้ไขไบโอเพื่อเพิ่มคติเตือนใจ'}"</div>
       </div>
     </div>
-    <button onclick="openBioModal()" class="btn btn-sm" style="background:#1e293b;border:1px solid #334155;color:#e2e8f0;flex-shrink:0;">หน้าไบโอ</button>
+    <button onclick="openBioModal()" class="btn btn-sm" style="background:#10b981;color:#020617;font-weight:bold;flex-shrink:0;">หน้าไบโอ</button>
   `;
+}
+
+const _prevRenderDashBio = window.renderDashboard;
+window.renderDashboard = function() {
+  if (_prevRenderDashBio) _prevRenderDashBio();
+  injectBioMiniHeader();
 };
-if (currentUser) renderAll();
+if (currentUser) injectBioMiniHeader();
