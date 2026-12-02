@@ -373,3 +373,137 @@ window.renderDashboard = function() {
 };
 if (currentUser) renderAll();
 
+/* === 6. หน้าไบโอ & รูปโปรไฟล์ (PROFILE BIO & AVATAR) === */
+window.openBioModal = function() {
+  let modal = document.getElementById('bioProfileModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'bioProfileModal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.92);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;';
+    document.body.appendChild(modal);
+  }
+
+  const bio = currentUser.bioData || { quote: 'วินัยสร้างอิสระ เป้าหมายคือเกรดนิยม', major: 'สาขาการบัญชี', goal: 'ไม่ติด F และเก็บ A ให้ได้มากที่สุด' };
+  const avatarSrc = currentUser.avatar || '';
+  const totalClasses = (currentUser.items || []).filter(i => i.type === 'class').length;
+  const totalDone = (currentUser.items || []).filter(i => i.done).length;
+
+  modal.innerHTML = `
+    <div style="background:#0f172a;border:1px solid #334155;border-radius:16px;width:100%;max-width:400px;padding:20px;color:#fff;position:relative;max-height:90vh;overflow-y:auto;">
+      <button onclick="document.getElementById('bioProfileModal').style.display='none'" style="position:absolute;top:14px;right:14px;background:#ef4444;color:#fff;border:none;border-radius:8px;padding:5px 10px;font-weight:bold;cursor:pointer;">ปิด</button>
+      
+      <div style="text-align:center;margin-bottom:16px;">
+        <div style="position:relative;width:96px;height:96px;margin:0 auto 10px;">
+          ${avatarSrc 
+            ? `<img id="bioAvatarPreview" src="${avatarSrc}" style="width:96px;height:96px;border-radius:50%;object-fit:cover;border:3px solid #10b981;">`
+            : `<div id="bioAvatarPreview" style="width:96px;height:96px;border-radius:50%;background:#064e3b;border:3px solid #10b981;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:bold;color:#34d399;">${(currentUser.name || 'U')[0]}</div>`
+          }
+          <label for="avatarUploadInput" style="position:absolute;bottom:0;right:0;background:#10b981;color:#020617;font-size:11px;font-weight:bold;padding:4px 8px;border-radius:99px;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,0.5);">เปลี่ยนรูป</label>
+          <input type="file" id="avatarUploadInput" accept="image/*" style="display:none;" onchange="handleAvatarUpload(event)">
+        </div>
+        <h3 style="margin:0;font-size:18px;color:#fff;">${currentUser.name}</h3>
+        <div style="font-size:12px;color:#34d399;margin-top:2px;">แต้มสะสม: ${currentUser.points} pts | HP: ${currentUser.hp}%</div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px;text-align:center;">
+        <div style="background:#020617;border:1px solid #1e293b;padding:8px;border-radius:10px;">
+          <div style="font-size:11px;color:#94a3b8;">วิชาที่ลงเรียน</div>
+          <div style="font-size:16px;font-weight:bold;color:#10b981;">${totalClasses} วิชา</div>
+        </div>
+        <div style="background:#020617;border:1px solid #1e293b;padding:8px;border-radius:10px;">
+          <div style="font-size:11px;color:#94a3b8;">ภารกิจที่สำเร็จ</div>
+          <div style="font-size:16px;font-weight:bold;color:#3b82f6;">${totalDone} รายการ</div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:10px;font-size:13px;">
+        <div>
+          <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:4px;">คณะ / สาขา / ชั้นปี</label>
+          <input id="bioMajorInput" type="text" value="${bio.major}" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;">
+        </div>
+        <div>
+          <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:4px;">เป้าหมายเทอมนี้ (Goal)</label>
+          <input id="bioGoalInput" type="text" value="${bio.goal}" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;">
+        </div>
+        <div>
+          <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:4px;">ไบโอ / คติเตือนใจ (Bio)</label>
+          <textarea id="bioQuoteInput" rows="2" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;resize:none;">${bio.quote}</textarea>
+        </div>
+        <button onclick="saveBioProfile()" style="background:#10b981;color:#020617;font-weight:bold;border:none;padding:10px;border-radius:10px;cursor:pointer;margin-top:4px;">บันทึกข้อมูลไบโอ</button>
+      </div>
+    </div>
+  `;
+  modal.style.display = 'flex';
+};
+
+window.handleAvatarUpload = function(e) {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function(ev) {
+    const img = new Image();
+    img.onload = function() {
+      const canvas = document.createElement('canvas');
+      const size = 250;
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const minSide = Math.min(img.width, img.height);
+      const sx = (img.width - minSide) / 2;
+      const sy = (img.height - minSide) / 2;
+      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+      currentUser.avatar = canvas.toDataURL('image/jpeg', 0.8);
+      saveCurrentUser();
+      openBioModal();
+      renderAll();
+    };
+    img.src = ev.target.result;
+  };
+  reader.readAsDataURL(file);
+};
+
+window.saveBioProfile = function() {
+  currentUser.bioData = {
+    major: document.getElementById('bioMajorInput').value.trim(),
+    goal: document.getElementById('bioGoalInput').value.trim(),
+    quote: document.getElementById('bioQuoteInput').value.trim()
+  };
+  saveCurrentUser();
+  renderAll();
+  alert('บันทึกหน้าไบโอและโปรไฟล์เรียบร้อย!');
+  document.getElementById('bioProfileModal').style.display = 'none';
+};
+
+// แสดงรูปโปรไฟล์ + ไบโอสั้นๆ บนการ์ดหน้าหลักอัตโนมัติ
+const _prevRenderDashBio = window.renderDashboard;
+window.renderDashboard = function() {
+  _prevRenderDashBio();
+  const hpBar = document.getElementById('hpBar') || document.querySelector('[style*="หลอดเลือดวินัย"]')?.parentElement;
+  const profileCard = document.querySelector('.card') || document.getElementById('examDisplay')?.parentElement?.previousElementSibling;
+  if (!profileCard) return;
+
+  let headerBox = document.getElementById('bioMiniHeader');
+  if (!headerBox) {
+    headerBox = document.createElement('div');
+    headerBox.id = 'bioMiniHeader';
+    headerBox.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid #1e293b;';
+    profileCard.insertBefore(headerBox, profileCard.firstChild);
+  }
+
+  const bio = currentUser.bioData || { quote: 'วินัยสร้างอิสระ เป้าหมายคือเกรดนิยม', major: 'สาขาการบัญชี' };
+  const avatarHtml = currentUser.avatar
+    ? `<img src="${currentUser.avatar}" style="width:46px;height:46px;border-radius:50%;object-fit:cover;border:2px solid #10b981;flex-shrink:0;">`
+    : `<div style="width:46px;height:46px;border-radius:50%;background:#064e3b;border:2px solid #10b981;display:flex;align-items:center;justify-content:center;font-weight:bold;color:#34d399;flex-shrink:0;">${(currentUser.name || 'U')[0]}</div>`;
+
+  headerBox.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+      ${avatarHtml}
+      <div style="min-width:0;">
+        <div style="font-size:11px;color:#34d399;font-weight:bold;">${bio.major || 'นักสู้ชีวิต'}</div>
+        <div style="font-size:12px;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">"${bio.quote || 'กดแก้ไขไบโอเพื่อเพิ่มคติเตือนใจ'}"</div>
+      </div>
+    </div>
+    <button onclick="openBioModal()" class="btn btn-sm" style="background:#1e293b;border:1px solid #334155;color:#e2e8f0;flex-shrink:0;">หน้าไบโอ</button>
+  `;
+};
+if (currentUser) renderAll();
