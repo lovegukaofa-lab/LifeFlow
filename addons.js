@@ -719,85 +719,151 @@ function createFloatingMusicWidget() {
 }
 
 createFloatingMusicWidget();
-/* === 8. ระบบเพิ่มเพื่อน & จัดอันดับ (FRIENDS & LEADERBOARD IN MENU) === */
-// 1. สร้างรหัสโปรไฟล์สำหรับส่งให้เพื่อนแอด
-window.generateMyFriendCode = function() {
-  if (!currentUser) return '';
-  const bio = currentUser.bioData || { major: 'นักสู้ชีวิต', quote: 'วินัยสร้างอิสระ' };
-  const classes = (currentUser.items || []).filter(i => i.type === 'class');
+  /* === 8. ระบบเซิร์ฟเวอร์กลาง & แอดเพื่อนแบบเรียลไทม์ (FIREBASE CLOUD SYNC & REAL-TIME FRIENDS) === */
+const FIREBASE_DB_URL = 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+
+// แปลงชื่อ ID ให้ปลอดภัยสำหรับใช้เป็น Key ใน Firebase
+function safeCloudKey(str) {
+  return encodeURIComponent(String(str || '').trim().toLowerCase()).replace(/\./g, '%2E');
+}
+
+// 1. บันทึกข้อมูลขึ้น Cloud อัตโนมัติทุกครั้งที่ saveCurrentUser() ทำงาน
+const _origSaveCurrentUserCloud = window.saveCurrentUser;
+window.saveCurrentUser = function() {
+  if (_origSaveCurrentUserCloud) _origSaveCurrentUserCloud();
+  if (!currentUser || !currentUser.id) return;
+
+  const key = safeCloudKey(currentUser.id);
   const payload = {
-    id: currentUser.id || currentUser.name,
-    name: currentUser.name || 'ผู้กล้าหนี F',
-    points: currentUser.points || 0,
-    hp: currentUser.hp ?? 100,
-    major: bio.major || '',
-    quote: bio.quote || '',
-    classCount: classes.length,
-    updatedAt: new Date().toLocaleDateString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+    ...currentUser,
+    lastSyncAt: new Date().toLocaleDateString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
   };
-  const jsonStr = JSON.stringify(payload);
-  return 'LF-' + btoa(unescape(encodeURIComponent(jsonStr)));
+
+  fetch(`${FIREBASE_DB_URL}/users/${key}.json`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }).catch(() => {});
 };
 
-// 2. คัดลอกรหัสของตัวเอง
-window.copyMyFriendCode = function() {
-  const code = generateMyFriendCode();
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(code).then(() => alert('คัดลอกรหัสเพื่อนของคุณแล้ว! ส่งให้เพื่อนวางเพื่อแอดได้เลย'));
-  } else {
-    const inp = document.getElementById('myFriendCodeInput');
-    if (inp) { inp.select(); document.execCommand('copy'); alert('คัดลอกรหัสเพื่อนแล้ว!'); }
+// 2. เชื่อมระบบสมัครสมาชิก & ล็อกอินข้ามเครื่องเข้ากับ Firebase
+(function hookCloudAuthSystem() {
+  // จับปุ่มกด Login / Register บนหน้าล็อกอิน
+  document.addEventListener('click', async function(e) {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    const txt = btn.textContent || '';
+
+    // กรณีกดปุ่มเข้าสู่ระบบ (Login)
+    if (txt.includes('เข้าสู่ระบบ') || txt.includes('Login')) {
+      const inputs = Array.from(document.querySelectorAll('input')).filter(i => i.offsetParent !== null && (i.type === 'text' || i.type === 'password'));
+      if (inputs.length >= 2) {
+        const rawId = inputs[0].value.trim();
+        const rawPass = inputs[1].value.trim();
+        if (!rawId || !rawPass) return;
+
+        // เช็กในเครื่องก่อน ถ้าไม่มีให้ดึงจาก Cloud ทันที
+        const localUsers = JSON.parse(localStorage.getItem('lf_users') || '{}');
+        if (!localUsers[rawId]) {
+          e.preventDefault();
+          e.stopPropagation();
+          const origLabel = btn.textContent;
+          btn.textContent = 'กำลังตรวจสอบบน Cloud...';
+          btn.disabled = true;
+
+          try {
+            const res = await fetch(`${FIREBASE_DB_URL}/users/${safeCloudKey(rawId)}.json`);
+            const cloudUser = await res.json();
+            if (cloudUser && cloudUser.password === rawPass) {
+              localUsers[rawId] = cloudUser;
+              localStorage.setItem('lf_users', JSON.stringify(localUsers));
+              localStorage.setItem('lf_current_user', rawId);
+              alert(`ดึงข้อมูลบัญชี "${cloudUser.name}" จาก Cloud สำเร็จ!`);
+              location.reload();
+              return;
+            } else if (cloudUser) {
+              alert('รหัสผ่านไม่ถูกต้อง (Cloud)');
+            } else {
+              alert('ไม่พบบัญชีนี้ทั้งในเครื่องและบน Cloud กรุณากดสมัครสมาชิกก่อน');
+            }
+          } catch (err) {
+            alert('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์กลางได้ กรุณาเช็กอินเทอร์เน็ต');
+          } finally {
+            btn.textContent = origLabel;
+            btn.disabled = false;
+          }
+        }
+      }
+    }
+  }, true);
+
+  // ซิงค์บัญชีที่ล็อกอินอยู่ปัจจุบันขึ้น Cloud ทันทีที่เปิดแอป
+  if (typeof currentUser !== 'undefined' && currentUser && currentUser.id) {
+    setTimeout(() => { window.saveCurrentUser(); }, 1000);
   }
-};
+})();
 
-// 3. แอดเพื่อน หรือ อัปเดตข้อมูลเพื่อนจากรหัส
-window.addFriendByCode = function() {
-  const input = document.getElementById('friendCodePasteInput');
-  const raw = (input?.value || '').trim();
-  if (!raw) return alert('กรุณาวางรหัสเพื่อนก่อนกดแอด');
+// 3. ค้นหาและแอดเพื่อนจากชื่อ ID หรือ ชื่อแสดงผล บน Cloud
+window.searchAndAddCloudFriend = async function() {
+  const inp = document.getElementById('cloudFriendSearchInput');
+  const btn = document.getElementById('cloudFriendSearchBtn');
+  const keyword = (inp?.value || '').trim().toLowerCase();
+  if (!keyword) return alert('กรุณาพิมพ์ ID หรือ ชื่อของเพื่อนก่อนครับ');
+
+  const origText = btn ? btn.textContent : 'ค้นหา & แอด';
+  if (btn) { btn.textContent = 'กำลังค้นหา...'; btn.disabled = true; }
 
   try {
-    const clean = raw.startsWith('LF-') ? raw.slice(3) : raw;
-    const decoded = decodeURIComponent(escape(atob(clean)));
-    const friendObj = JSON.parse(decoded);
-
-    if (!friendObj.name || typeof friendObj.points === 'undefined') {
-      throw new Error('Invalid format');
-    }
-    if (friendObj.name === currentUser.name && friendObj.id === (currentUser.id || currentUser.name)) {
-      return alert('ไม่สามารถแอดรหัสของตัวเองได้ครับ');
+    const res = await fetch(`${FIREBASE_DB_URL}/users.json`);
+    const allUsers = await res.json();
+    if (!allUsers) {
+      alert('ยังไม่มีข้อมูลผู้ใช้บนเซิร์ฟเวอร์กลาง');
+      return;
     }
 
-    if (!Array.isArray(currentUser.friendsList)) currentUser.friendsList = [];
-    const existIdx = currentUser.friendsList.findIndex(f => f.id === friendObj.id || f.name === friendObj.name);
-    if (existIdx >= 0) {
-      currentUser.friendsList[existIdx] = friendObj;
-      alert(`อัปเดตข้อมูลล่าสุดของ "${friendObj.name}" เรียบร้อย!`);
+    const userList = Object.values(allUsers);
+    const found = userList.find(u =>
+      String(u.id || '').toLowerCase() === keyword ||
+      String(u.name || '').toLowerCase() === keyword
+    );
+
+    if (!found) {
+      alert(`ไม่พบผู้ใช้ที่ชื่อหรือ ID "${inp.value.trim()}" (ให้เพื่อนเปิดแอป 1 ครั้งเพื่อซิงค์ข้อมูลขึ้นระบบก่อน)`);
+      return;
+    }
+
+    if (String(found.id).toLowerCase() === String(currentUser.id).toLowerCase()) {
+      alert('ไม่สามารถแอดตัวเองเป็นเพื่อนได้ครับ');
+      return;
+    }
+
+    if (!Array.isArray(currentUser.cloudFriends)) currentUser.cloudFriends = [];
+    if (!currentUser.cloudFriends.includes(found.id)) {
+      currentUser.cloudFriends.push(found.id);
+      saveCurrentUser();
+      alert(`เพิ่ม "${found.name}" (ID: ${found.id}) เป็นเพื่อนเรียบร้อย!`);
     } else {
-      currentUser.friendsList.push(friendObj);
-      alert(`เพิ่ม "${friendObj.name}" เป็นเพื่อนเรียบร้อย!`);
+      alert(`คุณเป็นเพื่อนกับ "${found.name}" อยู่แล้ว ระบบอัปเดตคะแนนล่าสุดให้แล้วครับ`);
     }
 
-    saveCurrentUser();
-    if (input) input.value = '';
+    if (inp) inp.value = '';
     renderFriendsModalContent();
   } catch (err) {
-    alert('รหัสเพื่อนไม่ถูกต้อง กรุณาคัดลอกรหัสทั้งหมด (ขึ้นต้นด้วย LF-) มาวางใหม่อีกครั้ง');
+    alert('เกิดข้อผิดพลาดในการเชื่อมต่อ Cloud กรุณาลองใหม่อีกครั้ง');
+  } finally {
+    if (btn) { btn.textContent = origText; btn.disabled = false; }
   }
 };
 
-// 4. ลบเพื่อน
-window.removeFriend = function(idx) {
-  if (!currentUser.friendsList || !currentUser.friendsList[idx]) return;
-  const targetName = currentUser.friendsList[idx].name;
-  if (confirm(`ต้องการลบ "${targetName}" ออกจากรายชื่อเพื่อนใช่ไหม?`)) {
-    currentUser.friendsList.splice(idx, 1);
-    saveCurrentUser();
-    renderFriendsModalContent();
-  }
+// 4. ลบเพื่อนออกจากรายการ
+window.removeCloudFriend = function(friendId, friendName) {
+  if (!confirm(`ต้องการลบ "${friendName}" ออกจากรายชื่อเพื่อนใช่ไหม?`)) return;
+  currentUser.cloudFriends = (currentUser.cloudFriends || []).filter(id => id !== friendId);
+  saveCurrentUser();
+  renderFriendsModalContent();
 };
 
-// 5. เปิดหน้าต่างเพื่อน & อันดับ
+// 5. เปิดหน้าต่างเพื่อน & ดึงคะแนนล่าสุดของเพื่อนทุกคนแบบเรียลไทม์
 window.openFriendsModal = function() {
   let modal = document.getElementById('friendsSystemModal');
   if (!modal) {
@@ -810,46 +876,108 @@ window.openFriendsModal = function() {
   renderFriendsModalContent();
 };
 
-window.renderFriendsModalContent = function() {
+window.renderFriendsModalContent = async function() {
   const modal = document.getElementById('friendsSystemModal');
   if (!modal || !currentUser) return;
 
-  const myCode = generateMyFriendCode();
-  const friends = Array.isArray(currentUser.friendsList) ? currentUser.friendsList : [];
+  const friendIds = Array.isArray(currentUser.cloudFriends) ? currentUser.cloudFriends : [];
 
-  // รวมตัวเรา + เพื่อน เพื่อจัดอันดับแต้มสะสม
-  const bio = currentUser.bioData || { major: 'นักสู้ชีวิต', quote: '' };
+  modal.innerHTML = `
+    <div style="background:#0f172a;border:1px solid #334155;border-radius:16px;width:100%;max-width:420px;padding:16px;color:#fff;max-height:90vh;display:flex;flex-direction:column;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <div>
+          <strong style="font-size:16px;color:#10b981;">เพื่อน & อันดับ (Cloud Real-time)</strong>
+          <div style="font-size:11px;color:#94a3b8;">ID ของคุณ: <strong style="color:#34d399;">${currentUser.id}</strong> (บอก ID นี้ให้เพื่อนแอดได้ทันที)</div>
+        </div>
+        <button onclick="document.getElementById('friendsSystemModal').style.display='none'" style="background:#ef4444;color:#fff;border:none;border-radius:8px;padding:5px 10px;font-weight:bold;cursor:pointer;">ปิด</button>
+      </div>
+
+      <!-- ช่องค้นหาและแอดเพื่อนด้วย ID หรือชื่อ -->
+      <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:10px;margin-bottom:12px;">
+        <div style="font-size:11px;color:#38bdf8;font-weight:bold;margin-bottom:6px;">แอดเพื่อนใหม่ (พิมพ์ ID หรือ ชื่อในแอปของเพื่อน)</div>
+        <div style="display:flex;gap:6px;">
+          <input id="cloudFriendSearchInput" type="text" placeholder="เช่น eggykhai หรือชื่อเพื่อน..." style="flex:1;background:#0f172a;border:1px solid #334155;color:#fff;font-size:12px;padding:8px 10px;border-radius:8px;">
+          <button id="cloudFriendSearchBtn" onclick="searchAndAddCloudFriend()" style="background:#10b981;color:#020617;border:none;font-weight:bold;font-size:12px;padding:8px 14px;border-radius:8px;cursor:pointer;flex-shrink:0;">แอดเพื่อน</button>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <span style="font-size:12px;font-weight:bold;color:#e2e8f0;">ตารางอันดับวินัย (${friendIds.length} เพื่อน)</span>
+        <button onclick="renderFriendsModalContent()" style="background:#1e293b;border:1px solid #334155;color:#38bdf8;font-size:10px;padding:3px 8px;border-radius:6px;cursor:pointer;">รีเฟรชแต้มล่าสุด</button>
+      </div>
+
+      <div id="cloudLeaderboardContainer" style="overflow-y:auto;flex:1;padding-right:2px;">
+        <div style="text-align:center;color:#94a3b8;font-size:12px;padding:20px;">กำลังดึงข้อมูลล่าสุดจากเซิร์ฟเวอร์กลาง...</div>
+      </div>
+    </div>
+  `;
+
+  // ดึงข้อมูลล่าสุดของเพื่อนทุกคนจาก Firebase
+  let allCloudUsers = {};
+  try {
+    const res = await fetch(`${FIREBASE_DB_URL}/users.json`);
+    allCloudUsers = (await res.json()) || {};
+  } catch (e) {}
+
+  const myBio = currentUser.bioData || { major: 'นักสู้ชีวิต', quote: '' };
   const leaderboard = [
     {
       isMe: true,
+      id: currentUser.id,
       name: currentUser.name,
       points: currentUser.points || 0,
       hp: currentUser.hp ?? 100,
-      major: bio.major || '',
-      quote: bio.quote || '',
+      major: myBio.major || '',
+      quote: myBio.quote || '',
+      avatar: currentUser.avatar || '',
       classCount: (currentUser.items || []).filter(i => i.type === 'class').length,
-      updatedAt: 'ออนไลน์ตอนนี้'
-    },
-    ...friends.map((f, idx) => ({ ...f, isMe: false, originalIdx: idx }))
-  ].sort((a, b) => b.points - a.points);
+      lastSyncAt: 'ออนไลน์ตอนนี้'
+    }
+  ];
 
-  const listHtml = leaderboard.map((person, rankIdx) => {
-    const rankNum = rankIdx + 1;
+  friendIds.forEach(fid => {
+    const fData = allCloudUsers[safeCloudKey(fid)] || Object.values(allCloudUsers).find(u => u.id === fid);
+    if (fData) {
+      const fBio = fData.bioData || {};
+      leaderboard.push({
+        isMe: false,
+        id: fData.id,
+        name: fData.name || fData.id,
+        points: fData.points || 0,
+        hp: fData.hp ?? 100,
+        major: fBio.major || '',
+        quote: fBio.quote || '',
+        avatar: fData.avatar || '',
+        classCount: (fData.items || []).filter(i => i.type === 'class').length,
+        lastSyncAt: fData.lastSyncAt || 'ซิงค์แล้ว'
+      });
+    }
+  });
+
+  leaderboard.sort((a, b) => b.points - a.points);
+
+  const container = document.getElementById('cloudLeaderboardContainer');
+  if (!container) return;
+
+  container.innerHTML = leaderboard.map((person, idx) => {
+    const rankNum = idx + 1;
     const rankColor = rankNum === 1 ? '#facc15' : (rankNum === 2 ? '#cbd5e1' : (rankNum === 3 ? '#d97706' : '#64748b'));
     const hpColor = person.hp > 50 ? '#10b981' : (person.hp > 20 ? '#f59e0b' : '#ef4444');
+    const avatarHtml = person.avatar
+      ? `<img src="${person.avatar}" style="width:36px;height:36px;border-radius:50%;object-fit:cover;border:1.5px solid ${rankColor};flex-shrink:0;">`
+      : `<div style="width:36px;height:36px;border-radius:50%;background:#064e3b;border:1.5px solid ${rankColor};display:flex;align-items:center;justify-content:center;font-weight:bold;color:#34d399;font-size:14px;flex-shrink:0;">${(person.name || 'U')[0]}</div>`;
 
     return `
       <div style="background:${person.isMe ? 'rgba(16,185,129,0.12)' : '#020617'};border:1px solid ${person.isMe ? '#10b981' : '#1e293b'};border-radius:12px;padding:10px 12px;margin-bottom:8px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <div style="display:flex;align-items:center;gap:10px;min-width:0;">
-            <div style="width:28px;height:28px;border-radius:50%;background:#0f172a;border:2px solid ${rankColor};color:${rankColor};font-weight:bold;font-size:13px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
-              #${rankNum}
-            </div>
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+            <span style="font-weight:bold;font-size:13px;color:${rankColor};width:22px;flex-shrink:0;">#${rankNum}</span>
+            ${avatarHtml}
             <div style="min-width:0;">
               <div style="font-size:13px;font-weight:bold;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                ${person.name} ${person.isMe ? '<span style="font-size:10px;background:#10b981;color:#020617;padding:1px 6px;border-radius:99px;margin-left:4px;">คุณ</span>' : ''}
+                ${person.name} ${person.isMe ? '<span style="font-size:10px;background:#10b981;color:#020617;padding:1px 6px;border-radius:99px;margin-left:3px;">คุณ</span>' : ''}
               </div>
-              <div style="font-size:11px;color:#94a3b8;">${person.major || 'นักศึกษา'} • เรียน ${person.classCount || 0} วิชา</div>
+              <div style="font-size:10px;color:#94a3b8;">ID: ${person.id} • ${person.major || 'นักศึกษา'} (${person.classCount} วิชา)</div>
             </div>
           </div>
           <div style="text-align:right;flex-shrink:0;">
@@ -859,48 +987,12 @@ window.renderFriendsModalContent = function() {
         </div>
         ${person.quote ? `<div style="font-size:11px;color:#cbd5e1;margin-top:6px;padding-top:6px;border-top:1px dashed #1e293b;">"${person.quote}"</div>` : ''}
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
-          <span style="font-size:10px;color:#64748b;">อัปเดต: ${person.updatedAt || '-'}</span>
-          ${!person.isMe ? `<button onclick="removeFriend(${person.originalIdx})" style="background:transparent;border:1px solid #ef4444;color:#ef4444;font-size:10px;padding:2px 8px;border-radius:6px;cursor:pointer;">ลบเพื่อน</button>` : ''}
+          <span style="font-size:10px;color:#64748b;">อัปเดต: ${person.lastSyncAt}</span>
+          ${!person.isMe ? `<button onclick="removeCloudFriend('${person.id}', '${person.name}')" style="background:transparent;border:1px solid #ef4444;color:#ef4444;font-size:10px;padding:2px 8px;border-radius:6px;cursor:pointer;">ลบเพื่อน</button>` : ''}
         </div>
       </div>
     `;
   }).join('');
-
-  modal.innerHTML = `
-    <div style="background:#0f172a;border:1px solid #334155;border-radius:16px;width:100%;max-width:420px;padding:16px;color:#fff;max-height:90vh;display:flex;flex-direction:column;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-        <div>
-          <strong style="font-size:16px;color:#10b981;">เพื่อน & อันดับวินัย</strong>
-          <div style="font-size:11px;color:#94a3b8;">แชร์รหัสให้เพื่อนเพื่อแข่งเก็บแต้มกัน</div>
-        </div>
-        <button onclick="document.getElementById('friendsSystemModal').style.display='none'" style="background:#ef4444;color:#fff;border:none;border-radius:8px;padding:5px 10px;font-weight:bold;cursor:pointer;">ปิด</button>
-      </div>
-
-      <!-- ส่วนที่ 1: รหัสของคุณ -->
-      <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:10px;margin-bottom:10px;">
-        <div style="font-size:11px;color:#34d399;font-weight:bold;margin-bottom:4px;">รหัสโปรไฟล์ของคุณ (ส่งให้เพื่อนแอด)</div>
-        <div style="display:flex;gap:6px;">
-          <input id="myFriendCodeInput" type="text" readonly value="${myCode}" style="flex:1;background:#0f172a;border:1px solid #334155;color:#94a3b8;font-size:11px;padding:6px 8px;border-radius:8px;">
-          <button onclick="copyMyFriendCode()" style="background:#10b981;color:#020617;border:none;font-weight:bold;font-size:11px;padding:6px 12px;border-radius:8px;cursor:pointer;flex-shrink:0;">คัดลอกรหัส</button>
-        </div>
-      </div>
-
-      <!-- ส่วนที่ 2: แอดเพื่อนด้วยรหัส -->
-      <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:10px;margin-bottom:12px;">
-        <div style="font-size:11px;color:#38bdf8;font-weight:bold;margin-bottom:4px;">แอดเพื่อนใหม่ / อัปเดตแต้มเพื่อน</div>
-        <div style="display:flex;gap:6px;">
-          <input id="friendCodePasteInput" type="text" placeholder="วางรหัสเพื่อน (LF-...) ที่นี่" style="flex:1;background:#0f172a;border:1px solid #334155;color:#fff;font-size:11px;padding:6px 8px;border-radius:8px;">
-          <button onclick="addFriendByCode()" style="background:#0284c7;color:#fff;border:none;font-weight:bold;font-size:11px;padding:6px 12px;border-radius:8px;cursor:pointer;flex-shrink:0;">แอดเพื่อน</button>
-        </div>
-      </div>
-
-      <!-- ส่วนที่ 3: รายชื่อเพื่อน & อันดับ -->
-      <div style="font-size:12px;font-weight:bold;color:#e2e8f0;margin-bottom:6px;">ตารางอันดับเพื่อน (${friends.length} คน)</div>
-      <div style="overflow-y:auto;flex:1;padding-right:2px;">
-        ${listHtml}
-      </div>
-    </div>
-  `;
 };
 
 // 6. แทรกเมนู "เพื่อน & อันดับ (Friends)" เข้าไปในเมนูหลักซ้ายบนอัตโนมัติ
@@ -914,10 +1006,9 @@ window.renderFriendsModalContent = function() {
       opt.textContent = 'เพื่อน & อันดับ (Friends)';
       sel.appendChild(opt);
 
-      sel.addEventListener('change', function(e) {
+      sel.addEventListener('change', function() {
         if (this.value === 'friends_addon') {
           openFriendsModal();
-          // คืนค่า dropdown กลับไปหน้าเดิมเพื่อไม่ให้หน้าจอค้าง
           this.value = 'today';
         }
       });
