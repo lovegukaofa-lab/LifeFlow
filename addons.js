@@ -58,7 +58,6 @@ window.sendChat = async function(e) {
     const el = document.getElementById(msgId);
     el.textContent = ans;
 
-    // ตรวจจับช่วงเวลา HH:MM-HH:MM เพื่อสร้างปุ่มกดลงตารางให้อัตโนมัติ
     const timeMatch = ans.match(/(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})/);
     if (timeMatch) {
       const [, st, en] = timeMatch;
@@ -68,7 +67,7 @@ window.sendChat = async function(e) {
       btn.textContent = `+ ลงตารางอ่านหนังสือวันนี้ (${st}-${en})`;
       btn.onclick = () => {
         const hrs = Math.max(0.5, Number(((timeToMins(en) - timeToMins(st)) / 60).toFixed(1)));
-        currentUser.items.push({ id: 'ai_' + Date.now(), type: 'read', name: 'อ่านหนังสือ (AI จัดให้)', date: todayStr(), start: st, end: en, hours: hrs, done: false });
+        currentUser.items.push({ id: 'ai_' + Date.now(), type: 'reading', name: 'อ่านหนังสือ (AI จัดให้)', date: todayStr(), start: st, end: en, hours: hrs, done: false });
         saveCurrentUser(); renderAll();
         btn.textContent = '✓ ลงตารางเรียบร้อย'; btn.disabled = true;
       };
@@ -98,14 +97,14 @@ window.fireConfetti = function() {
   }
 };
 
-/* === 3. เสียงฝนตก & คลื่นสมาธิอ่านหนังสือ (Web Audio White Noise) === */
+/* === 3. เสียงฝนตกอ่านหนังสือ (Web Audio White Noise) === */
 let rainCtx = null, rainNode = null, isRaining = false;
 window.toggleFocusRain = function() {
   const btn = document.getElementById('rainToggleBtn');
   if (isRaining) {
     if (rainCtx) rainCtx.close();
     isRaining = false;
-    if (btn) btn.textContent = 'เปิดเสียงฝนตกอ่านหนังสือ';
+    if (btn) btn.textContent = 'เสียงฝนตกอ่านหนังสือ';
     return;
   }
   rainCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -125,10 +124,10 @@ window.toggleFocusRain = function() {
   rainNode.connect(rainCtx.destination);
   rainNode.start(0);
   isRaining = true;
-  if (btn) btn.textContent = 'ปิดเสียงฝนตก (กำลังเล่น...)';
+  if (btn) btn.textContent = 'ปิดเสียงฝนตก (เล่นอยู่)';
 };
 
-/* === 4. ป้องกันกดเช็คชื่อซ้ำ + สแกนเตือนวิชาเสี่ยงติด F + สถิติรายสัปดาห์ === */
+/* === 4. ป้องกันเช็คชื่อซ้ำ + สแกนเตือนติด F + Dashboard รวม (ไบโอ + ตารางเรียน + ฝนตก) === */
 window.attendClass = function(id, attended) {
   const it = currentUser.items.find(i => i.id === id);
   if (!it) return;
@@ -162,13 +161,37 @@ window.renderDashboard = function() {
     exEl.textContent = diff >= 0 ? `${currentUser.exam.name}: อีก ${diff} วัน (${currentUser.exam.date})` : `${currentUser.exam.name}: ผ่านไปแล้ว`;
   }
 
-  // แทรกปุ่มเสียงฝนตก & แถบสแกนเตือนวิชาใกล้หมดสิทธิ์สอบ (F-Risk)
+  // การ์ดหน้าไบโอขนาดย่อ
+  let headerBox = document.getElementById('bioMiniHeader');
+  if (!headerBox) {
+    headerBox = document.createElement('div');
+    headerBox.id = 'bioMiniHeader';
+    headerBox.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;padding:10px 12px;border-radius:12px;background:#0f172a;border:1px solid #1e293b;';
+    exEl.parentElement.after(headerBox);
+  }
+  const bio = currentUser.bioData || { quote: 'วินัยสร้างอิสระ เป้าหมายคือเกรดนิยม', major: 'สาขาการบัญชี' };
+  const avatarHtml = currentUser.avatar
+    ? `<img src="${currentUser.avatar}" style="width:46px;height:46px;border-radius:50%;object-fit:cover;border:2px solid #10b981;flex-shrink:0;">`
+    : `<div style="width:46px;height:46px;border-radius:50%;background:#064e3b;border:2px solid #10b981;display:flex;align-items:center;justify-content:center;font-weight:bold;color:#34d399;flex-shrink:0;">${(currentUser.name || 'U')[0]}</div>`;
+
+  headerBox.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+      ${avatarHtml}
+      <div style="min-width:0;">
+        <div style="font-size:11px;color:#34d399;font-weight:bold;">${bio.major || 'นักสู้ชีวิต'}</div>
+        <div style="font-size:12px;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">"${bio.quote || 'กดแก้ไขไบโอเพื่อเพิ่มคติเตือนใจ'}"</div>
+      </div>
+    </div>
+    <button onclick="openBioModal()" class="btn btn-sm" style="background:#10b981;color:#020617;font-weight:bold;flex-shrink:0;">หน้าไบโอ</button>
+  `;
+
+  // กล่องปุ่มเสียงฝนตก & ตารางเรียน Grid & คำเตือนติด F
   let widgetBox = document.getElementById('addonWidgetBox');
   if (!widgetBox) {
     widgetBox = document.createElement('div');
     widgetBox.id = 'addonWidgetBox';
     widgetBox.style.cssText = 'margin-bottom:14px;';
-    exEl.parentElement.after(widgetBox);
+    headerBox.after(widgetBox);
   }
   const riskyClasses = currentUser.items.filter(i => i.type === 'class' && (i.maxAbs - (i.absentCount || 0)) <= 1);
   const riskHtml = riskyClasses.length
@@ -176,7 +199,7 @@ window.renderDashboard = function() {
         <strong>คำเตือนวิกฤตติด F:</strong> ${riskyClasses.map(c => `${c.name} (เหลือโควตาขาด ${Math.max(0, c.maxAbs - (c.absentCount || 0))} ครั้ง)`).join(', ')}
        </div>` : '';
 
-    widgetBox.innerHTML = `${riskHtml}
+  widgetBox.innerHTML = `${riskHtml}
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
       <button id="rainToggleBtn" class="btn btn-sm" style="width:100%;background:#1e293b;border:1px solid #334155;color:#e2e8f0;padding:10px;" onclick="toggleFocusRain()">
         ${isRaining ? 'ปิดเสียงฝนตก (เล่นอยู่)' : 'เสียงฝนตกอ่านหนังสือ'}
@@ -230,7 +253,6 @@ window.renderDashboard = function() {
   }).join('');
 };
 
-if (currentUser) renderAll();
 /* === 5. ตารางเรียนแบบตาราง (WEEKLY TIMETABLE GRID) === */
 window.openTimetableGrid = function() {
   let modal = document.getElementById('timetableGridModal');
@@ -242,13 +264,8 @@ window.openTimetableGrid = function() {
   }
 
   const days = [
-    { d: 1, name: 'จันทร์' },
-    { d: 2, name: 'อังคาร' },
-    { d: 3, name: 'พุธ' },
-    { d: 4, name: 'พฤหัสฯ' },
-    { d: 5, name: 'ศุกร์' },
-    { d: 6, name: 'เสาร์' },
-    { d: 0, name: 'อาทิตย์' }
+    { d: 1, name: 'จันทร์' }, { d: 2, name: 'อังคาร' }, { d: 3, name: 'พุธ' },
+    { d: 4, name: 'พฤหัสฯ' }, { d: 5, name: 'ศุกร์' }, { d: 6, name: 'เสาร์' }, { d: 0, name: 'อาทิตย์' }
   ];
   const hours = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
   const todayDow = new Date().getDay();
@@ -266,15 +283,11 @@ window.openTimetableGrid = function() {
 
     hours.forEach(h => {
       if (h < skipUntil) return;
-      const found = dayClasses.find(c => {
-        const startH = Math.floor(timeToMins(c.start) / 60);
-        return startH === h;
-      });
+      const found = dayClasses.find(c => Math.floor(timeToMins(c.start) / 60) === h);
 
       if (found) {
         const startH = Math.floor(timeToMins(found.start) / 60);
-        const endM = timeToMins(found.end);
-        const endH = Math.ceil(endM / 60);
+        const endH = Math.ceil(timeToMins(found.end) / 60);
         const span = Math.max(1, Math.min(endH - startH, 20 - h));
         skipUntil = h + span;
 
@@ -348,30 +361,6 @@ window.inspectGridClass = function(id) {
     </div>
   `;
 };
-
-// แทรกปุ่มเปิดตารางเรียนข้างปุ่มเสียงฝนตกอัตโนมัติ
-const _origRenderDashboard = window.renderDashboard;
-window.renderDashboard = function() {
-  _origRenderDashboard();
-  const widgetBox = document.getElementById('addonWidgetBox');
-  const rainBtn = document.getElementById('rainToggleBtn');
-  if (widgetBox && rainBtn && !document.getElementById('openGridBtn')) {
-    const row = document.createElement('div');
-    row.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px;';
-    rainBtn.style.width = '100%';
-    rainBtn.parentNode.insertBefore(row, rainBtn);
-    row.appendChild(rainBtn);
-
-    const gridBtn = document.createElement('button');
-    gridBtn.id = 'openGridBtn';
-    gridBtn.className = 'btn btn-sm';
-    gridBtn.style.cssText = 'width:100%;background:#064e3b;border:1px solid #10b981;color:#6ee7b7;padding:10px;font-weight:bold;';
-    gridBtn.textContent = 'ตารางเรียน (Grid)';
-    gridBtn.onclick = openTimetableGrid;
-    row.appendChild(gridBtn);
-  }
-};
-if (currentUser) renderAll();
 
 /* === 6. หน้าไบโอ & รูปโปรไฟล์ (PROFILE BIO & AVATAR) === */
 window.openBioModal = function() {
@@ -474,50 +463,12 @@ window.saveBioProfile = function() {
   document.getElementById('bioProfileModal').style.display = 'none';
 };
 
-// แสดงรูปโปรไฟล์ + ไบโอสั้นๆ บนหน้าหลักอัตโนมัติ (เกาะตำแหน่งจาก widgetBox ชัวร์ 100%)
-function injectBioMiniHeader() {
-  if (!currentUser) return;
-  const widgetBox = document.getElementById('addonWidgetBox');
-  if (!widgetBox) return;
-
-  let headerBox = document.getElementById('bioMiniHeader');
-  if (!headerBox) {
-    headerBox = document.createElement('div');
-    headerBox.id = 'bioMiniHeader';
-    headerBox.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;padding:10px 12px;border-radius:12px;background:#0f172a;border:1px solid #1e293b;';
-    widgetBox.parentNode.insertBefore(headerBox, widgetBox);
-  }
-
-  const bio = currentUser.bioData || { quote: 'วินัยสร้างอิสระ เป้าหมายคือเกรดนิยม', major: 'สาขาการบัญชี' };
-  const avatarHtml = currentUser.avatar
-    ? `<img src="${currentUser.avatar}" style="width:46px;height:46px;border-radius:50%;object-fit:cover;border:2px solid #10b981;flex-shrink:0;">`
-    : `<div style="width:46px;height:46px;border-radius:50%;background:#064e3b;border:2px solid #10b981;display:flex;align-items:center;justify-content:center;font-weight:bold;color:#34d399;flex-shrink:0;">${(currentUser.name || 'U')[0]}</div>`;
-
-  headerBox.innerHTML = `
-    <div style="display:flex;align-items:center;gap:10px;min-width:0;">
-      ${avatarHtml}
-      <div style="min-width:0;">
-        <div style="font-size:11px;color:#34d399;font-weight:bold;">${bio.major || 'นักสู้ชีวิต'}</div>
-        <div style="font-size:12px;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">"${bio.quote || 'กดแก้ไขไบโอเพื่อเพิ่มคติเตือนใจ'}"</div>
-      </div>
-    </div>
-    <button onclick="openBioModal()" class="btn btn-sm" style="background:#10b981;color:#020617;font-weight:bold;flex-shrink:0;">หน้าไบโอ</button>
-  `;
-}
-
-const _prevRenderDashBio = window.renderDashboard;
-window.renderDashboard = function() {
-  if (_prevRenderDashBio) _prevRenderDashBio();
-  injectBioMiniHeader();
-};
-if (currentUser) injectBioMiniHeader();
 /* === 7. เครื่องเล่นเพลงลอยแบบแคปซูลหุบ-กางได้ (FLOATING COLLAPSIBLE MUSIC PILL) === */
 window.localPlaylist = [];
 window.currentTrackIdx = 0;
 window.localAudio = new Audio();
 window.isMusicExpanded = false;
 
-// เพิ่ม CSS แอนิเมชันแผ่นเสียงหมุน + ชื่อเพลงเลื่อน
 (function injectMusicPillStyles() {
   if (document.getElementById('musicPillStyles')) return;
   const st = document.createElement('style');
@@ -621,18 +572,14 @@ window.updateMusicPillUI = function() {
     ? window.localPlaylist[window.currentTrackIdx].name
     : 'ยังไม่ได้เลือกเพลง';
 
-  // สลับโหมดหุบ vs กาง
   pill.style.display = window.isMusicExpanded ? 'none' : 'flex';
   card.style.display = window.isMusicExpanded ? 'block' : 'none';
 
-  // อัปเดตตัวหุบ (Mini Pill)
   const disc = document.getElementById('pillDiscVisual');
   const iconWrap = document.getElementById('pillPlayIcon');
   const pillTitle = document.getElementById('pillTrackTitle');
 
-  if (disc) {
-    disc.className = isPlaying ? 'disc-spinning' : 'disc-spinning disc-paused';
-  }
+  if (disc) disc.className = isPlaying ? 'disc-spinning' : 'disc-spinning disc-paused';
   if (iconWrap) {
     iconWrap.innerHTML = isPlaying
       ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="#fff"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
@@ -646,7 +593,6 @@ window.updateMusicPillUI = function() {
     }
   }
 
-  // อัปเดตตัวกาง (Expanded Card)
   const cardTitle = document.getElementById('cardTrackTitle');
   const cardPlayBtn = document.getElementById('cardPlayPauseBtn');
   if (cardTitle) {
@@ -654,9 +600,7 @@ window.updateMusicPillUI = function() {
       ? `${window.currentTrackIdx + 1}/${window.localPlaylist.length} : ${trackName}`
       : 'กดปุ่ม "เลือกเพลง" เพื่อเปิดไฟล์ในเครื่อง';
   }
-  if (cardPlayBtn) {
-    cardPlayBtn.textContent = isPlaying ? 'หยุด' : 'เล่น';
-  }
+  if (cardPlayBtn) cardPlayBtn.textContent = isPlaying ? 'หยุด' : 'เล่น';
 };
 
 function createFloatingMusicWidget() {
@@ -668,23 +612,17 @@ function createFloatingMusicWidget() {
 
   container.innerHTML = `
     <input type="file" id="localMusicInput" accept="audio/*" multiple style="display:none;" onchange="handleLocalMusicSelect(event)">
-
-    <!-- 1. โหมดหุบเป็นแคปซูลติดขอบขวา (เหมือน Reels) -->
     <div id="floatingMusicPill" style="display:flex;align-items:center;gap:10px;background:rgba(15,23,42,0.95);backdrop-filter:blur(8px);border:1px solid #334155;border-right:none;border-radius:999px 0 0 999px;padding:6px 12px 6px 7px;box-shadow:-4px 4px 16px rgba(0,0,0,0.5);">
-      <!-- แผ่นเสียงกลม + ปุ่มเล่น/หยุดตรงกลาง -->
       <div onclick="toggleLocalPlay(event)" style="position:relative;width:38px;height:38px;border-radius:50%;cursor:pointer;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
         <div id="pillDiscVisual" style="position:absolute;inset:0;border-radius:50%;background:conic-gradient(#10b981,#064e3b,#34d399,#022c22,#10b981);border:2px solid #34d399;"></div>
         <div id="pillPlayIcon" style="position:relative;z-index:2;width:22px;height:22px;border-radius:50%;background:rgba(2,6,23,0.75);display:flex;align-items:center;justify-content:center;"></div>
       </div>
-
-      <!-- ชื่อเพลง + ปุ่มดูเพลง -->
       <div onclick="toggleMusicExpand(true)" style="cursor:pointer;min-width:0;">
         <div id="pillTrackTitle" class="music-marquee-wrap" style="font-size:12px;font-weight:bold;color:#f8fafc;line-height:1.2;"></div>
         <div style="font-size:11px;color:#38bdf8;font-weight:bold;margin-top:2px;">ดูเพลง</div>
       </div>
     </div>
 
-    <!-- 2. โหมดกางเต็มกล่องควบคุม -->
     <div id="floatingMusicCard" style="display:none;width:290px;margin-right:12px;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:12px;box-shadow:0 10px 25px rgba(0,0,0,0.75);">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
         <span style="font-size:11px;color:#10b981;font-weight:bold;">เครื่องเล่นเพลงในเครื่อง</span>
@@ -693,14 +631,11 @@ function createFloatingMusicWidget() {
           <button onclick="toggleMusicExpand(false)" style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11px;padding:3px 8px;border-radius:6px;cursor:pointer;">หุบเก็บ</button>
         </div>
       </div>
-
       <div id="cardTrackTitle" style="font-size:12px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:6px;"></div>
-
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
         <input id="musicSeekBar" type="range" min="0" max="100" value="0" style="flex:1;accent-color:#10b981;height:4px;" oninput="if(window.localAudio.duration) window.localAudio.currentTime = (this.value/100)*window.localAudio.duration">
         <span id="musicTimeLbl" style="font-size:10px;color:#94a3b8;min-width:56px;text-align:right;">0:00 / 0:00</span>
       </div>
-
       <div style="display:flex;align-items:center;justify-content:space-between;">
         <div style="display:flex;gap:5px;">
           <button onclick="prevLocalTrack()" style="background:#1e293b;border:1px solid #334155;color:#fff;font-size:11px;padding:5px 8px;border-radius:6px;cursor:pointer;">ก่อนหน้า</button>
@@ -717,17 +652,16 @@ function createFloatingMusicWidget() {
   document.body.appendChild(container);
   updateMusicPillUI();
 }
-
 createFloatingMusicWidget();
-  /* === 8. ระบบเซิร์ฟเวอร์กลาง & แอดเพื่อนแบบเรียลไทม์ (FIREBASE CLOUD SYNC & REAL-TIME FRIENDS) === */
+
+/* === 8. ระบบเซิร์ฟเวอร์กลาง & แอดเพื่อนแบบเรียลไทม์ (FIREBASE CLOUD SYNC & REAL-TIME FRIENDS) === */
 const FIREBASE_DB_URL = 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
 
-// แปลงชื่อ ID ให้ปลอดภัยสำหรับใช้เป็น Key ใน Firebase
 function safeCloudKey(str) {
   return encodeURIComponent(String(str || '').trim().toLowerCase()).replace(/\./g, '%2E');
 }
 
-// 1. บันทึกข้อมูลขึ้น Cloud อัตโนมัติทุกครั้งที่ saveCurrentUser() ทำงาน
+// 1. ซิงค์ข้อมูลขึ้น Firebase ทุกครั้งที่บันทึกในเครื่อง
 const _origSaveCurrentUserCloud = window.saveCurrentUser;
 window.saveCurrentUser = function() {
   if (_origSaveCurrentUserCloud) _origSaveCurrentUserCloud();
@@ -746,62 +680,70 @@ window.saveCurrentUser = function() {
   }).catch(() => {});
 };
 
-// 2. เชื่อมระบบสมัครสมาชิก & ล็อกอินข้ามเครื่องเข้ากับ Firebase
-(function hookCloudAuthSystem() {
-  // จับปุ่มกด Login / Register บนหน้าล็อกอิน
-  document.addEventListener('click', async function(e) {
-    const btn = e.target.closest('button');
-    if (!btn) return;
-    const txt = btn.textContent || '';
+// 2. เชื่อมระบบสมัครสมาชิก & ล็อกอินข้ามเครื่องตรงกับตัวแปร DB_KEY ('lifeflow_users_v1') และ pass ของ index.html
+window.handleAuth = async function(e) {
+  e.preventDefault();
+  const id = document.getElementById('authId').value.trim();
+  const pass = document.getElementById('authPass').value.trim();
+  const name = document.getElementById('authDisplayName').value.trim();
+  const btn = document.getElementById('authSubmitBtn');
+  const users = getUsers();
 
-    // กรณีกดปุ่มเข้าสู่ระบบ (Login)
-    if (txt.includes('เข้าสู่ระบบ') || txt.includes('Login')) {
-      const inputs = Array.from(document.querySelectorAll('input')).filter(i => i.offsetParent !== null && (i.type === 'text' || i.type === 'password'));
-      if (inputs.length >= 2) {
-        const rawId = inputs[0].value.trim();
-        const rawPass = inputs[1].value.trim();
-        if (!rawId || !rawPass) return;
+  if (!id || !pass) return alert('กรุณากรอก User ID และรหัสผ่าน');
 
-        // เช็กในเครื่องก่อน ถ้าไม่มีให้ดึงจาก Cloud ทันที
-        const localUsers = JSON.parse(localStorage.getItem('lf_users') || '{}');
-        if (!localUsers[rawId]) {
-          e.preventDefault();
-          e.stopPropagation();
-          const origLabel = btn.textContent;
-          btn.textContent = 'กำลังตรวจสอบบน Cloud...';
-          btn.disabled = true;
+  const origLabel = btn.textContent;
+  btn.textContent = 'กำลังเชื่อมต่อเซิร์ฟเวอร์กลาง...';
+  btn.disabled = true;
 
-          try {
-            const res = await fetch(`${FIREBASE_DB_URL}/users/${safeCloudKey(rawId)}.json`);
-            const cloudUser = await res.json();
-            if (cloudUser && cloudUser.password === rawPass) {
-              localUsers[rawId] = cloudUser;
-              localStorage.setItem('lf_users', JSON.stringify(localUsers));
-              localStorage.setItem('lf_current_user', rawId);
-              alert(`ดึงข้อมูลบัญชี "${cloudUser.name}" จาก Cloud สำเร็จ!`);
-              location.reload();
-              return;
-            } else if (cloudUser) {
-              alert('รหัสผ่านไม่ถูกต้อง (Cloud)');
-            } else {
-              alert('ไม่พบบัญชีนี้ทั้งในเครื่องและบน Cloud กรุณากดสมัครสมาชิกก่อน');
-            }
-          } catch (err) {
-            alert('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์กลางได้ กรุณาเช็กอินเทอร์เน็ต');
-          } finally {
-            btn.textContent = origLabel;
-            btn.disabled = false;
-          }
-        }
+  try {
+    const res = await fetch(`${FIREBASE_DB_URL}/users/${safeCloudKey(id)}.json`);
+    const cloudUser = await res.json();
+
+    if (authMode === 'register') {
+      if (!name) return alert('กรุณากรอกชื่อผู้ใช้งาน (Display Name)');
+      if (users[id] || cloudUser) return alert('User ID นี้มีผู้ใช้งานแล้ว กรุณาใช้ ID อื่น');
+
+      const newUser = {
+        id, pass, name,
+        points: 10, hp: 100,
+        lastLoginDate: todayStr(),
+        lastPenaltyDate: todayStr(),
+        inv: { skip: 0, freeze: 0 },
+        customRewards: [],
+        exam: null,
+        memo: '',
+        items: [],
+        settings: { lang: 'th', theme: 'red', pause: false, roast: 'sarcastic', sound: true, apiKey: '' }
+      };
+      users[id] = newUser;
+      saveUsers(users);
+      localStorage.setItem(SESSION_KEY, id);
+      bootApp(newUser);
+      saveCurrentUser(); // ดันบัญชีใหม่ขึ้น Firebase ทันที
+    } else {
+      // โหมดเข้าสู่ระบบ: เช็กทั้งในเครื่องและบน Cloud
+      const targetUser = cloudUser || users[id];
+      if (!targetUser || targetUser.pass !== pass) {
+        return alert('User ID หรือรหัสผ่านไม่ถูกต้อง');
       }
+      users[id] = targetUser;
+      saveUsers(users);
+      localStorage.setItem(SESSION_KEY, id);
+      bootApp(targetUser);
     }
-  }, true);
-
-  // ซิงค์บัญชีที่ล็อกอินอยู่ปัจจุบันขึ้น Cloud ทันทีที่เปิดแอป
-  if (typeof currentUser !== 'undefined' && currentUser && currentUser.id) {
-    setTimeout(() => { window.saveCurrentUser(); }, 1000);
+  } catch (err) {
+    // กรณีไม่มีเน็ต ให้สลับใช้โหมดออฟไลน์ในเครื่อง
+    if (authMode === 'login' && users[id] && users[id].pass === pass) {
+      localStorage.setItem(SESSION_KEY, id);
+      bootApp(users[id]);
+    } else {
+      alert('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์กลางได้ กรุณาตรวจสอบอินเทอร์เน็ต');
+    }
+  } finally {
+    btn.textContent = origLabel;
+    btn.disabled = false;
   }
-})();
+};
 
 // 3. ค้นหาและแอดเพื่อนจากชื่อ ID หรือ ชื่อแสดงผล บน Cloud
 window.searchAndAddCloudFriend = async function() {
@@ -810,31 +752,24 @@ window.searchAndAddCloudFriend = async function() {
   const keyword = (inp?.value || '').trim().toLowerCase();
   if (!keyword) return alert('กรุณาพิมพ์ ID หรือ ชื่อของเพื่อนก่อนครับ');
 
-  const origText = btn ? btn.textContent : 'ค้นหา & แอด';
+  const origText = btn ? btn.textContent : 'แอดเพื่อน';
   if (btn) { btn.textContent = 'กำลังค้นหา...'; btn.disabled = true; }
 
   try {
     const res = await fetch(`${FIREBASE_DB_URL}/users.json`);
     const allUsers = await res.json();
-    if (!allUsers) {
-      alert('ยังไม่มีข้อมูลผู้ใช้บนเซิร์ฟเวอร์กลาง');
-      return;
-    }
+    if (!allUsers) return alert('ยังไม่มีข้อมูลผู้ใช้บนเซิร์ฟเวอร์กลาง');
 
-    const userList = Object.values(allUsers);
-    const found = userList.find(u =>
+    const found = Object.values(allUsers).find(u =>
       String(u.id || '').toLowerCase() === keyword ||
       String(u.name || '').toLowerCase() === keyword
     );
 
     if (!found) {
-      alert(`ไม่พบผู้ใช้ที่ชื่อหรือ ID "${inp.value.trim()}" (ให้เพื่อนเปิดแอป 1 ครั้งเพื่อซิงค์ข้อมูลขึ้นระบบก่อน)`);
-      return;
+      return alert(`ไม่พบผู้ใช้ที่ชื่อหรือ ID "${inp.value.trim()}" (ให้เพื่อนเปิดแอป 1 ครั้งเพื่อซิงค์ข้อมูลขึ้นระบบก่อน)`);
     }
-
     if (String(found.id).toLowerCase() === String(currentUser.id).toLowerCase()) {
-      alert('ไม่สามารถแอดตัวเองเป็นเพื่อนได้ครับ');
-      return;
+      return alert('ไม่สามารถแอดตัวเองเป็นเพื่อนได้ครับ');
     }
 
     if (!Array.isArray(currentUser.cloudFriends)) currentUser.cloudFriends = [];
@@ -855,7 +790,6 @@ window.searchAndAddCloudFriend = async function() {
   }
 };
 
-// 4. ลบเพื่อนออกจากรายการ
 window.removeCloudFriend = function(friendId, friendName) {
   if (!confirm(`ต้องการลบ "${friendName}" ออกจากรายชื่อเพื่อนใช่ไหม?`)) return;
   currentUser.cloudFriends = (currentUser.cloudFriends || []).filter(id => id !== friendId);
@@ -863,7 +797,6 @@ window.removeCloudFriend = function(friendId, friendName) {
   renderFriendsModalContent();
 };
 
-// 5. เปิดหน้าต่างเพื่อน & ดึงคะแนนล่าสุดของเพื่อนทุกคนแบบเรียลไทม์
 window.openFriendsModal = function() {
   let modal = document.getElementById('friendsSystemModal');
   if (!modal) {
@@ -892,7 +825,6 @@ window.renderFriendsModalContent = async function() {
         <button onclick="document.getElementById('friendsSystemModal').style.display='none'" style="background:#ef4444;color:#fff;border:none;border-radius:8px;padding:5px 10px;font-weight:bold;cursor:pointer;">ปิด</button>
       </div>
 
-      <!-- ช่องค้นหาและแอดเพื่อนด้วย ID หรือชื่อ -->
       <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:10px;margin-bottom:12px;">
         <div style="font-size:11px;color:#38bdf8;font-weight:bold;margin-bottom:6px;">แอดเพื่อนใหม่ (พิมพ์ ID หรือ ชื่อในแอปของเพื่อน)</div>
         <div style="display:flex;gap:6px;">
@@ -912,7 +844,6 @@ window.renderFriendsModalContent = async function() {
     </div>
   `;
 
-  // ดึงข้อมูลล่าสุดของเพื่อนทุกคนจาก Firebase
   let allCloudUsers = {};
   try {
     const res = await fetch(`${FIREBASE_DB_URL}/users.json`);
@@ -995,46 +926,27 @@ window.renderFriendsModalContent = async function() {
   }).join('');
 };
 
-// 6. แทรกเมนู "7. เพื่อน & อันดับ (Friends)" ต่อจาก "6. วิเคราะห์เวลาว่าง" ภายในกล่องเมนูซ้ายบนเท่านั้น
-(function injectFriendsCustomMenu() {
-  const tryInject = () => {
-    if (document.getElementById('friendsCustomMenuItem')) return;
+// 4. แทรกเมนู "7. เพื่อน & อันดับ (Friends)" เข้าไปใน #catMenu โดยตรง (เป๊ะ 100%)
+(function injectFriendsIntoCatMenu() {
+  const catMenu = document.getElementById('catMenu');
+  if (!catMenu || document.getElementById('friendsCustomMenuItem')) return;
 
-    // หา "ปุ่มรายการที่ 6" ที่อยู่ลึกที่สุด (Leaf element) และไม่ใช่กล่องใหญ่
-    const candidates = Array.from(document.querySelectorAll('div, button, a, li')).filter(el => {
-      const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
-      return txt.startsWith('6. วิเคราะห์เวลาว่าง') && txt.length < 35;
-    });
-
-    // เลือกตัวที่อยู่ชั้นในสุด (รายการเมนูจริง ไม่ใช่กล่องครอบ)
-    const targetItem = candidates[candidates.length - 1];
-    if (!targetItem || !targetItem.parentElement) return;
-
-    const friendItem = targetItem.cloneNode(true);
-    friendItem.id = 'friendsCustomMenuItem';
-    friendItem.innerHTML = `
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;">
-        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
-        <circle cx="9" cy="7" r="4"></circle>
-        <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
-        <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-      </svg>
-      <span>7. เพื่อน &amp; อันดับ (Friends)</span>
-    `;
-    friendItem.onclick = function(e) {
-      e.stopPropagation();
-      const mainMenuBtn = Array.from(document.querySelectorAll('button, div')).find(
-        el => el.id !== 'friendsCustomMenuItem' && (el.textContent || '').trim().startsWith('หน้าหลัก (Today)') && el.textContent.length < 30
-      );
-      if (mainMenuBtn) mainMenuBtn.click();
-      openFriendsModal();
-    };
-
-    // แทรกต่อท้ายรายการที่ 6 โดยตรง
-    targetItem.insertAdjacentElement('afterend', friendItem);
+  const btn = document.createElement('button');
+  btn.id = 'friendsCustomMenuItem';
+  btn.className = 'dropdown-item';
+  btn.innerHTML = `
+    <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+    <span>7. เพื่อน &amp; อันดับ (Friends)</span>
+  `;
+  btn.onclick = function() {
+    catMenu.classList.add('hidden');
+    openFriendsModal();
   };
-
-  tryInject();
-  document.addEventListener('click', () => setTimeout(tryInject, 50));
-  setInterval(tryInject, 1000);
+  catMenu.appendChild(btn);
 })();
+
+// สั่งเรนเดอร์และซิงค์ข้อมูลบัญชีปัจจุบันขึ้น Cloud ทันทีที่โหลดเสร็จ
+if (currentUser) {
+  renderAll();
+  setTimeout(() => { window.saveCurrentUser(); }, 800);
+}
