@@ -511,3 +511,211 @@ window.renderDashboard = function() {
   injectBioMiniHeader();
 };
 if (currentUser) injectBioMiniHeader();
+/* === 7. เครื่องเล่นเพลงลอยแบบแคปซูลหุบ-กางได้ (FLOATING COLLAPSIBLE MUSIC PILL) === */
+window.localPlaylist = [];
+window.currentTrackIdx = 0;
+window.localAudio = new Audio();
+window.isMusicExpanded = false;
+
+// เพิ่ม CSS แอนิเมชันแผ่นเสียงหมุน + ชื่อเพลงเลื่อน
+(function injectMusicPillStyles() {
+  if (document.getElementById('musicPillStyles')) return;
+  const st = document.createElement('style');
+  st.id = 'musicPillStyles';
+  st.textContent = `
+    @keyframes spinDisc { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    @keyframes marqueeText { 0% { transform: translateX(0%); } 100% { transform: translateX(-50%); } }
+    .disc-spinning { animation: spinDisc 6s linear infinite; }
+    .disc-paused { animation-play-state: paused; }
+    .music-marquee-wrap { overflow: hidden; white-space: nowrap; width: 105px; mask-image: linear-gradient(90deg, #000 80%, transparent); }
+    .music-marquee-inner { display: inline-block; padding-right: 24px; }
+    .music-marquee-active { animation: marqueeText 7s linear infinite; }
+  `;
+  document.head.appendChild(st);
+})();
+
+window.localAudio.addEventListener('ended', () => {
+  if (document.getElementById('musicLoopChk')?.checked) {
+    window.localAudio.currentTime = 0;
+    window.localAudio.play();
+  } else {
+    nextLocalTrack();
+  }
+});
+
+window.localAudio.addEventListener('timeupdate', () => {
+  const seek = document.getElementById('musicSeekBar');
+  const timeLbl = document.getElementById('musicTimeLbl');
+  if (seek && window.localAudio.duration) {
+    seek.value = (window.localAudio.currentTime / window.localAudio.duration) * 100;
+  }
+  if (timeLbl && window.localAudio.duration) {
+    const curM = Math.floor(window.localAudio.currentTime / 60);
+    const curS = String(Math.floor(window.localAudio.currentTime % 60)).padStart(2, '0');
+    const durM = Math.floor(window.localAudio.duration / 60);
+    const durS = String(Math.floor(window.localAudio.duration % 60)).padStart(2, '0');
+    timeLbl.textContent = `${curM}:${curS} / ${durM}:${durS}`;
+  }
+});
+
+window.handleLocalMusicSelect = function(e) {
+  const files = Array.from(e.target.files || []);
+  if (!files.length) return;
+  window.localPlaylist.forEach(item => URL.revokeObjectURL(item.url));
+  window.localPlaylist = files.map(f => ({
+    name: f.name.replace(/\.[^/.]+$/, ''),
+    url: URL.createObjectURL(f)
+  }));
+  window.currentTrackIdx = 0;
+  playLocalTrack(0);
+};
+
+window.playLocalTrack = function(idx) {
+  if (!window.localPlaylist.length) return;
+  window.currentTrackIdx = (idx + window.localPlaylist.length) % window.localPlaylist.length;
+  const track = window.localPlaylist[window.currentTrackIdx];
+  window.localAudio.src = track.url;
+  window.localAudio.play();
+  if (typeof isRaining !== 'undefined' && isRaining && typeof toggleFocusRain === 'function') {
+    toggleFocusRain();
+  }
+  updateMusicPillUI();
+};
+
+window.toggleLocalPlay = function(e) {
+  if (e) e.stopPropagation();
+  if (!window.localPlaylist.length) {
+    window.isMusicExpanded = true;
+    updateMusicPillUI();
+    document.getElementById('localMusicInput')?.click();
+    return;
+  }
+  if (window.localAudio.paused) {
+    window.localAudio.play();
+  } else {
+    window.localAudio.pause();
+  }
+  updateMusicPillUI();
+};
+
+window.toggleMusicExpand = function(state) {
+  window.isMusicExpanded = typeof state === 'boolean' ? state : !window.isMusicExpanded;
+  updateMusicPillUI();
+};
+
+window.nextLocalTrack = function() {
+  if (window.localPlaylist.length) playLocalTrack(window.currentTrackIdx + 1);
+};
+
+window.prevLocalTrack = function() {
+  if (window.localPlaylist.length) playLocalTrack(window.currentTrackIdx - 1);
+};
+
+window.updateMusicPillUI = function() {
+  const pill = document.getElementById('floatingMusicPill');
+  const card = document.getElementById('floatingMusicCard');
+  if (!pill || !card) return;
+
+  const isPlaying = !window.localAudio.paused && window.localPlaylist.length > 0;
+  const trackName = window.localPlaylist.length
+    ? window.localPlaylist[window.currentTrackIdx].name
+    : 'ยังไม่ได้เลือกเพลง';
+
+  // สลับโหมดหุบ vs กาง
+  pill.style.display = window.isMusicExpanded ? 'none' : 'flex';
+  card.style.display = window.isMusicExpanded ? 'block' : 'none';
+
+  // อัปเดตตัวหุบ (Mini Pill)
+  const disc = document.getElementById('pillDiscVisual');
+  const iconWrap = document.getElementById('pillPlayIcon');
+  const pillTitle = document.getElementById('pillTrackTitle');
+
+  if (disc) {
+    disc.className = isPlaying ? 'disc-spinning' : 'disc-spinning disc-paused';
+  }
+  if (iconWrap) {
+    iconWrap.innerHTML = isPlaying
+      ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="#fff"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
+      : '<svg width="14" height="14" viewBox="0 0 24 24" fill="#fff"><polygon points="6,4 20,12 6,20"/></svg>';
+  }
+  if (pillTitle) {
+    if (trackName.length > 14 && isPlaying) {
+      pillTitle.innerHTML = `<span class="music-marquee-inner music-marquee-active">${trackName} &nbsp;&bull;&nbsp; ${trackName}</span>`;
+    } else {
+      pillTitle.innerHTML = `<span class="music-marquee-inner">${trackName}</span>`;
+    }
+  }
+
+  // อัปเดตตัวกาง (Expanded Card)
+  const cardTitle = document.getElementById('cardTrackTitle');
+  const cardPlayBtn = document.getElementById('cardPlayPauseBtn');
+  if (cardTitle) {
+    cardTitle.textContent = window.localPlaylist.length
+      ? `${window.currentTrackIdx + 1}/${window.localPlaylist.length} : ${trackName}`
+      : 'กดปุ่ม "เลือกเพลง" เพื่อเปิดไฟล์ในเครื่อง';
+  }
+  if (cardPlayBtn) {
+    cardPlayBtn.textContent = isPlaying ? 'หยุด' : 'เล่น';
+  }
+};
+
+function createFloatingMusicWidget() {
+  if (document.getElementById('floatingMusicContainer')) return;
+
+  const container = document.createElement('div');
+  container.id = 'floatingMusicContainer';
+  container.style.cssText = 'position:fixed;right:0;bottom:84px;z-index:9990;font-family:sans-serif;';
+
+  container.innerHTML = `
+    <input type="file" id="localMusicInput" accept="audio/*" multiple style="display:none;" onchange="handleLocalMusicSelect(event)">
+
+    <!-- 1. โหมดหุบเป็นแคปซูลติดขอบขวา (เหมือน Reels) -->
+    <div id="floatingMusicPill" style="display:flex;align-items:center;gap:10px;background:rgba(15,23,42,0.95);backdrop-filter:blur(8px);border:1px solid #334155;border-right:none;border-radius:999px 0 0 999px;padding:6px 12px 6px 7px;box-shadow:-4px 4px 16px rgba(0,0,0,0.5);">
+      <!-- แผ่นเสียงกลม + ปุ่มเล่น/หยุดตรงกลาง -->
+      <div onclick="toggleLocalPlay(event)" style="position:relative;width:38px;height:38px;border-radius:50%;cursor:pointer;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
+        <div id="pillDiscVisual" style="position:absolute;inset:0;border-radius:50%;background:conic-gradient(#10b981,#064e3b,#34d399,#022c22,#10b981);border:2px solid #34d399;"></div>
+        <div id="pillPlayIcon" style="position:relative;z-index:2;width:22px;height:22px;border-radius:50%;background:rgba(2,6,23,0.75);display:flex;align-items:center;justify-content:center;"></div>
+      </div>
+
+      <!-- ชื่อเพลง + ปุ่มดูเพลง -->
+      <div onclick="toggleMusicExpand(true)" style="cursor:pointer;min-width:0;">
+        <div id="pillTrackTitle" class="music-marquee-wrap" style="font-size:12px;font-weight:bold;color:#f8fafc;line-height:1.2;"></div>
+        <div style="font-size:11px;color:#38bdf8;font-weight:bold;margin-top:2px;">ดูเพลง</div>
+      </div>
+    </div>
+
+    <!-- 2. โหมดกางเต็มกล่องควบคุม -->
+    <div id="floatingMusicCard" style="display:none;width:290px;margin-right:12px;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:12px;box-shadow:0 10px 25px rgba(0,0,0,0.75);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span style="font-size:11px;color:#10b981;font-weight:bold;">เครื่องเล่นเพลงในเครื่อง</span>
+        <div style="display:flex;gap:6px;">
+          <label for="localMusicInput" style="background:#064e3b;border:1px solid #10b981;color:#6ee7b7;font-size:11px;padding:3px 8px;border-radius:6px;cursor:pointer;font-weight:bold;">เลือกเพลง</label>
+          <button onclick="toggleMusicExpand(false)" style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11px;padding:3px 8px;border-radius:6px;cursor:pointer;">หุบเก็บ</button>
+        </div>
+      </div>
+
+      <div id="cardTrackTitle" style="font-size:12px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:6px;"></div>
+
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+        <input id="musicSeekBar" type="range" min="0" max="100" value="0" style="flex:1;accent-color:#10b981;height:4px;" oninput="if(window.localAudio.duration) window.localAudio.currentTime = (this.value/100)*window.localAudio.duration">
+        <span id="musicTimeLbl" style="font-size:10px;color:#94a3b8;min-width:56px;text-align:right;">0:00 / 0:00</span>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <div style="display:flex;gap:5px;">
+          <button onclick="prevLocalTrack()" style="background:#1e293b;border:1px solid #334155;color:#fff;font-size:11px;padding:5px 8px;border-radius:6px;cursor:pointer;">ก่อนหน้า</button>
+          <button id="cardPlayPauseBtn" onclick="toggleLocalPlay()" style="background:#10b981;border:none;color:#020617;font-size:11px;font-weight:bold;padding:5px 12px;border-radius:6px;cursor:pointer;">เล่น</button>
+          <button onclick="nextLocalTrack()" style="background:#1e293b;border:1px solid #334155;color:#fff;font-size:11px;padding:5px 8px;border-radius:6px;cursor:pointer;">ถัดไป</button>
+        </div>
+        <label style="font-size:11px;color:#94a3b8;display:flex;align-items:center;gap:4px;cursor:pointer;">
+          <input id="musicLoopChk" type="checkbox" style="accent-color:#10b981;"> วนซ้ำ
+        </label>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(container);
+  updateMusicPillUI();
+}
+
+createFloatingMusicWidget();
