@@ -1049,9 +1049,8 @@ if (currentUser) {
   renderAll();
   setTimeout(() => { window.saveCurrentUser(); }, 800);
 }
-/* === 9. ระบบกันโกง 3 ชั้น (GPS สถานที่เรียน + ล็อกเวลา & ถ่ายรูปสด + เพื่อนตรวจหลักฐาน) === */
+   /* === 9. ระบบกันโกง 3 ชั้น + แคตตาล็อกหลักฐานสไตล์ IG Grid & ระบบรายงาน === */
 
-// 9.1 คำนวณระยะห่างพิกัด GPS (หน่วย: เมตร)
 function calcDistanceMeters(lat1, lon1, lat2, lon2) {
   const R = 6371e3;
   const toRad = x => (x * Math.PI) / 180;
@@ -1061,13 +1060,13 @@ function calcDistanceMeters(lat1, lon1, lat2, lon2) {
   return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
 }
 
-// 9.2 บีบอัดรูปถ่ายสด + ประทับเวลา (Watermark Timestamp) กันเอารูปเก่ามาใช้ซ้ำ
+// 9.1 ถ่ายรูปสด + ประทับเวลา (Timestamp Watermark)
 function captureLivePhotoWithStamp(labelText) {
   return new Promise((resolve, reject) => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = 'image/*';
-    input.setAttribute('capture', 'environment'); // บังคับเปิดกล้องถ่ายสด
+    input.setAttribute('capture', 'environment');
 
     input.onchange = e => {
       const file = e.target.files?.[0];
@@ -1078,7 +1077,7 @@ function captureLivePhotoWithStamp(labelText) {
         const img = new Image();
         img.onload = () => {
           const canvas = document.createElement('canvas');
-          const maxW = 480;
+          const maxW = 540;
           const scale = Math.min(1, maxW / img.width);
           canvas.width = Math.round(img.width * scale);
           canvas.height = Math.round(img.height * scale);
@@ -1086,9 +1085,8 @@ function captureLivePhotoWithStamp(labelText) {
           const ctx = canvas.getContext('2d');
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-          // ประทับตราเวลาและชื่อกิจกรรมลงบนรูป
           const nowStr = new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
-          ctx.fillStyle = 'rgba(2, 6, 23, 0.78)';
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.8)';
           ctx.fillRect(0, canvas.height - 34, canvas.width, 34);
           ctx.fillStyle = '#34d399';
           ctx.font = 'bold 12px sans-serif';
@@ -1105,7 +1103,7 @@ function captureLivePhotoWithStamp(labelText) {
   });
 }
 
-// 9.3 หน้าต่างตั้งค่าสถานที่เรียน & พิกัด GPS
+// 9.2 ตั้งค่าพิกัดสถานที่เรียน (GPS)
 window.openCampusGpsModal = function() {
   let modal = document.getElementById('campusGpsModal');
   if (!modal) {
@@ -1131,7 +1129,7 @@ window.openCampusGpsModal = function() {
       <div style="display:flex;flex-direction:column;gap:8px;font-size:12px;">
         <div>
           <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">ชื่อสถานที่เรียน / มหาวิทยาลัย</label>
-          <input id="gpsPlaceInput" type="text" value="${gps.placeName || ''}" placeholder="เช่น มมส เขตพื้นที่ขามเรียง / คณะการบัญชี" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;">
+          <input id="gpsPlaceInput" type="text" value="${gps.placeName || ''}" placeholder="เช่น มหาวิทยาลัยมหาสารคาม" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;">
         </div>
 
         <button type="button" id="detectGpsBtn" onclick="detectCurrentCampusGps()" style="background:#1e3a8a;border:1px solid #3b82f6;color:#93c5fd;font-weight:bold;padding:9px;border-radius:8px;cursor:pointer;">
@@ -1173,8 +1171,8 @@ window.detectCurrentCampusGps = function() {
       document.getElementById('gpsEnabledChk').checked = true;
       if (btn) { btn.textContent = '✓ ดึงพิกัดสำเร็จ! กดบันทึกด้านล่างได้เลย'; btn.disabled = false; }
     },
-    err => {
-      alert('ไม่สามารถดึงพิกัดได้: กรุณาเปิด Location (ตำแหน่งที่ตั้ง) ในมือถือและอนุญาตสิทธิ์ให้เบราว์เซอร์');
+    () => {
+      alert('ไม่สามารถดึงพิกัดได้: กรุณาเปิด Location ในมือถือและอนุญาตสิทธิ์ให้เบราว์เซอร์');
       if (btn) { btn.textContent = 'ดึงพิกัด GPS ปัจจุบัน (ลองใหม่อีกครั้ง)'; btn.disabled = false; }
     },
     { enableHighAccuracy: true, timeout: 10000 }
@@ -1199,29 +1197,31 @@ window.saveCampusGps = function() {
   document.getElementById('campusGpsModal').style.display = 'none';
 };
 
-// 9.4 เก็บบันทึกหลักฐานล่าสุด (เพื่อให้เพื่อนตรวจสอบได้บน Cloud)
-function pushProofRecord(typeLabel, title, note, photoDataUrl, gpsStatus) {
+// 9.3 บันทึกหลักฐานลงแคตตาล็อก (เก็บสูงสุด 9 รูป เพื่อเรียงตาราง IG 3x3 สวยงาม)
+function pushProofRecord(typeLabel, title, note, photoDataUrl, gpsStatus, ptsEarned) {
   if (!Array.isArray(currentUser.proofLogs)) currentUser.proofLogs = [];
   currentUser.proofLogs.unshift({
+    id: 'pf_' + Date.now(),
     type: typeLabel,
     title: title,
     note: note || '',
     photo: photoDataUrl || '',
     gpsStatus: gpsStatus || '',
+    pts: ptsEarned || 5,
+    reports: [], // เก็บรายชื่อเพื่อนที่กดรายงานรูปนี้
+    penalized: false,
     timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
   });
-  // เก็บ 5 รายการล่าสุดเพื่อไม่ให้ไฟล์ฐานข้อมูลใหญ่เกินไป
-  if (currentUser.proofLogs.length > 5) currentUser.proofLogs = currentUser.proofLogs.slice(0, 5);
+  if (currentUser.proofLogs.length > 9) currentUser.proofLogs = currentUser.proofLogs.slice(0, 9);
 }
 
-// 9.5 อัปเกรดระบบเช็กชื่อเข้าเรียน: ตรวจช่วงเวลา + ตรวจ GPS + บังคับถ่ายรูปสด
+// 9.4 เช็กชื่อเข้าเรียน (ล็อกเวลา + GPS + ถ่ายรูปสด)
 window.attendClass = async function(id, attended) {
   const it = currentUser.items.find(i => i.id === id);
   if (!it) return;
   const today = todayStr();
   if (it.lastCheckedDate === today) return alert('คุณเช็คชื่อวิชานี้ของวันนี้ไปแล้ว!');
 
-  // กรณีกด "ขาดเรียน" บันทึกได้ทันทีไม่ต้องถ่ายรูป
   if (!attended) {
     it.lastCheckedDate = today;
     it.done = true;
@@ -1235,7 +1235,6 @@ window.attendClass = async function(id, attended) {
     return alert(`ขาดเรียน ${it.name}! โดนหัก -10 แต้ม (ขาดไปแล้ว ${it.absentCount}/${it.maxAbs} ครั้ง | เหลือโควตา ${Math.max(0, remain)} ครั้ง)`);
   }
 
-  // ด่านที่ 1: ตรวจสอบช่วงเวลาเรียน (อนุญาตก่อนเริ่ม 15 นาที ถึงหลังเริ่ม 45 นาที)
   const now = new Date();
   const nowMins = now.getHours() * 60 + now.getMinutes();
   const startMins = timeToMins(it.start);
@@ -1244,7 +1243,6 @@ window.attendClass = async function(id, attended) {
     return alert(`หมดเวลาหรือยังไม่ถึงเวลาเช็กชื่อ!\nวิชา ${it.name} (${it.start}-${it.end}) เช็กชื่อได้เฉพาะช่วงก่อนเริ่ม 15 นาที จนถึงหลังเริ่ม 45 นาทีเท่านั้น`);
   }
 
-  // ด่านที่ 2: ตรวจสอบพิกัด GPS สถานที่เรียน
   let gpsTag = 'ไม่ได้เปิดตรวจ GPS';
   const gps = currentUser.campusGps;
   if (gps && gps.enabled && !isNaN(gps.lat) && !isNaN(gps.lng)) {
@@ -1263,7 +1261,6 @@ window.attendClass = async function(id, attended) {
     }
   }
 
-  // ด่านที่ 3: บังคับถ่ายรูปสดยืนยันในห้องเรียน
   try {
     alert(`ผ่านการตรวจเวลาและพิกัดแล้ว!\nกรุณาถ่ายรูปสดบรรยากาศในห้องเรียน / สไลด์อาจารย์ เพื่อยืนยันรับ +5 แต้ม`);
     const photoUrl = await captureLivePhotoWithStamp(`เข้าเรียน: ${it.name}`);
@@ -1272,28 +1269,24 @@ window.attendClass = async function(id, attended) {
     it.done = true;
     currentUser.points += 5;
     changeHp(5);
-    pushProofRecord('เข้าเรียน', `${it.code ? `[${it.code}] ` : ''}${it.name}`, `เข้าเรียนตรงเวลา (${it.start}-${it.end})`, photoUrl, gpsTag);
+    pushProofRecord('เข้าเรียน', `${it.code ? `[${it.code}] ` : ''}${it.name}`, `เข้าเรียนตรงเวลา (${it.start}-${it.end})`, photoUrl, gpsTag, 5);
     fireConfetti();
     saveCurrentUser();
     renderAll();
-    alert(`ยืนยันเข้าเรียน ${it.name} สำเร็จ! +5 แต้ม (บันทึกหลักฐานขึ้นระบบเรียบร้อย)`);
+    alert(`ยืนยันเข้าเรียน ${it.name} สำเร็จ! +5 แต้ม (โพสต์ลงแคตตาล็อกหลักฐานแล้ว)`);
   } catch (err) {
     alert(`ยกเลิกการเช็กชื่อ: ${err} (ต้องถ่ายรูปสดยืนยันเท่านั้นจึงจะได้แต้ม)`);
   }
 };
 
-// 9.6 อัปเกรดระบบส่งงาน & อ่านหนังสือ: กันพิมพ์มั่ว + บังคับถ่ายรูปสด
+// 9.5 ส่งงาน & อ่านหนังสือ (กันข้อความซ้ำ + ถ่ายรูปสด)
 window.submitProof = async function() {
   const txtEl = document.getElementById('proofText');
   const txt = (txtEl?.value || '').trim();
   if (txt.length < 10) return alert('กรุณาสรุปสิ่งที่ทำ/อ่านอย่างน้อย 10 ตัวอักษร');
-
-  // กันพิมพ์ตัวอักษรซ้ำมั่วๆ เช่น aaaaaaaaaa หรือ 1111111111
   if (/^(.)\1{5,}$/.test(txt.replace(/\s/g, ''))) {
     return alert('ระบบตรวจพบการพิมพ์ข้อความซ้ำมั่วๆ กรุณาพิมพ์สรุปเนื้อหาจริงครับ');
   }
-
-  // กันก๊อปปี้ข้อความเดิมซ้ำกับครั้งก่อน
   const lastLog = (currentUser.proofLogs || [])[0];
   if (lastLog && lastLog.note === txt) {
     return alert('ห้ามใช้ข้อความสรุปซ้ำกับภารกิจก่อนหน้าครับ');
@@ -1309,19 +1302,258 @@ window.submitProof = async function() {
     it.done = true;
     currentUser.points += 10;
     changeHp(5);
-    pushProofRecord('ภารกิจสำเร็จ', it.name, txt, photoUrl, 'ยืนยันภาพถ่ายสด');
+    pushProofRecord('ภารกิจสำเร็จ', it.name, txt, photoUrl, 'ยืนยันภาพถ่ายสด', 10);
     if (txtEl) txtEl.value = '';
     document.getElementById('proofModal').classList.add('hidden');
     fireConfetti();
     saveCurrentUser();
     renderAll();
-    alert(`ส่งหลักฐานสำเร็จ! รับ +10 แต้ม (บันทึกขึ้นหน้าอันดับเพื่อนแล้ว)`);
+    alert(`ส่งหลักฐานสำเร็จ! รับ +10 แต้ม (โพสต์ลงแคตตาล็อกหลักฐานแล้ว)`);
   } catch (err) {
     alert(`ยกเลิกการส่งงาน: ${err} (ต้องถ่ายรูปหลักฐานสดเท่านั้นจึงจะได้รับแต้ม)`);
   }
 };
 
-// 9.7 เพิ่มปุ่มตั้งค่า GPS ในหน้าหลักอัตโนมัติ
+// 9.6 แคตตาล็อกหลักฐานสไตล์ IG Profile & 3-Column Grid
+window.activeIgUserData = null;
+window.activeIgFilter = 'ALL';
+
+window.openIgCatalogModal = async function(targetId, targetName) {
+  let modal = document.getElementById('igCatalogModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'igCatalogModal';
+    modal.style.cssText = 'position:fixed;inset:0;background:#020617;z-index:10000;display:flex;flex-direction:column;color:#fff;overflow-y:auto;';
+    document.body.appendChild(modal);
+  }
+  modal.style.display = 'flex';
+  modal.innerHTML = `<div style="margin:auto;color:#94a3b8;font-size:13px;">กำลังโหลดแคตตาล็อกหลักฐานของ ${targetName || currentUser.name}...</div>`;
+
+  const uid = targetId || currentUser.id;
+  let userData = null;
+  if (uid === currentUser.id) {
+    userData = currentUser;
+  } else {
+    try {
+      const res = await fetch(`${FIREBASE_DB_URL}/users/${safeCloudKey(uid)}.json`);
+      userData = await res.json();
+    } catch (e) {}
+  }
+
+  if (!userData) {
+    modal.innerHTML = `<div style="margin:auto;text-align:center;"><p>ไม่พบข้อมูลผู้ใช้</p><button onclick="document.getElementById('igCatalogModal').style.display='none'" class="btn btn-danger btn-sm">ปิด</button></div>`;
+    return;
+  }
+
+  window.activeIgUserData = userData;
+  window.activeIgFilter = 'ALL';
+  renderIgCatalogBody();
+};
+
+window.setIgCatalogFilter = function(filterType) {
+  window.activeIgFilter = filterType;
+  renderIgCatalogBody();
+};
+
+window.renderIgCatalogBody = function() {
+  const modal = document.getElementById('igCatalogModal');
+  const u = window.activeIgUserData;
+  if (!modal || !u) return;
+
+  const isMe = u.id === currentUser.id;
+  const bio = u.bioData || { major: 'AC30 MSU', quote: 'วินัยสร้างอิสระ', goal: '' };
+  const allLogs = Array.isArray(u.proofLogs) ? u.proofLogs : [];
+  const filteredLogs = allLogs.filter(lg => {
+    if (window.activeIgFilter === 'CLASS') return lg.type === 'เข้าเรียน';
+    if (window.activeIgFilter === 'TASK') return lg.type !== 'เข้าเรียน';
+    return true;
+  });
+
+  const classCount = (u.items || []).filter(i => i.type === 'class').length;
+  const avatarHtml = u.avatar
+    ? `<img src="${u.avatar}" style="width:76px;height:76px;border-radius:50%;object-fit:cover;border:2px solid #334155;flex-shrink:0;">`
+    : `<div style="width:76px;height:76px;border-radius:50%;background:#0f172a;border:2px solid #334155;display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:bold;color:#10b981;flex-shrink:0;">${(u.name || 'U')[0]}</div>`;
+
+  const gridHtml = filteredLogs.length
+    ? filteredLogs.map((lg, idx) => {
+        const realIdx = allLogs.indexOf(lg);
+        const isFlagged = lg.penalized || (Array.isArray(lg.reports) && lg.reports.length > 0);
+        return `
+          <div onclick="openSingleProofDetail(${realIdx})" style="position:relative;aspect-ratio:1/1;background:#0f172a;overflow:hidden;cursor:pointer;border:0.5px solid #020617;">
+            ${lg.photo
+              ? `<img src="${lg.photo}" style="width:100%;height:100%;object-fit:cover;filter:${isFlagged ? 'grayscale(80%) brightness(0.6)' : 'none'};">`
+              : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:11px;color:#64748b;padding:6px;text-align:center;">${lg.title}</div>`
+            }
+            <div style="position:absolute;top:5px;right:5px;background:${isFlagged ? '#ef4444' : 'rgba(2,6,23,0.78)'};color:${isFlagged ? '#fff' : '#34d399'};font-size:9px;font-weight:bold;padding:2px 5px;border-radius:4px;">
+              ${isFlagged ? 'ผิดกติกา!' : `+${lg.pts || 5}`}
+            </div>
+            <div style="position:absolute;bottom:0;inset-x:0;background:linear-gradient(transparent,rgba(0,0,0,0.85));padding:10px 5px 4px;font-size:9px;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              ${lg.title}
+            </div>
+          </div>
+        `;
+      }).join('')
+    : `<div style="grid-column:1/-1;text-align:center;color:#64748b;font-size:12px;padding:40px 16px;">ยังไม่มีโพสต์หลักฐานภาพถ่ายในหมวดนี้</div>`;
+
+  modal.innerHTML = `
+    <!-- Top Bar สไตล์ IG -->
+    <div style="position:sticky;top:0;z-index:10;background:#020617;border-bottom:1px solid #1e293b;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button onclick="document.getElementById('igCatalogModal').style.display='none'" style="background:none;border:none;color:#fff;font-size:18px;cursor:pointer;padding:0 4px;">&#8592;</button>
+        <strong style="font-size:16px;">${u.id}</strong>
+        <span style="font-size:10px;background:#064e3b;color:#34d399;padding:2px 7px;border-radius:99px;">HP ${u.hp ?? 100}%</span>
+      </div>
+      <button onclick="document.getElementById('igCatalogModal').style.display='none'" style="background:#1e293b;border:none;color:#cbd5e1;font-size:11px;padding:5px 10px;border-radius:8px;cursor:pointer;">ปิดหน้านี้</button>
+    </div>
+
+    <!-- ส่วนหัวโปรไฟล์ + สถิติ 3 ช่อง -->
+    <div style="padding:14px 16px 10px;max-width:480px;width:100%;margin:0 auto;">
+      <div style="display:flex;align-items:center;gap:18px;margin-bottom:10px;">
+        ${avatarHtml}
+        <div style="flex:1;display:grid;grid-template-columns:repeat(3,1fr);text-align:center;">
+          <div>
+            <div style="font-size:16px;font-weight:bold;color:#fff;">${allLogs.length}</div>
+            <div style="font-size:11px;color:#94a3b8;">หลักฐาน</div>
+          </div>
+          <div>
+            <div style="font-size:16px;font-weight:bold;color:#10b981;">${u.points || 0}</div>
+            <div style="font-size:11px;color:#94a3b8;">แต้มสะสม</div>
+          </div>
+          <div>
+            <div style="font-size:16px;font-weight:bold;color:#fff;">${classCount}</div>
+            <div style="font-size:11px;color:#94a3b8;">วิชาเรียน</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bio สไตล์ IG -->
+      <div style="font-size:13px;line-height:1.4;margin-bottom:12px;">
+        <div style="font-weight:bold;color:#fff;">${u.name}</div>
+        <div style="color:#38bdf8;font-size:12px;">${bio.major || 'นักศึกษา'}</div>
+        <div style="color:#e2e8f0;font-size:12px;margin-top:2px;">${bio.quote || ''}</div>
+        ${bio.goal ? `<div style="color:#94a3b8;font-size:11px;margin-top:2px;">เป้าหมาย: ${bio.goal}</div>` : ''}
+      </div>
+
+      <!-- ปุ่มแอ็กชันใต้ Bio -->
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+        ${isMe
+          ? `<button onclick="document.getElementById('igCatalogModal').style.display='none'; openBioModal();" style="background:#1e293b;border:none;color:#fff;font-size:12px;font-weight:bold;padding:7px;border-radius:8px;cursor:pointer;">แก้ไขโปรไฟล์ / ไบโอ</button>
+             <button onclick="openIgCatalogModal('${u.id}', '${u.name}')" style="background:#1e293b;border:none;color:#38bdf8;font-size:12px;font-weight:bold;padding:7px;border-radius:8px;cursor:pointer;">รีเฟรชคลังรูป</button>`
+          : `<button onclick="openIgCatalogModal('${u.id}', '${u.name}')" style="background:#1e293b;border:none;color:#38bdf8;font-size:12px;font-weight:bold;padding:7px;border-radius:8px;cursor:pointer;">รีเฟรชตรวจรูปเพื่อน</button>
+             <button onclick="document.getElementById('igCatalogModal').style.display='none'; openFriendsModal();" style="background:#1e293b;border:none;color:#fff;font-size:12px;font-weight:bold;padding:7px;border-radius:8px;cursor:pointer;">กลับหน้าอันดับ</button>`
+        }
+      </div>
+    </div>
+
+    <!-- แถบแท็บสลับหมวดหมู่รูป (Grid Tabs) -->
+    <div style="max-width:480px;width:100%;margin:0 auto;display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid #1e293b;border-bottom:1px solid #1e293b;">
+      <button onclick="setIgCatalogFilter('ALL')" style="background:none;border:none;border-bottom:2px solid ${window.activeIgFilter === 'ALL' ? '#fff' : 'transparent'};color:${window.activeIgFilter === 'ALL' ? '#fff' : '#64748b'};padding:10px;font-size:12px;font-weight:bold;cursor:pointer;">ทั้งหมด (${allLogs.length})</button>
+      <button onclick="setIgCatalogFilter('CLASS')" style="background:none;border:none;border-bottom:2px solid ${window.activeIgFilter === 'CLASS' ? '#fff' : 'transparent'};color:${window.activeIgFilter === 'CLASS' ? '#fff' : '#64748b'};padding:10px;font-size:12px;font-weight:bold;cursor:pointer;">เข้าเรียน</button>
+      <button onclick="setIgCatalogFilter('TASK')" style="background:none;border:none;border-bottom:2px solid ${window.activeIgFilter === 'TASK' ? '#fff' : 'transparent'};color:${window.activeIgFilter === 'TASK' ? '#fff' : '#64748b'};padding:10px;font-size:12px;font-weight:bold;cursor:pointer;">ภารกิจ/อ่าน</button>
+    </div>
+
+    <!-- ตารางรูปภาพ 3 คอลัมน์ (IG Grid) -->
+    <div style="max-width:480px;width:100%;margin:0 auto;display:grid;grid-template-columns:repeat(3,1fr);gap:2px;padding-bottom:30px;">
+      ${gridHtml}
+    </div>
+  `;
+};
+
+// 9.7 เปิดดูรูปขยายใหญ่ + ปุ่มกดรายงานรูปผิดกติกา (หักแต้มเพื่อนจริงบน Cloud)
+window.openSingleProofDetail = function(idx) {
+  const u = window.activeIgUserData;
+  if (!u || !u.proofLogs || !u.proofLogs[idx]) return;
+  const lg = u.proofLogs[idx];
+  const isMe = u.id === currentUser.id;
+  const reporters = Array.isArray(lg.reports) ? lg.reports : [];
+  const alreadyReported = reporters.includes(currentUser.id);
+
+  let detailModal = document.getElementById('singleProofViewer');
+  if (!detailModal) {
+    detailModal = document.createElement('div');
+    detailModal.id = 'singleProofViewer';
+    detailModal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.92);z-index:10001;display:flex;align-items:center;justify-content:center;padding:16px;';
+    document.body.appendChild(detailModal);
+  }
+  detailModal.style.display = 'flex';
+
+  detailModal.innerHTML = `
+    <div style="background:#0f172a;border:1px solid #334155;border-radius:16px;width:100%;max-width:380px;overflow:hidden;color:#fff;">
+      <div style="padding:10px 14px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1e293b;">
+        <div>
+          <strong style="font-size:13px;color:#10b981;">${u.name}</strong>
+          <div style="font-size:10px;color:#94a3b8;">${lg.timeStr} • ${lg.gpsStatus || ''}</div>
+        </div>
+        <button onclick="document.getElementById('singleProofViewer').style.display='none'" style="background:#334155;color:#fff;border:none;border-radius:6px;padding:4px 9px;font-size:11px;cursor:pointer;">ปิด</button>
+      </div>
+
+      ${lg.photo ? `<img src="${lg.photo}" style="width:100%;max-height:360px;object-fit:contain;background:#020617;display:block;">` : ''}
+
+      <div style="padding:12px 14px;">
+        <div style="font-size:13px;font-weight:bold;color:#fff;margin-bottom:4px;">[${lg.type}] ${lg.title}</div>
+        <div style="font-size:12px;color:#cbd5e1;margin-bottom:10px;">${lg.note || ''}</div>
+
+        ${lg.penalized ? `
+          <div style="background:rgba(239,68,68,0.18);border:1px solid #ef4444;color:#fca5a5;font-size:11px;padding:8px;border-radius:8px;margin-bottom:8px;">
+            รูปนี้ถูกเพื่อนรายงานว่าผิดกติกา (หัก -15 แต้มแล้ว) โดย: ${reporters.join(', ')}
+          </div>
+        ` : ''}
+
+        ${!isMe && !alreadyReported ? `
+          <button id="reportCheatPhotoBtn" onclick="reportFriendFraudPhoto('${u.id}', ${idx})" style="width:100%;background:#ef4444;color:#fff;border:none;font-weight:bold;font-size:12px;padding:10px;border-radius:10px;cursor:pointer;">
+            รายงานรูปผิดกติกา / โกง (หัก -15 แต้ม)
+          </button>
+        ` : (!isMe && alreadyReported ? `<div style="text-align:center;font-size:11px;color:#94a3b8;">คุณได้รายงานรูปนี้ไปแล้ว</div>` : '')}
+      </div>
+    </div>
+  `;
+};
+
+window.reportFriendFraudPhoto = async function(friendId, logIdx) {
+  const reason = prompt('ระบุเหตุผลที่รายงาน (เช่น เอารูปเก่ามาลง / ถ่ายรูปมั่วไม่ได้เข้าเรียนจริง):');
+  if (!reason || !reason.trim()) return;
+
+  const btn = document.getElementById('reportCheatPhotoBtn');
+  if (btn) { btn.textContent = 'กำลังส่งรายงานและหักแต้ม...'; btn.disabled = true; }
+
+  try {
+    const key = safeCloudKey(friendId);
+    const res = await fetch(`${FIREBASE_DB_URL}/users/${key}.json`);
+    const friendData = await res.json();
+    if (!friendData || !friendData.proofLogs || !friendData.proofLogs[logIdx]) {
+      return alert('ไม่พบข้อมูลรูปภาพนี้บนเซิร์ฟเวอร์');
+    }
+
+    const targetLog = friendData.proofLogs[logIdx];
+    if (!Array.isArray(targetLog.reports)) targetLog.reports = [];
+    if (targetLog.reports.includes(currentUser.id)) {
+      return alert('คุณรายงานรูปนี้ไปแล้วครับ');
+    }
+
+    targetLog.reports.push(`${currentUser.id} (${reason.trim()})`);
+    // หัก -15 แต้มทันทีเมื่อมีเพื่อนรายงาน
+    if (!targetLog.penalized) {
+      targetLog.penalized = true;
+      friendData.points = (friendData.points || 0) - 15;
+      friendData.hp = Math.max(0, (friendData.hp ?? 100) - 15);
+    }
+
+    await fetch(`${FIREBASE_DB_URL}/users/${key}.json`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(friendData)
+    });
+
+    alert(`รายงานสำเร็จ! ระบบหัก -15 แต้มจาก "${friendData.name}" และประทับตราผิดกติกาบนรูปเรียบร้อย`);
+    document.getElementById('singleProofViewer').style.display = 'none';
+    window.activeIgUserData = friendData;
+    renderIgCatalogBody();
+  } catch (err) {
+    alert('เกิดข้อผิดพลาดในการเชื่อมต่อ Cloud กรุณาลองใหม่');
+  }
+};
+
+// 9.8 แทรกปุ่มตั้งค่า GPS ในหน้าหลัก + ปุ่มดูแคตตาล็อกในหน้าเพื่อน & เมนูซ้ายบน
 const _origRenderDashboardGps = window.renderDashboard;
 window.renderDashboard = function() {
   if (_origRenderDashboardGps) _origRenderDashboardGps();
@@ -1333,72 +1565,35 @@ window.renderDashboard = function() {
     ? `พิกัดเรียน: ${gps.placeName} (เปิดตรวจ GPS)`
     : `ตั้งพิกัดสถานที่เรียน (GPS ปิดอยู่)`;
 
+  const row = document.createElement('div');
+  row.style.cssText = 'display:grid;grid-template-columns:1.4fr 1fr;gap:8px;margin-top:8px;';
+
   const gpsBtn = document.createElement('button');
   gpsBtn.id = 'campusGpsQuickBtn';
   gpsBtn.className = 'btn btn-sm';
-  gpsBtn.style.cssText = `width:100%;margin-top:8px;padding:9px;background:${gps && gps.enabled ? 'rgba(56,189,248,0.15)' : '#0f172a'};border:1px solid ${gps && gps.enabled ? '#38bdf8' : '#334155'};color:${gps && gps.enabled ? '#7dd3fc' : '#94a3b8'};font-weight:bold;`;
+  gpsBtn.style.cssText = `width:100%;padding:9px;background:${gps && gps.enabled ? 'rgba(56,189,248,0.15)' : '#0f172a'};border:1px solid ${gps && gps.enabled ? '#38bdf8' : '#334155'};color:${gps && gps.enabled ? '#7dd3fc' : '#94a3b8'};font-weight:bold;`;
   gpsBtn.textContent = gpsLabel;
   gpsBtn.onclick = openCampusGpsModal;
-  widgetBox.appendChild(gpsBtn);
+
+  const myCatalogBtn = document.createElement('button');
+  myCatalogBtn.className = 'btn btn-sm';
+  myCatalogBtn.style.cssText = 'width:100%;padding:9px;background:#1e293b;border:1px solid #a855f7;color:#e9d5ff;font-weight:bold;';
+  myCatalogBtn.textContent = 'คลังรูปหลักฐาน (IG)';
+  myCatalogBtn.onclick = () => openIgCatalogModal(currentUser.id, currentUser.name);
+
+  row.appendChild(gpsBtn);
+  row.appendChild(myCatalogBtn);
+  widgetBox.appendChild(row);
 };
 
-// 9.8 หน้าต่างดูรูปหลักฐานของเพื่อน (Peer Audit)
-window.inspectFriendProofs = async function(targetId, targetName) {
-  let modal = document.getElementById('peerProofModal');
-  if (!modal) {
-    modal = document.createElement('div');
-    modal.id = 'peerProofModal';
-    modal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.95);z-index:10000;display:flex;align-items:center;justify-content:center;padding:14px;';
-    document.body.appendChild(modal);
-  }
-  modal.style.display = 'flex';
-  modal.innerHTML = `<div style="color:#fff;font-size:13px;">กำลังโหลดหลักฐานของ ${targetName}...</div>`;
-
-  let logs = [];
-  if (targetId === currentUser.id) {
-    logs = currentUser.proofLogs || [];
-  } else {
-    try {
-      const res = await fetch(`${FIREBASE_DB_URL}/users/${safeCloudKey(targetId)}/proofLogs.json`);
-      logs = (await res.json()) || [];
-    } catch (e) {}
-  }
-
-  const logsHtml = logs.length
-    ? logs.map(lg => `
-        <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:10px;margin-bottom:10px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-            <span style="font-size:11px;font-weight:bold;color:#10b981;">[${lg.type}] ${lg.title}</span>
-            <span style="font-size:10px;color:#94a3b8;">${lg.timeStr}</span>
-          </div>
-          ${lg.gpsStatus ? `<div style="font-size:10px;color:#38bdf8;margin-bottom:4px;">${lg.gpsStatus}</div>` : ''}
-          ${lg.note ? `<div style="font-size:12px;color:#e2e8f0;margin-bottom:6px;">"${lg.note}"</div>` : ''}
-          ${lg.photo ? `<img src="${lg.photo}" style="width:100%;border-radius:8px;border:1px solid #334155;display:block;">` : '<div style="font-size:11px;color:#64748b;">(ไม่มีรูปภาพแนบ)</div>'}
-        </div>
-      `).join('')
-    : '<div style="text-align:center;color:#94a3b8;font-size:12px;padding:24px;">ยังไม่มีประวัติหลักฐานภาพถ่ายในระบบ</div>';
-
-  modal.innerHTML = `
-    <div style="background:#0f172a;border:1px solid #334155;border-radius:16px;width:100%;max-width:400px;padding:16px;color:#fff;max-height:88vh;display:flex;flex-direction:column;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <strong style="font-size:15px;color:#38bdf8;">หลักฐานล่าสุดของ ${targetName}</strong>
-        <button onclick="document.getElementById('peerProofModal').style.display='none'" style="background:#ef4444;color:#fff;border:none;border-radius:8px;padding:4px 10px;font-weight:bold;cursor:pointer;">ปิด</button>
-      </div>
-      <div style="overflow-y:auto;flex:1;padding-right:2px;">${logsHtml}</div>
-    </div>
-  `;
-};
-
-// เชื่อมปุ่ม "ดูหลักฐาน" เข้าไปในหน้าเพื่อน & อันดับ (Friends Modal)
+// เชื่อมปุ่ม "คลังรูป (IG)" เข้ากับการ์ดของเพื่อนทุกคนในหน้า 7. เพื่อน & อันดับ
 const _origRenderFriendsModal = window.renderFriendsModalContent;
 window.renderFriendsModalContent = async function() {
   await _origRenderFriendsModal();
   const container = document.getElementById('cloudLeaderboardContainer');
   if (!container) return;
 
-  // แทรกปุ่มดูหลักฐานให้ทุกการ์ดใน Leaderboard
-  const cards = container.children;
-  Array.from(cards).forEach(card => {
+  Array.from(container.children).forEach(card => {
     const idMatch = card.textContent.match(/ID:\s*([^\s•]+)/);
     const nameEl = card.querySelector('div[style*="font-weight:bold"]');
     if (!idMatch || !nameEl) return;
@@ -1409,13 +1604,32 @@ window.renderFriendsModalContent = async function() {
     if (footerRow && !footerRow.querySelector('.audit-proof-btn')) {
       const btn = document.createElement('button');
       btn.className = 'audit-proof-btn';
-      btn.textContent = 'ดูรูปหลักฐาน';
-      btn.style.cssText = 'background:#1e293b;border:1px solid #38bdf8;color:#38bdf8;font-size:10px;padding:2px 8px;border-radius:6px;cursor:pointer;margin-left:auto;margin-right:6px;';
-      btn.onclick = () => inspectFriendProofs(uid, uname);
+      btn.textContent = 'คลังรูป (IG)';
+      btn.style.cssText = 'background:#1e293b;border:1px solid #a855f7;color:#e9d5ff;font-size:10px;padding:2px 8px;border-radius:6px;cursor:pointer;margin-left:auto;margin-right:6px;';
+      btn.onclick = () => openIgCatalogModal(uid, uname);
       footerRow.insertBefore(btn, footerRow.lastElementChild);
     }
   });
 };
 
-if (currentUser) renderAll();
+// เพิ่มเมนู "8. คลังหลักฐาน (IG Grid)" ในเมนูซ้ายบน
+(function injectIgCatalogMenu() {
+  const catMenu = document.getElementById('catMenu');
+  if (!catMenu || document.getElementById('igCatalogMenuItem')) return;
 
+  const btn = document.createElement('button');
+  btn.id = 'igCatalogMenuItem';
+  btn.className = 'dropdown-item';
+  btn.innerHTML = `
+    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+    <span>8. คลังหลักฐาน (IG Grid)</span>
+  `;
+  btn.onclick = function() {
+    catMenu.classList.add('hidden');
+    openIgCatalogModal(currentUser.id, currentUser.name);
+  };
+  catMenu.appendChild(btn);
+})();
+
+if (currentUser) renderAll();
+             
