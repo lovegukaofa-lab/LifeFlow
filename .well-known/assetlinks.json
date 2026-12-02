@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "io.github.lovegukaofa_lab.twa",
+        "sha256_cert_fingerprints": ["B5:68:E2:55:98:9C:62:2F:22:47:B5:42:8B:C4:8F:F9:85:4A:F2:93:FB:84:40:04:4F:A0:BE:7A:C1:F3:7D:DB"]
+      }
+    }]
