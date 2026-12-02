@@ -995,16 +995,19 @@ window.renderFriendsModalContent = async function() {
   }).join('');
 };
 
-// 6. แทรกเมนู "7. เพื่อน & อันดับ (Friends)" ทันทีที่เปิดเมนูหลักหรือโหลดหน้าเสร็จ
+// 6. แทรกเมนู "7. เพื่อน & อันดับ (Friends)" ต่อจาก "6. วิเคราะห์เวลาว่าง" ภายในกล่องเมนูซ้ายบนเท่านั้น
 (function injectFriendsCustomMenu() {
   const tryInject = () => {
     if (document.getElementById('friendsCustomMenuItem')) return;
-    // ค้นหารายการที่ 6 ในเมนูหลัก (รองรับทั้งข้อความเต็มและข้อความย่อ)
-    const targetItem = Array.from(document.querySelectorAll('div, button, a, li')).find(el => {
+
+    // หา "ปุ่มรายการที่ 6" ที่อยู่ลึกที่สุด (Leaf element) และไม่ใช่กล่องใหญ่
+    const candidates = Array.from(document.querySelectorAll('div, button, a, li')).filter(el => {
       const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
-      return el.children.length <= 3 && (txt.includes('6. วิเคราะห์เวลาว่าง') || txt.includes('วิเคราะห์เวลาว่าง'));
+      return txt.startsWith('6. วิเคราะห์เวลาว่าง') && txt.length < 35;
     });
 
+    // เลือกตัวที่อยู่ชั้นในสุด (รายการเมนูจริง ไม่ใช่กล่องครอบ)
+    const targetItem = candidates[candidates.length - 1];
     if (!targetItem || !targetItem.parentElement) return;
 
     const friendItem = targetItem.cloneNode(true);
@@ -1018,17 +1021,19 @@ window.renderFriendsModalContent = async function() {
       </svg>
       <span>7. เพื่อน &amp; อันดับ (Friends)</span>
     `;
-    friendItem.onclick = function() {
+    friendItem.onclick = function(e) {
+      e.stopPropagation();
       const mainMenuBtn = Array.from(document.querySelectorAll('button, div')).find(
-        el => el.id !== 'friendsCustomMenuItem' && el.children.length <= 2 && el.textContent && el.textContent.includes('หน้าหลัก (Today)')
+        el => el.id !== 'friendsCustomMenuItem' && (el.textContent || '').trim().startsWith('หน้าหลัก (Today)') && el.textContent.length < 30
       );
       if (mainMenuBtn) mainMenuBtn.click();
       openFriendsModal();
     };
-    targetItem.parentElement.appendChild(friendItem);
+
+    // แทรกต่อท้ายรายการที่ 6 โดยตรง
+    targetItem.insertAdjacentElement('afterend', friendItem);
   };
 
-  // ดักจับทั้งตอนโหลดหน้า และทุกครั้งที่มีการแตะหน้าจอเพื่อเปิดเมนู
   tryInject();
   document.addEventListener('click', () => setTimeout(tryInject, 50));
   setInterval(tryInject, 1000);
