@@ -1049,3 +1049,373 @@ if (currentUser) {
   renderAll();
   setTimeout(() => { window.saveCurrentUser(); }, 800);
 }
+/* === 9. ระบบกันโกง 3 ชั้น (GPS สถานที่เรียน + ล็อกเวลา & ถ่ายรูปสด + เพื่อนตรวจหลักฐาน) === */
+
+// 9.1 คำนวณระยะห่างพิกัด GPS (หน่วย: เมตร)
+function calcDistanceMeters(lat1, lon1, lat2, lon2) {
+  const R = 6371e3;
+  const toRad = x => (x * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+// 9.2 บีบอัดรูปถ่ายสด + ประทับเวลา (Watermark Timestamp) กันเอารูปเก่ามาใช้ซ้ำ
+function captureLivePhotoWithStamp(labelText) {
+  return new Promise((resolve, reject) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.setAttribute('capture', 'environment'); // บังคับเปิดกล้องถ่ายสด
+
+    input.onchange = e => {
+      const file = e.target.files?.[0];
+      if (!file) return reject('ไม่ได้ถ่ายรูปยืนยัน');
+
+      const reader = new FileReader();
+      reader.onload = ev => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          const maxW = 480;
+          const scale = Math.min(1, maxW / img.width);
+          canvas.width = Math.round(img.width * scale);
+          canvas.height = Math.round(img.height * scale);
+
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+          // ประทับตราเวลาและชื่อกิจกรรมลงบนรูป
+          const nowStr = new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.78)';
+          ctx.fillRect(0, canvas.height - 34, canvas.width, 34);
+          ctx.fillStyle = '#34d399';
+          ctx.font = 'bold 12px sans-serif';
+          ctx.fillText(`✓ ${labelText} | ${nowStr}`, 10, canvas.height - 12);
+
+          resolve(canvas.toDataURL('image/jpeg', 0.65));
+        };
+        img.onerror = () => reject('อ่านไฟล์รูปไม่สำเร็จ');
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    };
+    input.click();
+  });
+}
+
+// 9.3 หน้าต่างตั้งค่าสถานที่เรียน & พิกัด GPS
+window.openCampusGpsModal = function() {
+  let modal = document.getElementById('campusGpsModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'campusGpsModal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.92);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;';
+    document.body.appendChild(modal);
+  }
+
+  const gps = currentUser.campusGps || { enabled: false, placeName: '', lat: '', lng: '', radius: 1500 };
+
+  modal.innerHTML = `
+    <div style="background:#0f172a;border:1px solid #334155;border-radius:16px;width:100%;max-width:400px;padding:18px;color:#fff;position:relative;">
+      <button onclick="document.getElementById('campusGpsModal').style.display='none'" style="position:absolute;top:14px;right:14px;background:#ef4444;color:#fff;border:none;border-radius:8px;padding:5px 10px;font-weight:bold;cursor:pointer;">ปิด</button>
+      <h3 style="margin:0 0 4px;font-size:16px;color:#38bdf8;">ตั้งค่าสถานที่เรียน (GPS)</h3>
+      <p style="margin:0 0 12px;font-size:11px;color:#94a3b8;">กำหนดพิกัดมหาวิทยาลัย/อาคารเรียน เพื่อป้องกันการแอบเช็กชื่อจากที่หอพัก</p>
+
+      <label style="display:flex;align-items:center;gap:8px;background:#020617;border:1px solid #1e293b;padding:10px;border-radius:10px;margin-bottom:10px;cursor:pointer;">
+        <input id="gpsEnabledChk" type="checkbox" ${gps.enabled ? 'checked' : ''} style="accent-color:#10b981;width:16px;height:16px;">
+        <span style="font-size:13px;font-weight:bold;color:#10b981;">เปิดบังคับตรวจ GPS ตอนเช็กชื่อเข้าเรียน</span>
+      </label>
+
+      <div style="display:flex;flex-direction:column;gap:8px;font-size:12px;">
+        <div>
+          <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">ชื่อสถานที่เรียน / มหาวิทยาลัย</label>
+          <input id="gpsPlaceInput" type="text" value="${gps.placeName || ''}" placeholder="เช่น มมส เขตพื้นที่ขามเรียง / คณะการบัญชี" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;">
+        </div>
+
+        <button type="button" id="detectGpsBtn" onclick="detectCurrentCampusGps()" style="background:#1e3a8a;border:1px solid #3b82f6;color:#93c5fd;font-weight:bold;padding:9px;border-radius:8px;cursor:pointer;">
+          ดึงพิกัด GPS ปัจจุบัน (กดตอนอยู่มหาลัย)
+        </button>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">ละติจูด (Latitude)</label>
+            <input id="gpsLatInput" type="number" step="any" value="${gps.lat || ''}" placeholder="16.2458" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px;border-radius:8px;">
+          </div>
+          <div>
+            <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">ลองจิจูด (Longitude)</label>
+            <input id="gpsLngInput" type="number" step="any" value="${gps.lng || ''}" placeholder="103.2505" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px;border-radius:8px;">
+          </div>
+        </div>
+
+        <div>
+          <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">รัศมีที่อนุญาตให้เช็กชื่อ (เมตร)</label>
+          <input id="gpsRadiusInput" type="number" value="${gps.radius || 1500}" min="100" max="10000" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;">
+        </div>
+
+        <button type="button" onclick="saveCampusGps()" style="background:#10b981;color:#020617;font-weight:bold;border:none;padding:10px;border-radius:10px;cursor:pointer;margin-top:4px;">บันทึกพิกัดสถานที่เรียน</button>
+      </div>
+    </div>
+  `;
+  modal.style.display = 'flex';
+};
+
+window.detectCurrentCampusGps = function() {
+  const btn = document.getElementById('detectGpsBtn');
+  if (!navigator.geolocation) return alert('อุปกรณ์นี้ไม่รองรับ GPS');
+  if (btn) { btn.textContent = 'กำลังจับสัญญาณดาวเทียม...'; btn.disabled = true; }
+
+  navigator.geolocation.getCurrentPosition(
+    pos => {
+      document.getElementById('gpsLatInput').value = pos.coords.latitude.toFixed(6);
+      document.getElementById('gpsLngInput').value = pos.coords.longitude.toFixed(6);
+      document.getElementById('gpsEnabledChk').checked = true;
+      if (btn) { btn.textContent = '✓ ดึงพิกัดสำเร็จ! กดบันทึกด้านล่างได้เลย'; btn.disabled = false; }
+    },
+    err => {
+      alert('ไม่สามารถดึงพิกัดได้: กรุณาเปิด Location (ตำแหน่งที่ตั้ง) ในมือถือและอนุญาตสิทธิ์ให้เบราว์เซอร์');
+      if (btn) { btn.textContent = 'ดึงพิกัด GPS ปัจจุบัน (ลองใหม่อีกครั้ง)'; btn.disabled = false; }
+    },
+    { enableHighAccuracy: true, timeout: 10000 }
+  );
+};
+
+window.saveCampusGps = function() {
+  const enabled = document.getElementById('gpsEnabledChk').checked;
+  const placeName = document.getElementById('gpsPlaceInput').value.trim();
+  const lat = parseFloat(document.getElementById('gpsLatInput').value);
+  const lng = parseFloat(document.getElementById('gpsLngInput').value);
+  const radius = Math.max(100, parseInt(document.getElementById('gpsRadiusInput').value || '1500', 10));
+
+  if (enabled && (!placeName || isNaN(lat) || isNaN(lng))) {
+    return alert('กรุณากรอกชื่อสถานที่เรียน และกดดึงพิกัด GPS ให้ครบก่อนเปิดใช้งานครับ');
+  }
+
+  currentUser.campusGps = { enabled, placeName, lat, lng, radius };
+  saveCurrentUser();
+  renderAll();
+  alert('บันทึกพิกัดสถานที่เรียนเรียบร้อย!');
+  document.getElementById('campusGpsModal').style.display = 'none';
+};
+
+// 9.4 เก็บบันทึกหลักฐานล่าสุด (เพื่อให้เพื่อนตรวจสอบได้บน Cloud)
+function pushProofRecord(typeLabel, title, note, photoDataUrl, gpsStatus) {
+  if (!Array.isArray(currentUser.proofLogs)) currentUser.proofLogs = [];
+  currentUser.proofLogs.unshift({
+    type: typeLabel,
+    title: title,
+    note: note || '',
+    photo: photoDataUrl || '',
+    gpsStatus: gpsStatus || '',
+    timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+  });
+  // เก็บ 5 รายการล่าสุดเพื่อไม่ให้ไฟล์ฐานข้อมูลใหญ่เกินไป
+  if (currentUser.proofLogs.length > 5) currentUser.proofLogs = currentUser.proofLogs.slice(0, 5);
+}
+
+// 9.5 อัปเกรดระบบเช็กชื่อเข้าเรียน: ตรวจช่วงเวลา + ตรวจ GPS + บังคับถ่ายรูปสด
+window.attendClass = async function(id, attended) {
+  const it = currentUser.items.find(i => i.id === id);
+  if (!it) return;
+  const today = todayStr();
+  if (it.lastCheckedDate === today) return alert('คุณเช็คชื่อวิชานี้ของวันนี้ไปแล้ว!');
+
+  // กรณีกด "ขาดเรียน" บันทึกได้ทันทีไม่ต้องถ่ายรูป
+  if (!attended) {
+    it.lastCheckedDate = today;
+    it.done = true;
+    if (navigator.vibrate) navigator.vibrate([250, 100, 250]);
+    it.absentCount = (it.absentCount || 0) + 1;
+    currentUser.points -= 10;
+    changeHp(-15);
+    const remain = it.maxAbs - it.absentCount;
+    saveCurrentUser();
+    renderAll();
+    return alert(`ขาดเรียน ${it.name}! โดนหัก -10 แต้ม (ขาดไปแล้ว ${it.absentCount}/${it.maxAbs} ครั้ง | เหลือโควตา ${Math.max(0, remain)} ครั้ง)`);
+  }
+
+  // ด่านที่ 1: ตรวจสอบช่วงเวลาเรียน (อนุญาตก่อนเริ่ม 15 นาที ถึงหลังเริ่ม 45 นาที)
+  const now = new Date();
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+  const startMins = timeToMins(it.start);
+  const endMins = timeToMins(it.end);
+  if (nowMins < startMins - 15 || nowMins > Math.max(startMins + 45, endMins)) {
+    return alert(`หมดเวลาหรือยังไม่ถึงเวลาเช็กชื่อ!\nวิชา ${it.name} (${it.start}-${it.end}) เช็กชื่อได้เฉพาะช่วงก่อนเริ่ม 15 นาที จนถึงหลังเริ่ม 45 นาทีเท่านั้น`);
+  }
+
+  // ด่านที่ 2: ตรวจสอบพิกัด GPS สถานที่เรียน
+  let gpsTag = 'ไม่ได้เปิดตรวจ GPS';
+  const gps = currentUser.campusGps;
+  if (gps && gps.enabled && !isNaN(gps.lat) && !isNaN(gps.lng)) {
+    if (!navigator.geolocation) return alert('อุปกรณ์ไม่รองรับ GPS ไม่สามารถเช็กชื่อได้');
+    try {
+      const pos = await new Promise((res, rej) => {
+        navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: true, timeout: 10000 });
+      });
+      const dist = Math.round(calcDistanceMeters(pos.coords.latitude, pos.coords.longitude, gps.lat, gps.lng));
+      if (dist > gps.radius) {
+        return alert(`เช็กชื่อไม่ผ่าน! คุณอยู่ห่างจาก "${gps.placeName}" ประมาณ ${dist.toLocaleString()} เมตร (อนุญาตไม่เกิน ${gps.radius.toLocaleString()} เมตร)`);
+      }
+      gpsTag = `ยืนยัน GPS: ${gps.placeName} (ห่าง ${dist} ม.)`;
+    } catch (e) {
+      return alert('กรุณาเปิด GPS (Location) และอนุญาตสิทธิ์ตำแหน่งที่ตั้งก่อนกดเข้าเรียนครับ');
+    }
+  }
+
+  // ด่านที่ 3: บังคับถ่ายรูปสดยืนยันในห้องเรียน
+  try {
+    alert(`ผ่านการตรวจเวลาและพิกัดแล้ว!\nกรุณาถ่ายรูปสดบรรยากาศในห้องเรียน / สไลด์อาจารย์ เพื่อยืนยันรับ +5 แต้ม`);
+    const photoUrl = await captureLivePhotoWithStamp(`เข้าเรียน: ${it.name}`);
+
+    it.lastCheckedDate = today;
+    it.done = true;
+    currentUser.points += 5;
+    changeHp(5);
+    pushProofRecord('เข้าเรียน', `${it.code ? `[${it.code}] ` : ''}${it.name}`, `เข้าเรียนตรงเวลา (${it.start}-${it.end})`, photoUrl, gpsTag);
+    fireConfetti();
+    saveCurrentUser();
+    renderAll();
+    alert(`ยืนยันเข้าเรียน ${it.name} สำเร็จ! +5 แต้ม (บันทึกหลักฐานขึ้นระบบเรียบร้อย)`);
+  } catch (err) {
+    alert(`ยกเลิกการเช็กชื่อ: ${err} (ต้องถ่ายรูปสดยืนยันเท่านั้นจึงจะได้แต้ม)`);
+  }
+};
+
+// 9.6 อัปเกรดระบบส่งงาน & อ่านหนังสือ: กันพิมพ์มั่ว + บังคับถ่ายรูปสด
+window.submitProof = async function() {
+  const txtEl = document.getElementById('proofText');
+  const txt = (txtEl?.value || '').trim();
+  if (txt.length < 10) return alert('กรุณาสรุปสิ่งที่ทำ/อ่านอย่างน้อย 10 ตัวอักษร');
+
+  // กันพิมพ์ตัวอักษรซ้ำมั่วๆ เช่น aaaaaaaaaa หรือ 1111111111
+  if (/^(.)\1{5,}$/.test(txt.replace(/\s/g, ''))) {
+    return alert('ระบบตรวจพบการพิมพ์ข้อความซ้ำมั่วๆ กรุณาพิมพ์สรุปเนื้อหาจริงครับ');
+  }
+
+  // กันก๊อปปี้ข้อความเดิมซ้ำกับครั้งก่อน
+  const lastLog = (currentUser.proofLogs || [])[0];
+  if (lastLog && lastLog.note === txt) {
+    return alert('ห้ามใช้ข้อความสรุปซ้ำกับภารกิจก่อนหน้าครับ');
+  }
+
+  const it = currentUser.items.find(i => i.id === activeFocusId);
+  if (!it) return;
+
+  try {
+    alert('กรุณาถ่ายรูปสดผลงาน สมุดจด หรือโต๊ะอ่านหนังสือ เพื่อยืนยันรับ +10 แต้ม');
+    const photoUrl = await captureLivePhotoWithStamp(`ภารกิจ: ${it.name}`);
+
+    it.done = true;
+    currentUser.points += 10;
+    changeHp(5);
+    pushProofRecord('ภารกิจสำเร็จ', it.name, txt, photoUrl, 'ยืนยันภาพถ่ายสด');
+    if (txtEl) txtEl.value = '';
+    document.getElementById('proofModal').classList.add('hidden');
+    fireConfetti();
+    saveCurrentUser();
+    renderAll();
+    alert(`ส่งหลักฐานสำเร็จ! รับ +10 แต้ม (บันทึกขึ้นหน้าอันดับเพื่อนแล้ว)`);
+  } catch (err) {
+    alert(`ยกเลิกการส่งงาน: ${err} (ต้องถ่ายรูปหลักฐานสดเท่านั้นจึงจะได้รับแต้ม)`);
+  }
+};
+
+// 9.7 เพิ่มปุ่มตั้งค่า GPS ในหน้าหลักอัตโนมัติ
+const _origRenderDashboardGps = window.renderDashboard;
+window.renderDashboard = function() {
+  if (_origRenderDashboardGps) _origRenderDashboardGps();
+  const widgetBox = document.getElementById('addonWidgetBox');
+  if (!widgetBox || document.getElementById('campusGpsQuickBtn')) return;
+
+  const gps = currentUser.campusGps;
+  const gpsLabel = gps && gps.enabled && gps.placeName
+    ? `พิกัดเรียน: ${gps.placeName} (เปิดตรวจ GPS)`
+    : `ตั้งพิกัดสถานที่เรียน (GPS ปิดอยู่)`;
+
+  const gpsBtn = document.createElement('button');
+  gpsBtn.id = 'campusGpsQuickBtn';
+  gpsBtn.className = 'btn btn-sm';
+  gpsBtn.style.cssText = `width:100%;margin-top:8px;padding:9px;background:${gps && gps.enabled ? 'rgba(56,189,248,0.15)' : '#0f172a'};border:1px solid ${gps && gps.enabled ? '#38bdf8' : '#334155'};color:${gps && gps.enabled ? '#7dd3fc' : '#94a3b8'};font-weight:bold;`;
+  gpsBtn.textContent = gpsLabel;
+  gpsBtn.onclick = openCampusGpsModal;
+  widgetBox.appendChild(gpsBtn);
+};
+
+// 9.8 หน้าต่างดูรูปหลักฐานของเพื่อน (Peer Audit)
+window.inspectFriendProofs = async function(targetId, targetName) {
+  let modal = document.getElementById('peerProofModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'peerProofModal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.95);z-index:10000;display:flex;align-items:center;justify-content:center;padding:14px;';
+    document.body.appendChild(modal);
+  }
+  modal.style.display = 'flex';
+  modal.innerHTML = `<div style="color:#fff;font-size:13px;">กำลังโหลดหลักฐานของ ${targetName}...</div>`;
+
+  let logs = [];
+  if (targetId === currentUser.id) {
+    logs = currentUser.proofLogs || [];
+  } else {
+    try {
+      const res = await fetch(`${FIREBASE_DB_URL}/users/${safeCloudKey(targetId)}/proofLogs.json`);
+      logs = (await res.json()) || [];
+    } catch (e) {}
+  }
+
+  const logsHtml = logs.length
+    ? logs.map(lg => `
+        <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:10px;margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <span style="font-size:11px;font-weight:bold;color:#10b981;">[${lg.type}] ${lg.title}</span>
+            <span style="font-size:10px;color:#94a3b8;">${lg.timeStr}</span>
+          </div>
+          ${lg.gpsStatus ? `<div style="font-size:10px;color:#38bdf8;margin-bottom:4px;">${lg.gpsStatus}</div>` : ''}
+          ${lg.note ? `<div style="font-size:12px;color:#e2e8f0;margin-bottom:6px;">"${lg.note}"</div>` : ''}
+          ${lg.photo ? `<img src="${lg.photo}" style="width:100%;border-radius:8px;border:1px solid #334155;display:block;">` : '<div style="font-size:11px;color:#64748b;">(ไม่มีรูปภาพแนบ)</div>'}
+        </div>
+      `).join('')
+    : '<div style="text-align:center;color:#94a3b8;font-size:12px;padding:24px;">ยังไม่มีประวัติหลักฐานภาพถ่ายในระบบ</div>';
+
+  modal.innerHTML = `
+    <div style="background:#0f172a;border:1px solid #334155;border-radius:16px;width:100%;max-width:400px;padding:16px;color:#fff;max-height:88vh;display:flex;flex-direction:column;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <strong style="font-size:15px;color:#38bdf8;">หลักฐานล่าสุดของ ${targetName}</strong>
+        <button onclick="document.getElementById('peerProofModal').style.display='none'" style="background:#ef4444;color:#fff;border:none;border-radius:8px;padding:4px 10px;font-weight:bold;cursor:pointer;">ปิด</button>
+      </div>
+      <div style="overflow-y:auto;flex:1;padding-right:2px;">${logsHtml}</div>
+    </div>
+  `;
+};
+
+// เชื่อมปุ่ม "ดูหลักฐาน" เข้าไปในหน้าเพื่อน & อันดับ (Friends Modal)
+const _origRenderFriendsModal = window.renderFriendsModalContent;
+window.renderFriendsModalContent = async function() {
+  await _origRenderFriendsModal();
+  const container = document.getElementById('cloudLeaderboardContainer');
+  if (!container) return;
+
+  // แทรกปุ่มดูหลักฐานให้ทุกการ์ดใน Leaderboard
+  const cards = container.children;
+  Array.from(cards).forEach(card => {
+    const idMatch = card.textContent.match(/ID:\s*([^\s•]+)/);
+    const nameEl = card.querySelector('div[style*="font-weight:bold"]');
+    if (!idMatch || !nameEl) return;
+    const uid = idMatch[1];
+    const uname = nameEl.textContent.replace('คุณ', '').trim();
+
+    const footerRow = card.lastElementChild;
+    if (footerRow && !footerRow.querySelector('.audit-proof-btn')) {
+      const btn = document.createElement('button');
+      btn.className = 'audit-proof-btn';
+      btn.textContent = 'ดูรูปหลักฐาน';
+      btn.style.cssText = 'background:#1e293b;border:1px solid #38bdf8;color:#38bdf8;font-size:10px;padding:2px 8px;border-radius:6px;cursor:pointer;margin-left:auto;margin-right:6px;';
+      btn.onclick = () => inspectFriendProofs(uid, uname);
+      footerRow.insertBefore(btn, footerRow.lastElementChild);
+    }
+  });
+};
+
+if (currentUser) renderAll();
+
