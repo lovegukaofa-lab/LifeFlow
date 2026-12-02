@@ -1317,16 +1317,22 @@ async function sendChat(e) {
   box.innerHTML += `<div class="msg-ai" id="aiTyping">กำลังวิเคราะห์ตาราง...</div>`;
   box.scrollTop = box.scrollHeight;
 
-  try {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
+    try {
+    const isExpressKey = apiKey.startsWith('AQ.');
+    const endpoint = isExpressKey
+      ? `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${apiKey}`
+      : `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: `คุณคือโค้ชวินัยส่วนตัว ตอบกระชับ ตรงประเด็น อ้างอิงข้อมูลผู้ใช้: [${contextStr}]\nคำถาม: ${q}` }] }]
+        contents: [{ role: 'user', parts: [{ text: `คุณคือโค้ชวินัยส่วนตัว ตอบกระชับ ตรงประเด็น อ้างอิงข้อมูลผู้ใช้: [${contextStr}]\nคำถาม: ${q}` }] }]
       })
     });
     const data = await res.json();
-    const ans = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'ไม่สามารถเชื่อมต่อ Gemini API ได้ ตรวจสอบ API Key อีกครั้ง';
+    const ans = data?.candidates?.[0]?.content?.parts?.[0]?.text
+      || (data?.error?.message ? `Error: ${data.error.message}` : 'ไม่สามารถเชื่อมต่อ API ได้');
     document.getElementById('aiTyping').textContent = ans;
   } catch {
     document.getElementById('aiTyping').textContent = 'เกิดข้อผิดพลาดในการเชื่อมต่อเครือข่าย';
