@@ -176,10 +176,15 @@ window.renderDashboard = function() {
         <strong>คำเตือนวิกฤตติด F:</strong> ${riskyClasses.map(c => `${c.name} (เหลือโควตาขาด ${Math.max(0, c.maxAbs - (c.absentCount || 0))} ครั้ง)`).join(', ')}
        </div>` : '';
 
-  widgetBox.innerHTML = `${riskHtml}
-    <button id="rainToggleBtn" class="btn btn-sm" style="width:100%;background:#1e293b;border:1px solid #334155;color:#e2e8f0;padding:10px;" onclick="toggleFocusRain()">
-      ${isRaining ? 'ปิดเสียงฝนตก (กำลังเล่น...)' : 'เปิดเสียงฝนตกอ่านหนังสือ'}
-    </button>`;
+    widgetBox.innerHTML = `${riskHtml}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <button id="rainToggleBtn" class="btn btn-sm" style="width:100%;background:#1e293b;border:1px solid #334155;color:#e2e8f0;padding:10px;" onclick="toggleFocusRain()">
+        ${isRaining ? 'ปิดเสียงฝนตก (เล่นอยู่)' : 'เสียงฝนตกอ่านหนังสือ'}
+      </button>
+      <button id="openGridBtn" class="btn btn-sm" style="width:100%;background:#064e3b;border:1px solid #10b981;color:#6ee7b7;padding:10px;font-weight:bold;" onclick="openTimetableGrid()">
+        ตารางเรียน (Grid)
+      </button>
+    </div>`;
 
   const today = todayStr();
   const dow = new Date().getDay();
