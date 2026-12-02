@@ -15,47 +15,60 @@ window.sendChat = async function(e) {
 
   const apiKey = currentUser.settings.apiKey;
   if (!apiKey) {
-    box.innerHTML += `<div class="msg-ai">ข้อมูลปัจจุบันของคุณ:\n• เวลาว่างวันนี้: ${freeToday || 'เต็มทั้งวัน'}\n• งานค้าง: ${pending || 'ไม่มี'}\n(กรุณาใส่ API Key ในตั้งค่าเพื่อคุยกับ AI)</div>`;
+    box.innerHTML += `<div class="msg-ai">ข้อมูลปัจจุบันของคุณ:\n• เวลาว่างวันนี้: ${freeToday || 'เต็มทั้งวัน'}\n• งานค้าง: ${pending || 'ไม่มี'}\n(ใส่ API Key ในตั้งค่าเพื่อคุยกับ AI)</div>`;
     box.scrollTop = box.scrollHeight;
     return;
   }
 
-  // สร้าง ID ไม่ซ้ำกันในแต่ละข้อความ ป้องกันอาการค้าง
   const msgId = 'ai_' + Date.now();
   box.innerHTML += `<div class="msg-ai" id="${msgId}">กำลังวิเคราะห์ตาราง...</div>`;
   box.scrollTop = box.scrollHeight;
 
-  const payload = {
-    contents: [{ role: 'user', parts: [{ text: `คุณคือโค้ชวินัยส่วนตัว ตอบกระชับ ตรงประเด็น อ้างอิงข้อมูลผู้ใช้: [${contextStr}]\nคำถาม: ${q}` }] }]
-  };
+  const sysPrompt = `คุณคือโค้ชวินัยส่วนตัว ตอบกระชับ ตรงประเด็น อ้างอิงข้อมูลผู้ใช้: [${contextStr}]`;
 
-  // ลองเรียก Google AI Studio Endpoint ก่อน แล้วค่อยสลับไป Vertex AI
-  const endpoints = [
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-    `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${apiKey}`
-  ];
-
-  let lastErr = 'ไม่สามารถเชื่อมต่อได้';
-  for (const url of endpoints) {
-    try {
-      const res = await fetch(url, {
+  try {
+    // 1. กรณีใช้ Groq API Key (ขึ้นต้นด้วย gsk_)
+    if (apiKey.startsWith('gsk_')) {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          model: 'llama-3.3-70b-versatile',
+          messages: [
+            { role: 'system', content: sysPrompt },
+            { role: 'user', content: q }
+          ],
+          temperature: 0.7
+        })
       });
       const data = await res.json();
-      const ans = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      const ans = data?.choices?.[0]?.message?.content;
       if (ans) {
         document.getElementById(msgId).textContent = ans;
-        box.scrollTop = box.scrollHeight;
-        return;
+      } else {
+        document.getElementById(msgId).textContent = `Groq Error: ${data?.error?.message || 'ไม่สามารถเชื่อมต่อได้'}`;
       }
-      if (data?.error?.message) lastErr = data.error.message;
-    } catch (err) {
-      lastErr = err.message;
+      box.scrollTop = box.scrollHeight;
+      return;
     }
+
+    // 2. กรณีใช้ Gemini API Key (AIzaSy...)
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: `${sysPrompt}\nคำถาม: ${q}` }] }]
+      })
+    });
+    const data = await res.json();
+    const ans = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    document.getElementById(msgId).textContent = ans || `Gemini Error: ${data?.error?.message || 'ไม่สามารถเชื่อมต่อได้'}`;
+  } catch (err) {
+    document.getElementById(msgId).textContent = `เกิดข้อผิดพลาดเครือข่าย: ${err.message}`;
   }
 
-  document.getElementById(msgId).textContent = `เกิดข้อผิดพลาด: ${lastErr}\n\nคำแนะนำ: กดเข้าลิงก์ด้านล่างเพื่อกดปุ่ม ENABLE เปิดใช้งาน API หรือสร้างคีย์ที่ขึ้นต้นด้วย AIzaSy...\nhttps://console.developers.google.com/apis/api/aiplatform.googleapis.com/overview?project=509362205851`;
   box.scrollTop = box.scrollHeight;
 };
