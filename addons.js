@@ -27,7 +27,30 @@ window.sendChat = async function(e) {
   const sysPrompt = `คุณคือโค้ชวินัยส่วนตัว ตอบกระชับ ตรงประเด็น อ้างอิงข้อมูลผู้ใช้: [${contextStr}]`;
 
   try {
-    // 1. กรณีใช้ Groq API Key (ขึ้นต้นด้วย gsk_)
+    // 1. กรณีใช้ OpenRouter API Key (sk-or-v1-...)
+    if (apiKey.startsWith('sk-or-')) {
+      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          model: 'google/gemini-2.0-flash-exp:free',
+          messages: [
+            { role: 'system', content: sysPrompt },
+            { role: 'user', content: q }
+          ]
+        })
+      });
+      const data = await res.json();
+      const ans = data?.choices?.[0]?.message?.content;
+      document.getElementById(msgId).textContent = ans || `OpenRouter Error: ${data?.error?.message || 'ไม่สามารถเชื่อมต่อได้'}`;
+      box.scrollTop = box.scrollHeight;
+      return;
+    }
+
+    // 2. กรณีใช้ Groq API Key (gsk_...)
     if (apiKey.startsWith('gsk_')) {
       const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
@@ -40,22 +63,17 @@ window.sendChat = async function(e) {
           messages: [
             { role: 'system', content: sysPrompt },
             { role: 'user', content: q }
-          ],
-          temperature: 0.7
+          ]
         })
       });
       const data = await res.json();
       const ans = data?.choices?.[0]?.message?.content;
-      if (ans) {
-        document.getElementById(msgId).textContent = ans;
-      } else {
-        document.getElementById(msgId).textContent = `Groq Error: ${data?.error?.message || 'ไม่สามารถเชื่อมต่อได้'}`;
-      }
+      document.getElementById(msgId).textContent = ans || `Groq Error: ${data?.error?.message || 'ไม่สามารถเชื่อมต่อได้'}`;
       box.scrollTop = box.scrollHeight;
       return;
     }
 
-    // 2. กรณีใช้ Gemini API Key (AIzaSy...)
+    // 3. กรณีใช้ Gemini API Key (AIzaSy...)
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
