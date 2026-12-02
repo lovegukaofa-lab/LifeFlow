@@ -1,0 +1,1344 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#09090b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="./manifest.json" />
+  <title>LifeFlow — Discipline & Schedule</title>
+  <style>
+    :root {
+      --bg: #09090b;
+      --card: #121216;
+      --card-2: #1a1a20;
+      --border: #272730;
+      --text: #f4f4f6;
+      --muted: #9ca3af;
+      --accent: #e11d48;
+      --accent-hover: #be123c;
+      --accent-soft: rgba(225, 29, 72, 0.15);
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    [data-theme="blue"] {
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: rgba(37, 99, 235, 0.15);
+    }
+    [data-theme="emerald"] {
+      --accent: #059669;
+      --accent-hover: #047857;
+      --accent-soft: rgba(5, 150, 105, 0.15);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: var(--bg); color: var(--text); min-height: 100vh; padding-bottom: 84px; }
+    svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+    .container { max-width: 960px; margin: 0 auto; padding: 14px; }
+    .hidden { display: none !important; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--card-2); color: var(--text); font-size: 13px; font-weight: 600; cursor: pointer; transition: 0.15s; }
+    .btn:hover { border-color: var(--accent); }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-danger { background: rgba(239,68,68,0.15); border-color: var(--danger); color: #fca5a5; }
+    .btn-ok { background: rgba(16,185,129,0.15); border-color: var(--ok); color: #6ee7b7; }
+    .btn-sm { padding: 6px 10px; font-size: 12px; }
+    input, select, textarea { width: 100%; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 13px; outline: none; }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .flex-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .flex-center { display: flex; align-items: center; gap: 8px; }
+    .badge { padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent); }
+    .badge-warn { background: rgba(239,68,68,0.15); color: #fca5a5; border-color: var(--danger); }
+    .badge-ok { background: rgba(16,185,129,0.15); color: #6ee7b7; border-color: var(--ok); }
+    .topbar { position: sticky; top: 0; z-index: 40; background: rgba(9,9,11,0.92); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); padding: 10px 14px; }
+    .dropdown { position: relative; display: inline-block; }
+    .dropdown-menu { position: absolute; top: calc(100% + 6px); min-width: 220px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 6px; box-shadow: 0 12px 30px rgba(0,0,0,0.6); z-index: 50; }
+    .dropdown-menu.right { right: 0; }
+    .dropdown-menu.left { left: 0; }
+    .dropdown-item { width: 100%; text-align: left; background: transparent; border: none; color: var(--text); padding: 9px 10px; border-radius: 7px; font-size: 13px; display: flex; align-items: center; gap: 8px; cursor: pointer; }
+    .dropdown-item:hover, .dropdown-item.active { background: var(--accent-soft); color: #fff; }
+    .hp-bar { width: 100%; height: 8px; background: #272730; border-radius: 999px; overflow: hidden; margin-top: 4px; }
+    .hp-fill { height: 100%; background: var(--ok); transition: width 0.3s; }
+    .hp-fill.low { background: var(--danger); }
+    .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.78); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 100; }
+    .modal-box { background: var(--card); border: 1px solid var(--border); border-radius: 14px; width: 100%; max-width: 460px; max-height: 90vh; overflow-y: auto; padding: 18px; }
+    .chat-fab { position: fixed; right: 18px; bottom: 18px; width: 52px; height: 52px; border-radius: 50%; background: var(--accent); color: #fff; border: none; box-shadow: 0 6px 20px rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; cursor: pointer; z-index: 60; }
+    .chat-window { position: fixed; right: 18px; bottom: 80px; width: 340px; max-width: calc(100vw - 36px); height: 430px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; display: flex; flex-direction: column; z-index: 60; box-shadow: 0 12px 32px rgba(0,0,0,0.7); }
+    .chat-msgs { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+    .msg-user { align-self: flex-end; background: var(--accent); color: #fff; padding: 8px 11px; border-radius: 10px 10px 2px 10px; max-width: 82%; }
+    .msg-ai { align-self: flex-start; background: var(--card-2); border: 1px solid var(--border); padding: 8px 11px; border-radius: 10px 10px 10px 2px; max-width: 85%; white-space: pre-wrap; }
+    .item-row { border: 1px solid var(--border); background: var(--card-2); border-radius: 10px; padding: 11px; margin-bottom: 8px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+    .flex-card-preview { background: linear-gradient(135deg, #18181b 0%, var(--accent-soft) 100%); border: 2px solid var(--accent); border-radius: 16px; padding: 20px; text-align: center; }
+  </style>
+</head>
+<body>
+
+  <!-- AUTH VIEW -->
+  <div id="authView" class="container" style="max-width:420px; padding-top:48px;">
+    <div class="card">
+      <div class="flex-center" style="margin-bottom:14px;">
+        <svg style="width:26px;height:26px;color:var(--accent);" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        <h2 style="font-size:20px;">LifeFlow Discipline</h2>
+      </div>
+      <div style="display:flex; gap:6px; margin-bottom:14px;">
+        <button id="tabLoginBtn" class="btn btn-primary" style="flex:1;" onclick="toggleAuthMode('login')">เข้าสู่ระบบ</button>
+        <button id="tabRegBtn" class="btn" style="flex:1;" onclick="toggleAuthMode('register')">สมัครสมาชิก</button>
+      </div>
+      <form id="authForm" onsubmit="handleAuth(event)">
+        <div id="regNameGroup" class="hidden" style="margin-bottom:10px;">
+          <label>ชื่อผู้ใช้งาน (Display Name)</label>
+          <input type="text" id="authDisplayName" placeholder="เช่น บอสสายโหด" />
+        </div>
+        <div style="margin-bottom:10px;">
+          <label>รหัสผู้ใช้ (User ID)</label>
+          <input type="text" id="authId" required placeholder="กรอก ID ของคุณ" />
+        </div>
+        <div style="margin-bottom:14px;">
+          <label>รหัสผ่าน (Password)</label>
+          <input type="password" id="authPass" required placeholder="กรอกรหัสผ่าน" />
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;" id="authSubmitBtn">เข้าสู่ระบบ</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MAIN APP VIEW -->
+  <div id="appView" class="hidden">
+    <header class="topbar">
+      <div class="container flex-between" style="padding:0;">
+        <!-- Left Category Dropdown -->
+        <div class="dropdown">
+          <button class="btn btn-primary" onclick="toggleDropdown('catMenu')">
+            <svg viewBox="0 0 24 24"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            <span id="currentNavLabel">หน้าหลัก (Today)</span>
+            <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div id="catMenu" class="dropdown-menu left hidden">
+            <button class="dropdown-item active" data-tab="dashboard" onclick="switchTab('dashboard', this)">
+              <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+              <span data-i18n="nav_dash">หน้าหลัก (Today's Dashboard)</span>
+            </button>
+            <button class="dropdown-item" data-tab="class" onclick="switchTab('class', this)">
+              <svg viewBox="0 0 24 24"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
+              <span data-i18n="nav_class">1. การเข้าเรียน</span>
+            </button>
+            <button class="dropdown-item" data-tab="reading" onclick="switchTab('reading', this)">
+              <svg viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+              <span data-i18n="nav_read">2. อ่านหนังสือ</span>
+            </button>
+            <button class="dropdown-item" data-tab="workout" onclick="switchTab('workout', this)">
+              <svg viewBox="0 0 24 24"><path d="M6.5 6.5h11"/><path d="M6.5 17.5h11"/><path d="M3 10v4"/><path d="M21 10v4"/><path d="M6 7v10"/><path d="M18 7v10"/></svg>
+              <span data-i18n="nav_work">3. ออกกำลังกาย</span>
+            </button>
+            <button class="dropdown-item" data-tab="task" onclick="switchTab('task', this)">
+              <svg viewBox="0 0 24 24"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+              <span data-i18n="nav_task">4. ทำงาน (Assignments)</span>
+            </button>
+            <button class="dropdown-item" data-tab="makeup" onclick="switchTab('makeup', this)">
+              <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              <span data-i18n="nav_make">5. เรียนชดเชย</span>
+            </button>
+            <button class="dropdown-item" data-tab="freetime" onclick="switchTab('freetime', this)">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              <span data-i18n="nav_free">6. วิเคราะห์เวลาว่าง</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Right User/Shop/Settings Dropdown -->
+        <div class="dropdown">
+          <button class="btn" onclick="toggleDropdown('userMenu')">
+            <svg viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span id="topUserName">User</span>
+            <span class="badge" id="topPointsBadge">0 pts</span>
+            <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div id="userMenu" class="dropdown-menu right hidden">
+            <button class="dropdown-item" onclick="switchTab('shop', null)">
+              <svg viewBox="0 0 24 24"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
+              <span>ร้านค้าแลกสิทธิ์ & การ์ดอวดสถิติ</span>
+            </button>
+            <button class="dropdown-item" onclick="switchTab('settings', null)">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span>ตั้งค่าระบบ (Settings)</span>
+            </button>
+            <hr style="border:0;border-top:1px solid var(--border);margin:4px 0;">
+            <button class="dropdown-item" style="color:#fca5a5;" onclick="logout()">
+              <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+              <span>ออกจากระบบ</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- PROFILE STATUS BAR -->
+      <div class="card">
+        <div class="flex-between" style="flex-wrap:wrap;">
+          <div>
+            <div class="flex-center">
+              <strong id="profName" style="font-size:16px;">-</strong>
+              <span class="badge" id="profRank">Beginner / มือใหม่</span>
+              <span class="badge badge-ok hidden" id="pauseBadge">โหมดวันหยุด (Pause)</span>
+            </div>
+            <div style="font-size:12px; color:var(--muted); margin-top:4px;">
+              แต้มสะสม: <strong id="profPoints" style="color:#fff;">0</strong> pts |
+              บัตร Skip: <strong id="invSkip">0</strong> |
+              บัตร Freeze: <strong id="invFreeze">0</strong>
+            </div>
+          </div>
+          <div style="min-width:190px; flex:1; max-width:260px;">
+            <div class="flex-between" style="font-size:12px;">
+              <span>หลอดเลือดวินัย (HP)</span>
+              <strong id="profHpText">100%</strong>
+            </div>
+            <div class="hp-bar"><div id="profHpFill" class="hp-fill" style="width:100%;"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ACTIVE FOCUS TIMER BAR -->
+      <div id="activeTimerCard" class="card hidden" style="border-color:var(--accent); background:var(--accent-soft);">
+        <div class="flex-between" style="flex-wrap:wrap;">
+          <div>
+            <div style="font-size:12px; color:var(--accent); font-weight:700;">กำลังจับเวลาโฟกัส (ANTI-CHEAT ACTIVE)</div>
+            <strong id="timerTaskTitle" style="font-size:15px;">-</strong>
+          </div>
+          <div class="flex-center">
+            <span id="timerClock" style="font-size:24px; font-weight:800; font-variant-numeric:tabular-nums;">00:00</span>
+            <button class="btn btn-ok btn-sm" onclick="openProofModal()">ส่งงานรับ +10 แต้ม</button>
+            <button class="btn btn-danger btn-sm" onclick="abortTimer()">ยกเลิก (-5 แต้ม)</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 0. DASHBOARD -->
+      <section id="sec-dashboard">
+        <div class="grid-2">
+          <div class="card">
+            <div class="flex-between" style="margin-bottom:8px;">
+              <strong style="font-size:14px;">นับถอยหลังวันสอบ / เดดไลน์สำคัญ</strong>
+              <button class="btn btn-sm" onclick="setExamCountdown()">ตั้งวันสอบ</button>
+            </div>
+            <div id="examDisplay" style="font-size:18px; font-weight:700; color:var(--accent);">ยังไม่ได้ตั้งวันสอบ</div>
+          </div>
+          <div class="card">
+            <div class="flex-between" style="margin-bottom:8px;">
+              <strong style="font-size:14px;">สรุปความสำเร็จรายสัปดาห์</strong>
+              <span id="weeklyPctText" class="badge">0%</span>
+            </div>
+            <div class="hp-bar" style="height:12px;"><div id="weeklyPctBar" class="hp-fill" style="width:0%;"></div></div>
+            <div id="weeklyCountText" style="font-size:12px; color:var(--muted); margin-top:6px;">ทำสำเร็จ 0 / 0 รายการ</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <strong style="font-size:15px; display:block; margin-bottom:10px;">รายการที่ต้องทำ "ในวันนี้"</strong>
+          <div id="todayList"></div>
+        </div>
+
+        <div class="card">
+          <div class="flex-between" style="margin-bottom:8px;">
+            <strong style="font-size:14px;">โน้ตด่วนกันลืม (Quick Memo)</strong>
+            <button class="btn btn-primary btn-sm" onclick="saveMemo()">บันทึกโน้ต</button>
+          </div>
+          <textarea id="quickMemoInput" rows="2" placeholder="จดกันลืมสั้นๆ ที่นี่..."></textarea>
+        </div>
+      </section>
+
+      <!-- 1. CLASS SCHEDULE -->
+      <section id="sec-class" class="hidden">
+        <div class="card">
+          <h3 style="font-size:16px; margin-bottom:10px;">เพิ่มตารางเรียน (Class Schedule)</h3>
+          <form onsubmit="addItem(event, 'class')" class="grid-2">
+            <div><label>รหัสวิชา</label><input id="c_code" required placeholder="เช่น CS101" /></div>
+            <div><label>ชื่อวิชา</label><input id="c_name" required placeholder="เช่น Programming" /></div>
+            <div>
+              <label>วันในสัปดาห์</label>
+              <select id="c_day">
+                <option value="1">จันทร์</option><option value="2">อังคาร</option><option value="3">พุธ</option>
+                <option value="4">พฤหัสบดี</option><option value="5">ศุกร์</option><option value="6">เสาร์</option><option value="0">อาทิตย์</option>
+              </select>
+            </div>
+            <div><label>โควตาขาดเรียนสูงสุด (ครั้ง)</label><input id="c_maxAbs" type="number" min="1" value="3" required /></div>
+            <div><label>เวลาเริ่ม</label><input id="c_start" type="time" required /></div>
+            <div><label>เวลาเลิกเรียน</label><input id="c_end" type="time" required /></div>
+            <div style="grid-column:1/-1;"><button type="submit" class="btn btn-primary">บันทึกตารางเรียน</button></div>
+          </form>
+        </div>
+        <div id="list-class"></div>
+      </section>
+
+      <!-- 2. READING -->
+      <section id="sec-reading" class="hidden">
+        <div class="card">
+          <h3 style="font-size:16px; margin-bottom:10px;">เพิ่มตารางอ่านหนังสือ (Reading)</h3>
+          <form onsubmit="addItem(event, 'reading')" class="grid-2">
+            <div><label>วันที่</label><input id="r_date" type="date" required /></div>
+            <div><label>หัวข้อที่จะอ่าน</label><input id="r_topic" required placeholder="เช่น บทที่ 4 งบกระแสเงินสด" /></div>
+            <div><label>เวลาเริ่ม</label><input id="r_start" type="time" required /></div>
+            <div><label>เวลาสิ้นสุด</label><input id="r_end" type="time" required /></div>
+            <div style="grid-column:1/-1;"><button type="submit" class="btn btn-primary">บันทึกเวลาอ่านหนังสือ</button></div>
+          </form>
+        </div>
+        <div id="list-reading"></div>
+      </section>
+
+      <!-- 3. WORKOUT -->
+      <section id="sec-workout" class="hidden">
+        <div class="card">
+          <h3 style="font-size:16px; margin-bottom:10px;">เพิ่มตารางออกกำลังกาย (Workout)</h3>
+          <form onsubmit="addItem(event, 'workout')" class="grid-2">
+            <div><label>วันที่</label><input id="w_date" type="date" required /></div>
+            <div><label>ส่วนที่ออกกำลังกายวันนี้</label><input id="w_part" required placeholder="เช่น เวทอก+แขน / คาร์ดิโอ 5km" /></div>
+            <div><label>เวลาเริ่ม</label><input id="w_start" type="time" required /></div>
+            <div><label>เวลาสิ้นสุด</label><input id="w_end" type="time" required /></div>
+            <div style="grid-column:1/-1;"><button type="submit" class="btn btn-primary">บันทึกตารางออกกำลังกาย</button></div>
+          </form>
+        </div>
+        <div id="list-workout"></div>
+      </section>
+
+      <!-- 4. ASSIGNMENTS / TASKS -->
+      <section id="sec-task" class="hidden">
+        <div class="card">
+          <h3 style="font-size:16px; margin-bottom:10px;">เพิ่มงานที่ต้องทำ (Assignments/Tasks)</h3>
+          <form onsubmit="addItem(event, 'task')" class="grid-2">
+            <div><label>รหัสวิชา</label><input id="t_code" required placeholder="เช่น ACC202" /></div>
+            <div><label>ชื่องาน</label><input id="t_name" required placeholder="เช่น สรุปรายงานกลุ่ม" /></div>
+            <div><label>วันที่ทำ / เดดไลน์</label><input id="t_date" type="date" required /></div>
+            <div class="grid-2" style="gap:6px;">
+              <div><label>เวลาเริ่ม</label><input id="t_start" type="time" required /></div>
+              <div><label>เวลาสิ้นสุด</label><input id="t_end" type="time" required /></div>
+            </div>
+            <div style="grid-column:1/-1;">
+              <label>รายละเอียดงาน (บังคับกรอก! หากปล่อยว่างจะโดนหัก -5 แต้มทันที)</label>
+              <textarea id="t_desc" rows="2" placeholder="ระบุขอบเขตงานให้ชัดเจน..."></textarea>
+            </div>
+            <div style="grid-column:1/-1;"><button type="submit" class="btn btn-primary">บันทึกงาน</button></div>
+          </form>
+        </div>
+        <div id="list-task"></div>
+      </section>
+
+      <!-- 5. MAKE-UP CLASS -->
+      <section id="sec-makeup" class="hidden">
+        <div class="card">
+          <h3 style="font-size:16px; margin-bottom:10px;">เพิ่มตารางเรียนชดเชย (Make-up Class)</h3>
+          <form onsubmit="addItem(event, 'makeup')" class="grid-2">
+            <div><label>วัน/เดือน/ปี ที่นัด</label><input id="m_date" type="date" required /></div>
+            <div><label>รหัสวิชา</label><input id="m_code" required placeholder="เช่น LAW301" /></div>
+            <div><label>ชื่อวิชา</label><input id="m_name" required placeholder="เช่น กฎหมายภาษี" /></div>
+            <div class="grid-2" style="gap:6px;">
+              <div><label>เวลาเริ่ม</label><input id="m_start" type="time" required /></div>
+              <div><label>เวลาเลิกเรียน</label><input id="m_end" type="time" required /></div>
+            </div>
+            <div style="grid-column:1/-1;"><button type="submit" class="btn btn-primary">บันทึกเรียนชดเชย</button></div>
+          </form>
+        </div>
+        <div id="list-makeup"></div>
+      </section>
+
+      <!-- 6. FREE TIME ANALYZER -->
+      <section id="sec-freetime" class="hidden">
+        <div class="card">
+          <h3 style="font-size:16px; margin-bottom:6px;">วิเคราะห์เวลาว่าง (06:00 - 23:00 น.)</h3>
+          <p style="font-size:12px; color:var(--muted); margin-bottom:12px;">คำนวณช่องว่างจากตารางทั้ง 5 หมวดหมู่แบบวันต่อวัน (7 วันข้างหน้า) และสรุปช่วงเวลาที่ว่างบ่อยที่สุด</p>
+          <div id="freeSummaryBox" class="card" style="background:var(--accent-soft); border-color:var(--accent);"></div>
+          <div id="freeDailyList"></div>
+        </div>
+      </section>
+
+      <!-- REWARD SHOP & FLEX CARD -->
+      <section id="sec-shop" class="hidden">
+        <div class="card">
+          <h3 style="font-size:16px; margin-bottom:10px;">ร้านค้าแลกสิทธิ์ (Reward Shop)</h3>
+          <div class="grid-3">
+            <div class="item-row" style="flex-direction:column; align-items:flex-start;">
+              <strong>บัตรอนุญาตขี้เกียจ (Skip Pass)</strong>
+              <span style="font-size:12px; color:var(--muted);">ข้ามงาน 1 ครั้งโดยไม่เสียแต้ม/HP</span>
+              <button class="btn btn-primary btn-sm" style="margin-top:8px;" onclick="buyReward('skip', 30)">แลก 30 แต้ม</button>
+            </div>
+            <div class="item-row" style="flex-direction:column; align-items:flex-start;">
+              <strong>บัตรกันพลาดเช็คอิน (Streak Freeze)</strong>
+              <span style="font-size:12px; color:var(--muted);">กันหักแต้มอัตโนมัติเวลาลืมเข้าแอป 1 วัน</span>
+              <button class="btn btn-primary btn-sm" style="margin-top:8px;" onclick="buyReward('freeze', 20)">แลก 20 แต้ม</button>
+            </div>
+            <div class="item-row" style="flex-direction:column; align-items:flex-start;">
+              <strong>ยาฟื้นฟูเลือดวินัย (+30% HP)</strong>
+              <span style="font-size:12px; color:var(--muted);">เติมหลอดเลือด HP กันโดนลดแรงค์</span>
+              <button class="btn btn-primary btn-sm" style="margin-top:8px;" onclick="buyReward('hp', 15)">แลก 15 แต้ม</button>
+            </div>
+          </div>
+          <hr style="border:0;border-top:1px solid var(--border);margin:14px 0;">
+          <strong style="font-size:14px; display:block; margin-bottom:8px;">ตั้งรางวัลส่วนตัว (Custom Reward)</strong>
+          <div class="flex-center" style="margin-bottom:10px;">
+            <input id="customRewardTitle" placeholder="เช่น ดูซีรีส์ 2 ตอน / กินชาบู" />
+            <input id="customRewardCost" type="number" min="5" value="25" style="max-width:110px;" />
+            <button class="btn btn-primary" onclick="addCustomReward()">เพิ่ม</button>
+          </div>
+          <div id="customRewardList"></div>
+        </div>
+
+        <div class="card">
+          <div class="flex-between" style="margin-bottom:10px;">
+            <h3 style="font-size:16px;">การ์ดอวดสถิติ (IG Story Flex Card)</h3>
+            <span style="font-size:12px; color:var(--muted);">แคปหน้าจอการ์ดนี้ลงสตอรี่ได้เลย</span>
+          </div>
+          <div id="flexCardArea" class="flex-card-preview"></div>
+        </div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section id="sec-settings" class="hidden">
+        <div class="card">
+          <h3 style="font-size:16px; margin-bottom:12px;">ตั้งค่าระบบ (Settings)</h3>
+          <div class="grid-2">
+            <div><label>ชื่อผู้ใช้งาน (Display Name)</label><input id="set_name" /></div>
+            <div><label>รหัสผ่านใหม่ (เว้นว่างถ้าไม่เปลี่ยน)</label><input id="set_pass" type="password" /></div>
+            <div>
+              <label>ภาษา (Language)</label>
+              <select id="set_lang">
+                <option value="th">ภาษาไทย (TH)</option>
+                <option value="en">English (EN)</option>
+              </select>
+            </div>
+            <div>
+              <label>ธีมสี (Theme Color)</label>
+              <select id="set_theme">
+                <option value="red">Dark Red (แดงเข้มดุดัน)</option>
+                <option value="blue">Deep Blue (น้ำเงินสุขุม)</option>
+                <option value="emerald">Emerald (เขียวมรกต)</option>
+              </select>
+            </div>
+            <div>
+              <label>โหมดวันหยุด / ป่วย (Pause Mode)</label>
+              <select id="set_pause">
+                <option value="false">ปิด (นับวินัยปกติ)</option>
+                <option value="true">เปิด (หยุดหักแต้มข้ามวันชั่วคราว)</option>
+              </select>
+            </div>
+            <div>
+              <label>ระดับความแรงของคำด่า (Roast Level)</label>
+              <select id="set_roast">
+                <option value="polite">สุภาพ (เตือนสติแบบผู้ดี)</option>
+                <option value="sarcastic">กวนประสาท (แซะเจ็บๆ)</option>
+                <option value="hardcore">หยาบจัดเต็ม (ด่าไฟแลบ)</option>
+              </select>
+            </div>
+            <div>
+              <label>เสียงไซเรน & เสียงพูดด่า (TTS)</label>
+              <select id="set_sound">
+                <option value="true">เปิดเสียงแจ้งเตือนทั้งหมด</option>
+                <option value="false">ปิดเสียง</option>
+              </select>
+            </div>
+            <div>
+              <label>Gemini API Key (สำหรับ AI ผู้ช่วย)</label>
+              <input id="set_apiKey" type="password" placeholder="AIzaSy..." />
+            </div>
+          </div>
+          <div class="flex-center" style="margin-top:14px; flex-wrap:wrap;">
+            <button class="btn btn-primary" onclick="saveSettings()">บันทึกการตั้งค่า</button>
+            <button class="btn" onclick="testPushBanner()">ทดสอบแจ้งเตือนเด้ง (Test Push Banner)</button>
+            <button class="btn" onclick="exportData()">Export ข้อมูล (.json)</button>
+            <label class="btn" style="margin:0; cursor:pointer;">Import (.json)<input type="file" accept=".json" class="hidden" onchange="importData(event)" /></label>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- FLOATING AI CHATBOT -->
+    <button class="chat-fab" onclick="toggleChat()" title="AI ผู้ช่วยวินัย">
+      <svg style="width:24px;height:24px;" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+    </button>
+    <div id="chatWindow" class="chat-window hidden">
+      <div class="flex-between" style="padding:10px 12px; border-bottom:1px solid var(--border); background:var(--card-2); border-radius:14px 14px 0 0;">
+        <strong style="font-size:13px;">LifeFlow AI Assistant</strong>
+        <button class="btn btn-sm" style="padding:2px 7px;" onclick="toggleChat()">X</button>
+      </div>
+      <div id="chatMsgs" class="chat-msgs">
+        <div class="msg-ai">สวัสดี! ฉันอ่านตารางเรียน งานค้าง และเวลาว่างของคุณได้ ถามมาได้เลย เช่น "วันนี้ว่างกี่โมง" หรือ "ช่วยจัดเวลาอ่านหนังสือหน่อย"</div>
+      </div>
+      <form onsubmit="sendChat(event)" style="padding:8px; border-top:1px solid var(--border); display:flex; gap:6px;">
+        <input id="chatInput" placeholder="พิมพ์ถาม AI..." required />
+        <button type="submit" class="btn btn-primary btn-sm">ส่ง</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ALARM / NAGGING MODAL -->
+  <div id="alarmModal" class="modal-backdrop hidden">
+    <div class="modal-box" style="border-color:var(--danger);">
+      <div class="flex-center" style="color:var(--danger); margin-bottom:8px;">
+        <svg style="width:24px;height:24px;" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <strong id="alarmModalTitle" style="font-size:17px;">ถึงเวลาลงมือทำแล้ว!</strong>
+      </div>
+      <p id="alarmModalBody" style="font-size:14px; margin-bottom:14px; line-height:1.5;"></p>
+      <div class="flex-between" style="flex-wrap:wrap;">
+        <button class="btn btn-primary" onclick="acceptAlarmStart()">เริ่มทำเดี๋ยวนี้</button>
+        <button class="btn btn-danger" onclick="snoozeAlarm()">ขอเลื่อน 30 นาที (-2 แต้ม)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ANTI-CHEAT PROOF MODAL -->
+  <div id="proofModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <h3 style="font-size:16px; margin-bottom:8px;">ยืนยันผลลัพธ์ (Anti-Cheat Proof)</h3>
+      <p style="font-size:12px; color:var(--muted); margin-bottom:10px;">พิมพ์สรุปสั้นๆ อย่างน้อย 10 ตัวอักษรว่าทำอะไรเสร็จไปบ้าง เพื่อรับ +10 แต้ม</p>
+      <textarea id="proofText" rows="3" placeholder="เช่น อ่านจบบทที่ 3 และทำแบบฝึกหัดครบ 10 ข้อแล้ว"></textarea>
+      <div class="flex-between" style="margin-top:12px;">
+        <button class="btn" onclick="document.getElementById('proofModal').classList.add('hidden')">ปิด</button>
+        <button class="btn btn-ok" onclick="submitProof()">ยืนยันรับ +10 แต้ม</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+/* ================= STATE & STORAGE ================= */
+const DB_KEY = 'lifeflow_users_v1';
+const SESSION_KEY = 'lifeflow_current_user';
+let currentUser = null;
+let authMode = 'login';
+let timerInterval = null;
+let activeTimer = null; // { id, title, endTs }
+let currentAlarmItem = null;
+let nagInterval = null;
+
+const ROAST_DB = {
+  polite: [
+    "ถึงเวลาตามตารางแล้วครับ รีบจัดการภารกิจเพื่ออนาคตที่ดีนะครับ",
+    "อย่าผัดวันประกันพรุ่งเลยครับ เริ่มทำตอนนี้จะได้พักผ่อนไวๆ"
+  ],
+  sarcastic: [
+    "ตื่นยังจ๊ะ? ตารางมีไว้ทำ ไม่ได้มีไว้ตั้งโชว์ให้รกเครื่องนะ!",
+    "เกรดไม่พุ่งแถมยังจะอู้อีก ลุกขึ้นมาทำเดี๋ยวนี้เลย!"
+  ],
+  hardcore: [
+    "ไอ้ขี้เกียจ! ถึงเวลาแล้วยังนอนอืดอยู่อีก เดี๋ยวก็โดนหักแต้มจนตกนรกหรอก ลุกเดี๋ยวนี้!",
+    "มัวแต่ไถมือถืออยู่นั่นแหละ งานการไม่ทำ อนาคตจะเอาอะไรกิน รีบกดเริ่มทำซะ!"
+  ]
+};
+
+function getUsers() { return JSON.parse(localStorage.getItem(DB_KEY) || '{}'); }
+function saveUsers(users) { localStorage.setItem(DB_KEY, JSON.stringify(users)); }
+function saveCurrentUser() {
+  if (!currentUser) return;
+  const users = getUsers();
+  users[currentUser.id] = currentUser;
+  saveUsers(users);
+}
+
+/* ================= PWA & NOTIFICATION INIT ================= */
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data && e.data.type === 'NOTIF_ACTION') {
+      if (e.data.action === 'snooze_30') snoozeAlarm();
+      else acceptAlarmStart();
+    }
+  });
+}
+
+function requestNotifPermission() {
+  if ('Notification' in window && Notification.permission === 'default') {
+    Notification.requestPermission();
+  }
+}
+
+function sendSystemBanner(title, body, taskId = '') {
+  if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+    navigator.serviceWorker.controller.postMessage({ type: 'SHOW_ALERT', title, body, taskId });
+  } else if ('Notification' in window && Notification.permission === 'granted') {
+    new Notification(title, { body });
+  }
+}
+
+/* ================= AUTHENTICATION ================= */
+function toggleAuthMode(mode) {
+  authMode = mode;
+  document.getElementById('regNameGroup').classList.toggle('hidden', mode === 'login');
+  document.getElementById('tabLoginBtn').className = mode === 'login' ? 'btn btn-primary' : 'btn';
+  document.getElementById('tabRegBtn').className = mode === 'register' ? 'btn btn-primary' : 'btn';
+  document.getElementById('authSubmitBtn').textContent = mode === 'login' ? 'เข้าสู่ระบบ' : 'สมัครสมาชิก & เข้าใช้งาน';
+}
+
+function handleAuth(e) {
+  e.preventDefault();
+  const id = document.getElementById('authId').value.trim();
+  const pass = document.getElementById('authPass').value.trim();
+  const name = document.getElementById('authDisplayName').value.trim();
+  const users = getUsers();
+
+  if (authMode === 'register') {
+    if (!name) return alert('กรุณากรอกชื่อผู้ใช้งาน (Display Name)');
+    if (users[id]) return alert('ID นี้มีผู้ใช้งานแล้ว');
+    users[id] = {
+      id, pass, name,
+      points: 10, hp: 100,
+      lastLoginDate: todayStr(),
+      lastPenaltyDate: todayStr(),
+      inv: { skip: 0, freeze: 0 },
+      customRewards: [],
+      exam: null,
+      memo: '',
+      items: [], // { id, type, code, name, date, day, start, end, hours, maxAbs, absentCount, desc, done, preAlerted, alerted, snoozeUntil }
+      settings: { lang: 'th', theme: 'red', pause: false, roast: 'sarcastic', sound: true, apiKey: '' }
+    };
+    saveUsers(users);
+    localStorage.setItem(SESSION_KEY, id);
+    bootApp(users[id]);
+  } else {
+    if (!users[id] || users[id].pass !== pass) return alert('ID หรือรหัสผ่านไม่ถูกต้อง');
+    localStorage.setItem(SESSION_KEY, id);
+    bootApp(users[id]);
+  }
+}
+
+function logout() {
+  localStorage.removeItem(SESSION_KEY);
+  location.reload();
+}
+
+/* ================= DATE, CHECK-IN & MIDNIGHT PENALTY ================= */
+function todayStr(offsetDays = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return d.toISOString().split('T')[0];
+}
+
+function processDailyCheckInAndPenalties() {
+  const today = todayStr();
+  const lastLogin = currentUser.lastLoginDate || today;
+  const diffDays = Math.floor((new Date(today) - new Date(lastLogin)) / 86400000);
+
+  if (diffDays >= 1) {
+    // Missed days before today
+    const missedDays = diffDays - 1;
+    if (missedDays > 0 && !currentUser.settings.pause) {
+      let chargeable = missedDays;
+      if (currentUser.inv.freeze > 0) {
+        const used = Math.min(currentUser.inv.freeze, chargeable);
+        currentUser.inv.freeze -= used;
+        chargeable -= used;
+      }
+      if (chargeable > 0) {
+        const pen = chargeable * 2;
+        currentUser.points -= pen;
+        changeHp(-chargeable * 10);
+        alert(`คุณหายไป ${missedDays} วัน! โดนหัก -${pen} แต้ม`);
+      }
+    }
+    // Midnight Auto-Penalty for unfinished yesterday tasks
+    if (!currentUser.settings.pause) {
+      let overdueCount = 0;
+      currentUser.items.forEach(it => {
+        if (it.type !== 'class' && !it.done && it.date < today && !it.penalized) {
+          it.penalized = true;
+          overdueCount++;
+        }
+      });
+      if (overdueCount > 0) {
+        const pen = overdueCount * 15;
+        currentUser.points -= pen;
+        changeHp(-overdueCount * 15);
+        alert(`เลยเที่ยงคืน! มีงานค้างจากเมื่อวาน ${overdueCount} รายการ โดนหักอัตโนมัติ -${pen} แต้ม`);
+      }
+    }
+    // Daily Check-in +2
+    currentUser.points += 2;
+    currentUser.lastLoginDate = today;
+    alert('เช็คอินรายวันสำเร็จ! รับ +2 แต้ม');
+  }
+  saveCurrentUser();
+}
+
+function changeHp(delta) {
+  currentUser.hp = Math.max(0, Math.min(100, currentUser.hp + delta));
+  if (currentUser.hp === 0) {
+    currentUser.points -= 10;
+    currentUser.hp = 50;
+    alert('หลอดเลือดวินัย HP เหลือ 0%! โดนลดแรงค์/หัก -10 แต้ม และรีเซ็ต HP เป็น 50%');
+  }
+}
+
+function getRank(pts) {
+  if (pts < 0) return 'Slacker / จอมอู้';
+  if (pts <= 19) return 'Beginner / มือใหม่';
+  if (pts <= 49) return 'Hustler / นักสู้ชีวิต';
+  return 'Discipline Master / เทพเจ้าแห่งวินัย';
+}
+
+/* ================= APP BOOT & RENDER ================= */
+function bootApp(user) {
+  currentUser = user;
+  document.getElementById('authView').classList.add('hidden');
+  document.getElementById('appView').classList.remove('hidden');
+  requestNotifPermission();
+  applyThemeAndSettings();
+  processDailyCheckInAndPenalties();
+  renderAll();
+  setInterval(checkScheduleAlarms, 15000);
+}
+
+function applyThemeAndSettings() {
+  const s = currentUser.settings;
+  document.documentElement.setAttribute('data-theme', s.theme || 'red');
+  document.getElementById('set_name').value = currentUser.name;
+  document.getElementById('set_lang').value = s.lang || 'th';
+  document.getElementById('set_theme').value = s.theme || 'red';
+  document.getElementById('set_pause').value = String(!!s.pause);
+  document.getElementById('set_roast').value = s.roast || 'sarcastic';
+  document.getElementById('set_sound').value = String(s.sound !== false);
+  document.getElementById('set_apiKey').value = s.apiKey || '';
+  document.getElementById('quickMemoInput').value = currentUser.memo || '';
+}
+
+function renderAll() {
+  // Profile
+  const rank = getRank(currentUser.points);
+  document.getElementById('topUserName').textContent = currentUser.name;
+  document.getElementById('topPointsBadge').textContent = `${currentUser.points} pts`;
+  document.getElementById('profName').textContent = currentUser.name;
+  document.getElementById('profRank').textContent = rank;
+  document.getElementById('profPoints').textContent = currentUser.points;
+  document.getElementById('invSkip').textContent = currentUser.inv.skip;
+  document.getElementById('invFreeze').textContent = currentUser.inv.freeze;
+  document.getElementById('profHpText').textContent = `${currentUser.hp}%`;
+  const hpFill = document.getElementById('profHpFill');
+  hpFill.style.width = `${currentUser.hp}%`;
+  hpFill.classList.toggle('low', currentUser.hp <= 30);
+  document.getElementById('pauseBadge').classList.toggle('hidden', !currentUser.settings.pause);
+
+  renderDashboard();
+  renderCategoryLists();
+  renderFreeTime();
+  renderShopAndFlex();
+}
+
+/* ================= NAVIGATION & DROPDOWNS ================= */
+function toggleDropdown(id) {
+  const el = document.getElementById(id);
+  const isHidden = el.classList.contains('hidden');
+  document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.add('hidden'));
+  if (isHidden) el.classList.remove('hidden');
+}
+window.addEventListener('click', (e) => {
+  if (!e.target.closest('.dropdown')) {
+    document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.add('hidden'));
+  }
+});
+
+function switchTab(tab, btnEl) {
+  document.querySelectorAll('main > section').forEach(s => s.classList.add('hidden'));
+  document.getElementById(`sec-${tab}`).classList.remove('hidden');
+  document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.add('hidden'));
+  if (btnEl) {
+    document.querySelectorAll('#catMenu .dropdown-item').forEach(b => b.classList.remove('active'));
+    btnEl.classList.add('active');
+    document.getElementById('currentNavLabel').textContent = btnEl.textContent.trim();
+  } else {
+    document.getElementById('currentNavLabel').textContent = tab === 'shop' ? 'ร้านค้า & การ์ด' : 'ตั้งค่าระบบ';
+  }
+  renderAll();
+}
+
+/* ================= SCHEDULE & CONFLICT DETECTOR ================= */
+function timeToMins(t) {
+  const [h, m] = t.split(':').map(Number);
+  return h * 60 + m;
+}
+function calcHours(start, end) {
+  const diff = (timeToMins(end) - timeToMins(start)) / 60;
+  return diff > 0 ? Number(diff.toFixed(2)) : 0;
+}
+
+function hasConflict(newItem) {
+  const nStart = timeToMins(newItem.start);
+  const nEnd = timeToMins(newItem.end);
+  return currentUser.items.find(it => {
+    const sameDay = it.type === 'class' && newItem.type === 'class'
+      ? Number(it.day) === Number(newItem.day)
+      : (it.type === 'class' ? Number(it.day) === new Date(newItem.date).getDay()
+        : (newItem.type === 'class' ? new Date(it.date).getDay() === Number(newItem.day) : it.date === newItem.date));
+    if (!sameDay) return false;
+    const iStart = timeToMins(it.start);
+    const iEnd = timeToMins(it.end);
+    return nStart < iEnd && nEnd > iStart;
+  });
+}
+
+function addItem(e, type) {
+  e.preventDefault();
+  let item = { id: Date.now().toString(), type, done: false };
+
+  if (type === 'class') {
+    item.code = document.getElementById('c_code').value.trim();
+    item.name = document.getElementById('c_name').value.trim();
+    item.day = document.getElementById('c_day').value;
+    item.maxAbs = Number(document.getElementById('c_maxAbs').value);
+    item.absentCount = 0;
+    item.start = document.getElementById('c_start').value;
+    item.end = document.getElementById('c_end').value;
+  } else if (type === 'reading') {
+    item.date = document.getElementById('r_date').value;
+    item.name = document.getElementById('r_topic').value.trim();
+    item.start = document.getElementById('r_start').value;
+    item.end = document.getElementById('r_end').value;
+  } else if (type === 'workout') {
+    item.date = document.getElementById('w_date').value;
+    item.name = document.getElementById('w_part').value.trim();
+    item.start = document.getElementById('w_start').value;
+    item.end = document.getElementById('w_end').value;
+  } else if (type === 'task') {
+    item.code = document.getElementById('t_code').value.trim();
+    item.name = document.getElementById('t_name').value.trim();
+    item.date = document.getElementById('t_date').value;
+    item.start = document.getElementById('t_start').value;
+    item.end = document.getElementById('t_end').value;
+    item.desc = document.getElementById('t_desc').value.trim();
+    if (!item.desc) {
+      currentUser.points -= 5;
+      changeHp(-10);
+      saveCurrentUser();
+      renderAll();
+      return alert('ผิดกติกา! บันทึกงานโดยไม่ใส่รายละเอียด โดนหัก -5 แต้มทันที!');
+    }
+  } else if (type === 'makeup') {
+    item.date = document.getElementById('m_date').value;
+    item.code = document.getElementById('m_code').value.trim();
+    item.name = document.getElementById('m_name').value.trim();
+    item.start = document.getElementById('m_start').value;
+    item.end = document.getElementById('m_end').value;
+  }
+
+  item.hours = calcHours(item.start, item.end);
+  if (item.hours <= 0) return alert('เวลาสิ้นสุดต้องมากกว่าเวลาเริ่ม');
+
+  const conflict = hasConflict(item);
+  if (conflict) {
+    if (!confirm(`เตือนเวลาชนกัน! ทับซ้อนกับ "${conflict.name}" (${conflict.start}-${conflict.end}) ยืนยันจะบันทึกหรือไม่?`)) return;
+  }
+
+  currentUser.items.push(item);
+  saveCurrentUser();
+  e.target.reset();
+  renderAll();
+  alert(`บันทึกสำเร็จ (${item.hours} ชม.)`);
+}
+
+function deleteItem(id) {
+  currentUser.items = currentUser.items.filter(i => i.id !== id);
+  saveCurrentUser();
+  renderAll();
+}
+
+/* ================= DASHBOARD & ACTIONS ================= */
+function setExamCountdown() {
+  const name = prompt('ชื่อการสอบ / เดดไลน์สำคัญ:', currentUser.exam?.name || 'สอบกลางภาค');
+  if (!name) return;
+  const date = prompt('วันที่สอบ (YYYY-MM-DD):', currentUser.exam?.date || todayStr(7));
+  if (!date) return;
+  currentUser.exam = { name, date };
+  saveCurrentUser();
+  renderDashboard();
+}
+
+function saveMemo() {
+  currentUser.memo = document.getElementById('quickMemoInput').value;
+  saveCurrentUser();
+  alert('บันทึกโน้ตด่วนเรียบร้อย');
+}
+
+function renderDashboard() {
+  // Exam
+  const exEl = document.getElementById('examDisplay');
+  if (currentUser.exam) {
+    const diff = Math.ceil((new Date(currentUser.exam.date) - new Date(todayStr())) / 86400000);
+    exEl.textContent = diff >= 0 ? `${currentUser.exam.name}: อีก ${diff} วัน (${currentUser.exam.date})` : `${currentUser.exam.name}: ผ่านไปแล้ว`;
+  }
+
+  // Weekly stats
+  const nonClass = currentUser.items.filter(i => i.type !== 'class');
+  const doneCount = nonClass.filter(i => i.done).length;
+  const pct = nonClass.length ? Math.round((doneCount / nonClass.length) * 100) : 0;
+  document.getElementById('weeklyPctText').textContent = `${pct}%`;
+  document.getElementById('weeklyPctBar').style.width = `${pct}%`;
+  document.getElementById('weeklyCountText').textContent = `ทำสำเร็จ ${doneCount} / ${nonClass.length} รายการ`;
+
+  // Today items
+  const today = todayStr();
+  const dow = new Date().getDay();
+  const todayItems = currentUser.items.filter(i => (i.type === 'class' ? Number(i.day) === dow : i.date === today));
+  const listEl = document.getElementById('todayList');
+  if (!todayItems.length) {
+    listEl.innerHTML = '<div style="color:var(--muted); font-size:13px;">วันนี้ยังไม่มีรายการที่ต้องทำ</div>';
+    return;
+  }
+  listEl.innerHTML = todayItems.map(it => {
+    const statusBadge = it.done
+      ? `<span class="badge badge-ok">เสร็จแล้ว</span>`
+      : `<span class="badge badge-warn">คำเตือน: หากไม่ทำรายการนี้ จะถูกหัก -15 แต้ม</span>`;
+    return `
+      <div class="item-row">
+        <div>
+          <div class="flex-center" style="margin-bottom:4px;">
+            <strong>${it.code ? `[${it.code}] ` : ''}${it.name}</strong>
+            <span style="font-size:12px; color:var(--muted);">(${it.start} - ${it.end} | ${it.hours} ชม.)</span>
+          </div>
+          ${statusBadge}
+        </div>
+        <div class="flex-center">
+          ${it.type === 'class' ? `
+            <button class="btn btn-ok btn-sm" onclick="attendClass('${it.id}', true)">เข้าเรียน (+5)</button>
+            <button class="btn btn-danger btn-sm" onclick="attendClass('${it.id}', false)">ขาดเรียน</button>
+          ` : (!it.done ? `
+            <button class="btn btn-primary btn-sm" onclick="startFocusTimer('${it.id}')">เริ่มจับเวลา</button>
+            <button class="btn btn-sm" onclick="useSkipPass('${it.id}')">ใช้ Skip Pass</button>
+          ` : '')}
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function attendClass(id, attended) {
+  const it = currentUser.items.find(i => i.id === id);
+  if (!it) return;
+  if (attended) {
+    it.done = true;
+    currentUser.points += 5;
+    changeHp(5);
+    alert(`เช็คชื่อเข้าเรียน ${it.name} สำเร็จ! +5 แต้ม`);
+  } else {
+    it.absentCount = (it.absentCount || 0) + 1;
+    currentUser.points -= 10;
+    changeHp(-15);
+    const remain = it.maxAbs - it.absentCount;
+    alert(`ขาดเรียน ${it.name}! โดนหัก -10 แต้ม (ขาดไปแล้ว ${it.absentCount}/${it.maxAbs} ครั้ง | เหลือโควตา ${Math.max(0, remain)} ครั้งก่อนหมดสิทธิ์สอบ!)`);
+  }
+  saveCurrentUser();
+  renderAll();
+}
+
+function useSkipPass(id) {
+  if (currentUser.inv.skip <= 0) return alert('คุณไม่มีบัตร Skip Pass กรุณาแลกที่ร้านค้า');
+  const it = currentUser.items.find(i => i.id === id);
+  if (!it) return;
+  currentUser.inv.skip--;
+  it.done = true;
+  saveCurrentUser();
+  renderAll();
+  alert('ใช้บัตรอนุญาตขี้เกียจสำเร็จ! รอดตัวไป 1 งาน');
+}
+
+function renderCategoryLists() {
+  const days = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+  ['class', 'reading', 'workout', 'task', 'makeup'].forEach(type => {
+    const el = document.getElementById(`list-${type}`);
+    const items = currentUser.items.filter(i => i.type === type);
+    el.innerHTML = items.map(it => {
+      const when = type === 'class' ? `ทุกวัน${days[it.day]}` : it.date;
+      const extra = type === 'class'
+        ? `<div style="font-size:12px; color:var(--warn);">ขาดเรียน: ${it.absentCount || 0}/${it.maxAbs} ครั้ง (เหลือสิทธิ์ขาด ${Math.max(0, it.maxAbs - (it.absentCount || 0))} ครั้ง)</div>`
+        : (it.desc ? `<div style="font-size:12px; color:var(--muted);">รายละเอียด: ${it.desc}</div>` : '');
+      return `
+        <div class="item-row">
+          <div>
+            <strong>${it.code ? `[${it.code}] ` : ''}${it.name}</strong>
+            <div style="font-size:12px; color:var(--muted);">${when} | ${it.start} - ${it.end} (${it.hours} ชม.)</div>
+            ${extra}
+          </div>
+          <div class="flex-center">
+            ${type !== 'class' && !it.done ? `<button class="btn btn-primary btn-sm" onclick="startFocusTimer('${it.id}')">เริ่มจับเวลา</button>` : ''}
+            <button class="btn btn-danger btn-sm" onclick="deleteItem('${it.id}')">ลบ</button>
+          </div>
+        </div>`;
+    }).join('');
+  });
+}
+
+/* ================= FREE TIME ANALYZER (06:00 - 23:00) ================= */
+function minsToTime(m) {
+  const h = String(Math.floor(m / 60)).padStart(2, '0');
+  const mm = String(m % 60).padStart(2, '0');
+  return `${h}:${mm}`;
+}
+
+function getFreeSlotsForDate(dateStr) {
+  const dow = new Date(dateStr).getDay();
+  const busy = currentUser.items
+    .filter(i => (i.type === 'class' ? Number(i.day) === dow : i.date === dateStr))
+    .map(i => [Math.max(360, timeToMins(i.start)), Math.min(1380, timeToMins(i.end))])
+    .filter(([s, e]) => e > s)
+    .sort((a, b) => a[0] - b[0]);
+
+  const merged = [];
+  for (const b of busy) {
+    if (!merged.length || merged[merged.length - 1][1] < b[0]) merged.push([...b]);
+    else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], b[1]);
+  }
+
+  const free = [];
+  let cursor = 360; // 06:00
+  for (const [s, e] of merged) {
+    if (s > cursor) free.push([cursor, s]);
+    cursor = Math.max(cursor, e);
+  }
+  if (cursor < 1380) free.push([cursor, 1380]); // 23:00
+  return free;
+}
+
+function renderFreeTime() {
+  const daysTh = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+  const slotFreq = {};
+  let bestDay = { label: '-', mins: -1 };
+  let html = '';
+
+  for (let i = 0; i < 7; i++) {
+    const dStr = todayStr(i);
+    const dow = new Date(dStr).getDay();
+    const slots = getFreeSlotsForDate(dStr);
+    const totalFreeMins = slots.reduce((acc, [s, e]) => acc + (e - s), 0);
+    if (totalFreeMins > bestDay.mins) bestDay = { label: `วัน${daysTh[dow]} (${dStr})`, mins: totalFreeMins };
+
+    slots.forEach(([s, e]) => {
+      const key = `${minsToTime(s)} - ${minsToTime(e)}`;
+      slotFreq[key] = (slotFreq[key] || 0) + 1;
+    });
+
+    const slotText = slots.length ? slots.map(([s, e]) => `${minsToTime(s)}-${minsToTime(e)}`).join(', ') : 'ไม่มีเวลาว่าง';
+    html += `<div class="item-row"><div><strong>วัน${daysTh[dow]} (${dStr})</strong><div style="font-size:12px; color:var(--ok);">ว่าง: ${slotText}</div></div><span class="badge">${(totalFreeMins / 60).toFixed(1)} ชม.</span></div>`;
+  }
+
+  const topSlot = Object.entries(slotFreq).sort((a, b) => b[1] - a[1])[0];
+  document.getElementById('freeSummaryBox').innerHTML = `
+    <strong>สรุปภาพรวม 7 วันข้างหน้า:</strong><br/>
+    • วันที่ว่างเยอะที่สุด: <strong>${bestDay.label}</strong> (${(bestDay.mins / 60).toFixed(1)} ชม.)<br/>
+    • ช่วงเวลาที่ว่างบ่อยที่สุด: <strong>${topSlot ? `${topSlot[0]} (${topSlot[1]} วัน/สัปดาห์)` : '-'}</strong>
+  `;
+  document.getElementById('freeDailyList').innerHTML = html;
+}
+
+/* ================= FOCUS TIMER & ANTI-CHEAT ================= */
+function startFocusTimer(id) {
+  const it = currentUser.items.find(i => i.id === id);
+  if (!it) return;
+  const mins = Math.max(1, Math.round(it.hours * 60));
+  activeTimer = { id: it.id, title: it.name, endTs: Date.now() + mins * 60000 };
+  document.getElementById('activeTimerCard').classList.remove('hidden');
+  document.getElementById('timerTaskTitle').textContent = it.name;
+  clearInterval(timerInterval);
+  timerInterval = setInterval(updateTimerTick, 1000);
+  updateTimerTick();
+}
+
+function updateTimerTick() {
+  if (!activeTimer) return;
+  const rem = Math.max(0, Math.floor((activeTimer.endTs - Date.now()) / 1000));
+  const m = String(Math.floor(rem / 60)).padStart(2, '0');
+  const s = String(rem % 60).padStart(2, '0');
+  document.getElementById('timerClock').textContent = `${m}:${s}`;
+  if (rem === 0) {
+    clearInterval(timerInterval);
+    openProofModal();
+  }
+}
+
+function abortTimer() {
+  if (!confirm('กดยกเลิกกลางคันจะโดนหัก -5 แต้ม และลด HP ทันที ยืนยันหรือไม่?')) return;
+  clearInterval(timerInterval);
+  activeTimer = null;
+  document.getElementById('activeTimerCard').classList.add('hidden');
+  currentUser.points -= 5;
+  changeHp(-10);
+  saveCurrentUser();
+  renderAll();
+}
+
+function openProofModal() {
+  document.getElementById('proofText').value = '';
+  document.getElementById('proofModal').classList.remove('hidden');
+}
+
+function submitProof() {
+  const txt = document.getElementById('proofText').value.trim();
+  if (txt.length < 10) return alert('กรุณาพิมพ์สรุปผลลัพธ์อย่างน้อย 10 ตัวอักษรเพื่อยืนยัน!');
+  const it = currentUser.items.find(i => i.id === activeTimer?.id);
+  if (it) { it.done = true; it.proof = txt; }
+  clearInterval(timerInterval);
+  activeTimer = null;
+  document.getElementById('activeTimerCard').classList.add('hidden');
+  document.getElementById('proofModal').classList.add('hidden');
+  currentUser.points += 10;
+  changeHp(10);
+  saveCurrentUser();
+  renderAll();
+  alert('ยอดเยี่ยม! ยืนยันผลงานสำเร็จ รับ +10 แต้ม และฟื้นฟู +10% HP');
+}
+
+/* ================= SIREN, TTS ROAST & SCHEDULE ALARMS ================= */
+function playSirenAndRoast() {
+  if (currentUser.settings.sound === false) return;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(650, ctx.currentTime);
+    osc.frequency.linearRampToValueAtTime(980, ctx.currentTime + 0.4);
+    osc.frequency.linearRampToValueAtTime(650, ctx.currentTime + 0.8);
+    gain.gain.value = 0.25;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.85);
+  } catch (e) {}
+
+  if ('speechSynthesis' in window) {
+    const level = currentUser.settings.roast || 'sarcastic';
+    const list = ROAST_DB[level];
+    const msg = new SpeechSynthesisUtterance(list[Math.floor(Math.random() * list.length)]);
+    msg.lang = 'th-TH';
+    msg.rate = 1.05;
+    window.speechSynthesis.speak(msg);
+  }
+}
+
+function checkScheduleAlarms() {
+  if (!currentUser || currentUser.settings.pause) return;
+  const now = new Date();
+  const today = todayStr();
+  const dow = now.getDay();
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+
+  currentUser.items.forEach(it => {
+    if (it.done) return;
+    const isToday = it.type === 'class' ? Number(it.day) === dow : it.date === today;
+    if (!isToday) return;
+    if (it.snoozeUntil && Date.now() < it.snoozeUntil) return;
+
+    const startMins = timeToMins(it.start);
+    // 15-min Pre-Alert
+    if (startMins - nowMins === 15 && !it.preAlerted) {
+      it.preAlerted = true;
+      saveCurrentUser();
+      sendSystemBanner(`อีก 15 นาที: ${it.name}`, `เตรียมตัวให้พร้อม เวลา ${it.start} น.`, it.id);
+    }
+    // Exact Time Alert + 3-min Nagging
+    if (nowMins >= startMins && nowMins <= timeToMins(it.end) && !it.alerted) {
+      it.alerted = true;
+      saveCurrentUser();
+      triggerAlarmModal(it);
+    }
+  });
+}
+
+function triggerAlarmModal(it) {
+  currentAlarmItem = it;
+  const level = currentUser.settings.roast || 'sarcastic';
+  const roastText = ROAST_DB[level][0];
+  document.getElementById('alarmModalTitle').textContent = `ถึงเวลา: ${it.name} (${it.start})`;
+  document.getElementById('alarmModalBody').textContent = roastText;
+  document.getElementById('alarmModal').classList.remove('hidden');
+
+  playSirenAndRoast();
+  sendSystemBanner(`ถึงเวลาแล้ว! ${it.name}`, roastText, it.id);
+
+  clearInterval(nagInterval);
+  nagInterval = setInterval(() => {
+    if (!document.getElementById('alarmModal').classList.contains('hidden')) {
+      playSirenAndRoast();
+      sendSystemBanner(`เตือนซ้ำ! ยังไม่เริ่มทำ: ${it.name}`, roastText, it.id);
+    }
+  }, 180000); // Nag every 3 minutes
+}
+
+function acceptAlarmStart() {
+  clearInterval(nagInterval);
+  document.getElementById('alarmModal').classList.add('hidden');
+  if (currentAlarmItem && currentAlarmItem.type !== 'class') {
+    startFocusTimer(currentAlarmItem.id);
+  }
+}
+
+function snoozeAlarm() {
+  clearInterval(nagInterval);
+  document.getElementById('alarmModal').classList.add('hidden');
+  currentUser.points -= 2;
+  if (currentAlarmItem) {
+    currentAlarmItem.snoozeUntil = Date.now() + 30 * 60000;
+    currentAlarmItem.alerted = false;
+  }
+  saveCurrentUser();
+  renderAll();
+  alert('ขอเลื่อนเวลา 30 นาที! โดนหัก -2 แต้ม');
+}
+
+function testPushBanner() {
+  playSirenAndRoast();
+  sendSystemBanner('ทดสอบแจ้งเตือน LifeFlow', 'นี่คือหน้าตาแจ้งเตือนเด้งบนแถบสถานะมือถือ พร้อมปุ่มโต้ตอบ!');
+}
+
+/* ================= REWARD SHOP & FLEX CARD ================= */
+function buyReward(type, cost) {
+  if (currentUser.points < cost) return alert('แต้มสะสมไม่พอ!');
+  currentUser.points -= cost;
+  if (type === 'skip') currentUser.inv.skip++;
+  if (type === 'freeze') currentUser.inv.freeze++;
+  if (type === 'hp') changeHp(30);
+  saveCurrentUser();
+  renderAll();
+  alert('แลกสิทธิ์สำเร็จ!');
+}
+
+function addCustomReward() {
+  const title = document.getElementById('customRewardTitle').value.trim();
+  const cost = Number(document.getElementById('customRewardCost').value);
+  if (!title || cost <= 0) return;
+  currentUser.customRewards.push({ id: Date.now(), title, cost });
+  document.getElementById('customRewardTitle').value = '';
+  saveCurrentUser();
+  renderShopAndFlex();
+}
+
+function redeemCustom(cost, title) {
+  if (currentUser.points < cost) return alert('แต้มไม่พอแลกรางวัลนี้!');
+  currentUser.points -= cost;
+  saveCurrentUser();
+  renderAll();
+  alert(`แลกรางวัล "${title}" สำเร็จ! ไปพักผ่อนได้เลย`);
+}
+
+function renderShopAndFlex() {
+  const list = document.getElementById('customRewardList');
+  list.innerHTML = (currentUser.customRewards || []).map(r => `
+    <div class="item-row">
+      <strong>${r.title}</strong>
+      <button class="btn btn-primary btn-sm" onclick="redeemCustom(${r.cost}, '${r.title}')">แลก ${r.cost} แต้ม</button>
+    </div>
+  `).join('');
+
+  const doneCount = currentUser.items.filter(i => i.done).length;
+  document.getElementById('flexCardArea').innerHTML = `
+    <div style="font-size:11px; letter-spacing:2px; color:var(--accent); font-weight:800;">LIFEFLOW DISCIPLINE REPORT</div>
+    <h2 style="font-size:22px; margin:6px 0;">${currentUser.name}</h2>
+    <div class="badge" style="font-size:13px; margin-bottom:12px;">${getRank(currentUser.points)}</div>
+    <div class="grid-3" style="margin-top:10px; text-align:center;">
+      <div class="card" style="margin:0;"><strong>${currentUser.points}</strong><div style="font-size:11px; color:var(--muted);">POINTS</div></div>
+      <div class="card" style="margin:0;"><strong>${currentUser.hp}%</strong><div style="font-size:11px; color:var(--muted);">DISCIPLINE HP</div></div>
+      <div class="card" style="margin:0;"><strong>${doneCount}</strong><div style="font-size:11px; color:var(--muted);">TASKS DONE</div></div>
+    </div>
+  `;
+}
+
+/* ================= SETTINGS & EXPORT/IMPORT ================= */
+function saveSettings() {
+  const newName = document.getElementById('set_name').value.trim();
+  const newPass = document.getElementById('set_pass').value.trim();
+  if (newName) currentUser.name = newName;
+  if (newPass) currentUser.pass = newPass;
+  currentUser.settings = {
+    lang: document.getElementById('set_lang').value,
+    theme: document.getElementById('set_theme').value,
+    pause: document.getElementById('set_pause').value === 'true',
+    roast: document.getElementById('set_roast').value,
+    sound: document.getElementById('set_sound').value === 'true',
+    apiKey: document.getElementById('set_apiKey').value.trim()
+  };
+  saveCurrentUser();
+  applyThemeAndSettings();
+  renderAll();
+  alert('บันทึกการตั้งค่าเรียบร้อย');
+}
+
+function exportData() {
+  const blob = new Blob([JSON.stringify(currentUser, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `lifeflow_${currentUser.id}.json`;
+  a.click();
+}
+
+function importData(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    try {
+      const data = JSON.parse(ev.target.result);
+      if (!data.id || !Array.isArray(data.items)) throw new Error();
+      currentUser = data;
+      saveCurrentUser();
+      applyThemeAndSettings();
+      renderAll();
+      alert('นำเข้าข้อมูลสำเร็จ!');
+    } catch { alert('ไฟล์ JSON ไม่ถูกต้อง'); }
+  };
+  reader.readAsText(file);
+}
+
+/* ================= CONTEXT-AWARE AI CHATBOT ================= */
+function toggleChat() {
+  document.getElementById('chatWindow').classList.toggle('hidden');
+}
+
+async function sendChat(e) {
+  e.preventDefault();
+  const input = document.getElementById('chatInput');
+  const q = input.value.trim();
+  if (!q) return;
+  input.value = '';
+
+  const box = document.getElementById('chatMsgs');
+  box.innerHTML += `<div class="msg-user">${q}</div>`;
+
+  const today = todayStr();
+  const freeToday = getFreeSlotsForDate(today).map(([s, e]) => `${minsToTime(s)}-${minsToTime(e)}`).join(', ');
+  const pending = currentUser.items.filter(i => !i.done).map(i => `${i.name} (${i.date || 'ทุกสัปดาห์'} ${i.start}-${i.end})`).join('; ');
+  const contextStr = `ผู้ใช้: ${currentUser.name}, แต้ม: ${currentUser.points}, HP: ${currentUser.hp}%, เวลาว่างวันนี้: ${freeToday || 'ไม่มี'}, งาน/ตารางที่ยังไม่เสร็จ: ${pending || 'ไม่มี'}`;
+
+  const apiKey = currentUser.settings.apiKey;
+  if (!apiKey) {
+    let reply = `ข้อมูลปัจจุบันของคุณ:\n• เวลาว่างวันนี้ (06:00-23:00): ${freeToday || 'เต็มทั้งวัน'}\n• รายการค้าง: ${pending || 'ไม่มีงานค้าง'}\n(หากต้องการให้ AI วิเคราะห์เชิงลึก กรุณาใส่ Gemini API Key ในเมนูตั้งค่า)`;
+    box.innerHTML += `<div class="msg-ai">${reply}</div>`;
+    box.scrollTop = box.scrollHeight;
+    return;
+  }
+
+  box.innerHTML += `<div class="msg-ai" id="aiTyping">กำลังวิเคราะห์ตาราง...</div>`;
+  box.scrollTop = box.scrollHeight;
+
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: `คุณคือโค้ชวินัยส่วนตัว ตอบกระชับ ตรงประเด็น อ้างอิงข้อมูลผู้ใช้: [${contextStr}]\nคำถาม: ${q}` }] }]
+      })
+    });
+    const data = await res.json();
+    const ans = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'ไม่สามารถเชื่อมต่อ Gemini API ได้ ตรวจสอบ API Key อีกครั้ง';
+    document.getElementById('aiTyping').textContent = ans;
+  } catch {
+    document.getElementById('aiTyping').textContent = 'เกิดข้อผิดพลาดในการเชื่อมต่อเครือข่าย';
+  }
+  box.scrollTop = box.scrollHeight;
+}
+
+/* ================= AUTO LOGIN ON LOAD ================= */
+window.addEventListener('DOMContentLoaded', () => {
+  const savedId = localStorage.getItem(SESSION_KEY);
+  const users = getUsers();
+  if (savedId && users[savedId]) bootApp(users[savedId]);
+});
+</script>
+</body>
+</html>
