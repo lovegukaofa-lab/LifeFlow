@@ -463,11 +463,13 @@ window.saveBioProfile = function() {
   document.getElementById('bioProfileModal').style.display = 'none';
 };
 
-/* === 7. เครื่องเล่นเพลงลอยแบบแคปซูลหุบ-กางได้ (FLOATING COLLAPSIBLE MUSIC PILL) === */
+/* === 7. เครื่องเล่นเพลงลอยตัว ลากย้ายได้ & ชิดขอบจอได้ (DRAGGABLE EDGE-SNAP MUSIC DISC) === */
 window.localPlaylist = [];
 window.currentTrackIdx = 0;
 window.localAudio = new Audio();
 window.isMusicExpanded = false;
+window.isMusicTucked = false;
+window.musicSide = 'right'; // 'left' หรือ 'right'
 
 (function injectMusicPillStyles() {
   if (document.getElementById('musicPillStyles')) return;
@@ -475,12 +477,10 @@ window.isMusicExpanded = false;
   st.id = 'musicPillStyles';
   st.textContent = `
     @keyframes spinDisc { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
-    @keyframes marqueeText { 0% { transform: translateX(0%); } 100% { transform: translateX(-50%); } }
     .disc-spinning { animation: spinDisc 6s linear infinite; }
     .disc-paused { animation-play-state: paused; }
-    .music-marquee-wrap { overflow: hidden; white-space: nowrap; width: 105px; mask-image: linear-gradient(90deg, #000 80%, transparent); }
-    .music-marquee-inner { display: inline-block; padding-right: 24px; }
-    .music-marquee-active { animation: marqueeText 7s linear infinite; }
+    #floatingMusicContainer { touch-action: none; user-select: none; }
+    .music-snap-anim { transition: left 0.25s cubic-bezier(.2,.8,.3,1), top 0.25s cubic-bezier(.2,.8,.3,1), transform 0.25s ease; }
   `;
   document.head.appendChild(st);
 })();
@@ -535,6 +535,10 @@ window.playLocalTrack = function(idx) {
 
 window.toggleLocalPlay = function(e) {
   if (e) e.stopPropagation();
+  if (window.isMusicTucked) {
+    window.toggleMusicTuck(false);
+    return;
+  }
   if (!window.localPlaylist.length) {
     window.isMusicExpanded = true;
     updateMusicPillUI();
@@ -551,6 +555,14 @@ window.toggleLocalPlay = function(e) {
 
 window.toggleMusicExpand = function(state) {
   window.isMusicExpanded = typeof state === 'boolean' ? state : !window.isMusicExpanded;
+  if (window.isMusicExpanded) window.isMusicTucked = false;
+  updateMusicPillUI();
+};
+
+window.toggleMusicTuck = function(state, e) {
+  if (e) e.stopPropagation();
+  window.isMusicTucked = typeof state === 'boolean' ? state : !window.isMusicTucked;
+  if (window.isMusicTucked) window.isMusicExpanded = false;
   updateMusicPillUI();
 };
 
@@ -563,36 +575,65 @@ window.prevLocalTrack = function() {
 };
 
 window.updateMusicPillUI = function() {
-  const pill = document.getElementById('floatingMusicPill');
+  const container = document.getElementById('floatingMusicContainer');
+  const orb = document.getElementById('floatingMusicOrb');
   const card = document.getElementById('floatingMusicCard');
-  if (!pill || !card) return;
+  if (!container || !orb || !card) return;
 
   const isPlaying = !window.localAudio.paused && window.localPlaylist.length > 0;
   const trackName = window.localPlaylist.length
     ? window.localPlaylist[window.currentTrackIdx].name
-    : 'ยังไม่ได้เลือกเพลง';
+    : 'เลือกเพลง';
 
-  pill.style.display = window.isMusicExpanded ? 'none' : 'flex';
+  orb.style.display = window.isMusicExpanded ? 'none' : 'flex';
   card.style.display = window.isMusicExpanded ? 'block' : 'none';
 
+  // จัดตำแหน่งชิดขอบซ้าย หรือ ขวา และโหมดหุบซ่อนครึ่งวงกลม
+  const orbW = 54;
+  const cardW = 285;
+  const currentTop = parseInt(container.style.top || (window.innerHeight - 175), 10);
+  const safeTop = Math.max(58, Math.min(window.innerHeight - 90, currentTop));
+  container.style.top = safeTop + 'px';
+
+  if (window.isMusicExpanded) {
+    container.style.left = window.musicSide === 'left'
+      ? '12px'
+      : Math.max(12, window.innerWidth - cardW - 12) + 'px';
+  } else {
+    if (window.musicSide === 'left') {
+      container.style.left = window.isMusicTucked ? '-32px' : '10px';
+    } else {
+      container.style.left = window.isMusicTucked
+        ? (window.innerWidth - 22) + 'px'
+        : (window.innerWidth - orbW - 10) + 'px';
+    }
+  }
+
+  // อัปเดตแผ่นเสียงวงกลม
   const disc = document.getElementById('pillDiscVisual');
   const iconWrap = document.getElementById('pillPlayIcon');
-  const pillTitle = document.getElementById('pillTrackTitle');
+  const tuckBtn = document.getElementById('orbTuckBtn');
 
   if (disc) disc.className = isPlaying ? 'disc-spinning' : 'disc-spinning disc-paused';
   if (iconWrap) {
     iconWrap.innerHTML = isPlaying
-      ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="#fff"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
-      : '<svg width="14" height="14" viewBox="0 0 24 24" fill="#fff"><polygon points="6,4 20,12 6,20"/></svg>';
+      ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="#fff"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
+      : '<svg width="15" height="15" viewBox="0 0 24 24" fill="#fff"><polygon points="6,4 20,12 6,20"/></svg>';
   }
-  if (pillTitle) {
-    if (trackName.length > 14 && isPlaying) {
-      pillTitle.innerHTML = `<span class="music-marquee-inner music-marquee-active">${trackName} &nbsp;&bull;&nbsp; ${trackName}</span>`;
+  if (tuckBtn) {
+    // ลูกศรชี้เข้าขอบจอเพื่อหุบเก็บ หรือชี้ออกเมื่อถูกหุบอยู่
+    if (window.musicSide === 'left') {
+      tuckBtn.innerHTML = window.isMusicTucked ? '&rsaquo;' : '&lsaquo;';
+      tuckBtn.style.right = '-6px';
+      tuckBtn.style.left = 'auto';
     } else {
-      pillTitle.innerHTML = `<span class="music-marquee-inner">${trackName}</span>`;
+      tuckBtn.innerHTML = window.isMusicTucked ? '&lsaquo;' : '&rsaquo;';
+      tuckBtn.style.left = '-6px';
+      tuckBtn.style.right = 'auto';
     }
   }
 
+  // อัปเดตการ์ดตอนกาง
   const cardTitle = document.getElementById('cardTrackTitle');
   const cardPlayBtn = document.getElementById('cardPlayPauseBtn');
   if (cardTitle) {
@@ -608,27 +649,34 @@ function createFloatingMusicWidget() {
 
   const container = document.createElement('div');
   container.id = 'floatingMusicContainer';
-  container.style.cssText = 'position:fixed;right:0;bottom:84px;z-index:9990;font-family:sans-serif;';
+  container.className = 'music-snap-anim';
+  container.style.cssText = `position:fixed;left:${window.innerWidth - 64}px;top:${window.innerHeight - 175}px;z-index:9990;font-family:sans-serif;`;
 
   container.innerHTML = `
     <input type="file" id="localMusicInput" accept="audio/*" multiple style="display:none;" onchange="handleLocalMusicSelect(event)">
-    <div id="floatingMusicPill" style="display:flex;align-items:center;gap:10px;background:rgba(15,23,42,0.95);backdrop-filter:blur(8px);border:1px solid #334155;border-right:none;border-radius:999px 0 0 999px;padding:6px 12px 6px 7px;box-shadow:-4px 4px 16px rgba(0,0,0,0.5);">
-      <div onclick="toggleLocalPlay(event)" style="position:relative;width:38px;height:38px;border-radius:50%;cursor:pointer;flex-shrink:0;display:flex;align-items:center;justify-content:center;">
-        <div id="pillDiscVisual" style="position:absolute;inset:0;border-radius:50%;background:conic-gradient(#10b981,#064e3b,#34d399,#022c22,#10b981);border:2px solid #34d399;"></div>
-        <div id="pillPlayIcon" style="position:relative;z-index:2;width:22px;height:22px;border-radius:50%;background:rgba(2,6,23,0.75);display:flex;align-items:center;justify-content:center;"></div>
+
+    <!-- 1. ปุ่มแผ่นเสียงกลมลอยตัว (ลากได้ + ชิดขอบ + หุบซ่อนได้) -->
+    <div id="floatingMusicOrb" style="display:flex;flex-direction:column;align-items:center;gap:4px;">
+      <div style="position:relative;width:50px;height:50px;">
+        <!-- แผ่นเสียงหมุน -->
+        <div id="musicOrbDragTarget" style="position:relative;width:50px;height:50px;border-radius:50%;cursor:grab;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(0,0,0,0.65);">
+          <div id="pillDiscVisual" style="position:absolute;inset:0;border-radius:50%;background:conic-gradient(#10b981,#064e3b,#34d399,#022c22,#10b981);border:2.5px solid #34d399;"></div>
+          <div id="pillPlayIcon" style="position:relative;z-index:2;width:24px;height:24px;border-radius:50%;background:rgba(2,6,23,0.82);display:flex;align-items:center;justify-content:center;"></div>
+        </div>
+        <!-- ปุ่มเล็กกดหุบชิดขอบจอ -->
+        <button id="orbTuckBtn" onclick="toggleMusicTuck(null, event)" title="หุบชิดขอบ" style="position:absolute;top:-4px;left:-6px;z-index:4;width:20px;height:20px;border-radius:50%;background:#0f172a;border:1px solid #38bdf8;color:#38bdf8;font-size:13px;font-weight:bold;line-height:1;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;">&rsaquo;</button>
       </div>
-      <div onclick="toggleMusicExpand(true)" style="cursor:pointer;min-width:0;">
-        <div id="pillTrackTitle" class="music-marquee-wrap" style="font-size:12px;font-weight:bold;color:#f8fafc;line-height:1.2;"></div>
-        <div style="font-size:11px;color:#38bdf8;font-weight:bold;margin-top:2px;">ดูเพลง</div>
-      </div>
+      <!-- ปุ่มเปิดเมนูเพลง -->
+      <button onclick="toggleMusicExpand(true)" style="background:rgba(15,23,42,0.92);border:1px solid #334155;color:#38bdf8;font-size:10px;font-weight:bold;padding:2px 7px;border-radius:99px;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,0.5);">เพลง</button>
     </div>
 
-    <div id="floatingMusicCard" style="display:none;width:290px;margin-right:12px;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:12px;box-shadow:0 10px 25px rgba(0,0,0,0.75);">
+    <!-- 2. โหมดกางเต็มกล่องควบคุม -->
+    <div id="floatingMusicCard" style="display:none;width:285px;background:#0f172a;border:1px solid #334155;border-radius:16px;padding:12px;box-shadow:0 10px 25px rgba(0,0,0,0.8);">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
         <span style="font-size:11px;color:#10b981;font-weight:bold;">เครื่องเล่นเพลงในเครื่อง</span>
-        <div style="display:flex;gap:6px;">
+        <div style="display:flex;gap:5px;">
           <label for="localMusicInput" style="background:#064e3b;border:1px solid #10b981;color:#6ee7b7;font-size:11px;padding:3px 8px;border-radius:6px;cursor:pointer;font-weight:bold;">เลือกเพลง</label>
-          <button onclick="toggleMusicExpand(false)" style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11px;padding:3px 8px;border-radius:6px;cursor:pointer;">หุบเก็บ</button>
+          <button onclick="toggleMusicExpand(false)" style="background:#1e293b;border:1px solid #334155;color:#cbd5e1;font-size:11px;padding:3px 8px;border-radius:6px;cursor:pointer;">ย่อ</button>
         </div>
       </div>
       <div id="cardTrackTitle" style="font-size:12px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:6px;"></div>
@@ -650,6 +698,57 @@ function createFloatingMusicWidget() {
   `;
 
   document.body.appendChild(container);
+
+  // ระบบลากนิ้ว/เมาส์ (Drag & Edge Snap)
+  const dragEl = document.getElementById('musicOrbDragTarget');
+  let isDragging = false, moved = false, startX = 0, startY = 0, origLeft = 0, origTop = 0;
+
+  const onStart = (cx, cy) => {
+    isDragging = true;
+    moved = false;
+    startX = cx;
+    startY = cy;
+    origLeft = parseInt(container.style.left || 0, 10);
+    origTop = parseInt(container.style.top || 0, 10);
+    container.classList.remove('music-snap-anim');
+  };
+
+  const onMove = (cx, cy) => {
+    if (!isDragging) return;
+    const dx = cx - startX;
+    const dy = cy - startY;
+    if (Math.abs(dx) > 5 || Math.abs(dy) > 5) moved = true;
+    if (!moved) return;
+    window.isMusicTucked = false;
+    const newLeft = Math.max(-10, Math.min(window.innerWidth - 44, origLeft + dx));
+    const newTop = Math.max(58, Math.min(window.innerHeight - 90, origTop + dy));
+    container.style.left = newLeft + 'px';
+    container.style.top = newTop + 'px';
+  };
+
+  const onEnd = (e) => {
+    if (!isDragging) return;
+    isDragging = false;
+    container.classList.add('music-snap-anim');
+    if (!moved) {
+      toggleLocalPlay(e);
+      return;
+    }
+    // คำนวณดูดชิดขอบซ้ายหรือขวาที่ใกล้ที่สุด
+    const curLeft = parseInt(container.style.left || 0, 10);
+    window.musicSide = (curLeft + 25) < (window.innerWidth / 2) ? 'left' : 'right';
+    updateMusicPillUI();
+  };
+
+  dragEl.addEventListener('touchstart', e => onStart(e.touches[0].clientX, e.touches[0].clientY), { passive: true });
+  window.addEventListener('touchmove', e => { if (isDragging) onMove(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+  window.addEventListener('touchend', onEnd);
+
+  dragEl.addEventListener('mousedown', e => onStart(e.clientX, e.clientY));
+  window.addEventListener('mousemove', e => { if (isDragging) onMove(e.clientX, e.clientY); });
+  window.addEventListener('mouseup', onEnd);
+
+  window.addEventListener('resize', updateMusicPillUI);
   updateMusicPillUI();
 }
 createFloatingMusicWidget();
