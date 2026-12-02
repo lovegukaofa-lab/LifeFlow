@@ -226,3 +226,145 @@ window.renderDashboard = function() {
 };
 
 if (currentUser) renderAll();
+/* === 5. ตารางเรียนแบบตาราง (WEEKLY TIMETABLE GRID) === */
+window.openTimetableGrid = function() {
+  let modal = document.getElementById('timetableGridModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'timetableGridModal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.92);z-index:9998;display:flex;flex-direction:column;padding:14px;overflow:hidden;';
+    document.body.appendChild(modal);
+  }
+
+  const days = [
+    { d: 1, name: 'จันทร์' },
+    { d: 2, name: 'อังคาร' },
+    { d: 3, name: 'พุธ' },
+    { d: 4, name: 'พฤหัสฯ' },
+    { d: 5, name: 'ศุกร์' },
+    { d: 6, name: 'เสาร์' },
+    { d: 0, name: 'อาทิตย์' }
+  ];
+  const hours = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+  const todayDow = new Date().getDay();
+  const classes = (currentUser?.items || []).filter(i => i.type === 'class');
+
+  const headerCells = hours.map(h =>
+    `<th style="min-width:68px;padding:8px 4px;border:1px solid #334155;background:#0f172a;color:#94a3b8;font-size:11px;text-align:center;">${String(h).padStart(2,'0')}:00</th>`
+  ).join('');
+
+  const rowsHtml = days.map(dayObj => {
+    const isToday = dayObj.d === todayDow;
+    const dayClasses = classes.filter(c => Number(c.day) === dayObj.d);
+    let cells = '';
+    let skipUntil = 0;
+
+    hours.forEach(h => {
+      if (h < skipUntil) return;
+      const found = dayClasses.find(c => {
+        const startH = Math.floor(timeToMins(c.start) / 60);
+        return startH === h;
+      });
+
+      if (found) {
+        const startH = Math.floor(timeToMins(found.start) / 60);
+        const endM = timeToMins(found.end);
+        const endH = Math.ceil(endM / 60);
+        const span = Math.max(1, Math.min(endH - startH, 20 - h));
+        skipUntil = h + span;
+
+        const remain = found.maxAbs - (found.absentCount || 0);
+        const isRisk = remain <= 1;
+        const bg = isRisk ? 'rgba(239,68,68,0.22)' : 'rgba(16,185,129,0.18)';
+        const border = isRisk ? '#ef4444' : '#10b981';
+
+        cells += `<td colspan="${span}" onclick="inspectGridClass('${found.id}')" style="padding:6px;border:1px solid #334155;background:${bg};border-left:3px solid ${border};cursor:pointer;vertical-align:top;">
+          <div style="font-size:11px;font-weight:bold;color:#fff;line-height:1.25;">${found.code ? `[${found.code}] ` : ''}${found.name}</div>
+          <div style="font-size:10px;color:#cbd5e1;margin-top:3px;">${found.start}-${found.end}</div>
+        </td>`;
+      } else {
+        cells += `<td style="border:1px solid #1e293b;background:${isToday ? 'rgba(16,185,129,0.04)' : 'transparent'};"></td>`;
+      }
+    });
+
+    return `<tr>
+      <th style="position:sticky;left:0;z-index:2;min-width:62px;padding:10px 6px;border:1px solid #334155;background:${isToday ? '#064e3b' : '#0f172a'};color:${isToday ? '#34d399' : '#e2e8f0'};font-size:12px;text-align:center;">
+        ${dayObj.name}${isToday ? '<div style="font-size:9px;color:#6ee7b7;">(วันนี้)</div>' : ''}
+      </th>
+      ${cells}
+    </tr>`;
+  }).join('');
+
+  modal.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+      <div>
+        <strong style="font-size:16px;color:#10b981;">ตารางเรียนรายสัปดาห์</strong>
+        <div style="font-size:11px;color:#94a3b8;">เลื่อนซ้าย-ขวาเพื่อดูช่วงเวลา • แตะที่วิชาเพื่อดูโควตาขาดเรียน</div>
+      </div>
+      <button onclick="document.getElementById('timetableGridModal').style.display='none'" style="background:#ef4444;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-weight:bold;cursor:pointer;">ปิด</button>
+    </div>
+    <div style="flex:1;overflow:auto;border:1px solid #334155;border-radius:10px;background:#020617;">
+      <table style="border-collapse:collapse;width:100%;min-width:860px;">
+        <thead>
+          <tr>
+            <th style="position:sticky;left:0;top:0;z-index:3;background:#0f172a;border:1px solid #334155;padding:8px;color:#10b981;font-size:12px;">วัน / เวลา</th>
+            ${headerCells}
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+    <div id="gridClassDetail" style="margin-top:10px;padding:10px;border-radius:10px;background:#0f172a;border:1px solid #334155;font-size:12px;color:#cbd5e1;">
+      แตะที่ช่องรายวิชาในตารางเพื่อดูรายละเอียดและสถานะการเช็คชื่อ
+    </div>
+  `;
+  modal.style.display = 'flex';
+};
+
+window.inspectGridClass = function(id) {
+  const c = currentUser.items.find(i => i.id === id);
+  const box = document.getElementById('gridClassDetail');
+  if (!c || !box) return;
+  const remain = Math.max(0, c.maxAbs - (c.absentCount || 0));
+  const isToday = Number(c.day) === new Date().getDay();
+  const checked = c.lastCheckedDate === todayStr();
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div>
+        <strong style="color:#fff;font-size:13px;">${c.code ? `[${c.code}] ` : ''}${c.name}</strong>
+        <div style="color:#94a3b8;margin-top:2px;">เวลา ${c.start} - ${c.end} (${c.hours} ชม.) | ขาดแล้ว ${c.absentCount || 0}/${c.maxAbs} ครั้ง (เหลือ ${remain} ครั้ง)</div>
+      </div>
+      ${isToday && !checked ? `
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-ok btn-sm" onclick="attendClass('${c.id}', true); openTimetableGrid();">เข้าเรียน (+5)</button>
+          <button class="btn btn-danger btn-sm" onclick="attendClass('${c.id}', false); openTimetableGrid();">ขาดเรียน</button>
+        </div>` : (checked ? `<span class="badge badge-ok">เช็คชื่อวันนี้แล้ว</span>` : '')}
+    </div>
+  `;
+};
+
+// แทรกปุ่มเปิดตารางเรียนข้างปุ่มเสียงฝนตกอัตโนมัติ
+const _origRenderDashboard = window.renderDashboard;
+window.renderDashboard = function() {
+  _origRenderDashboard();
+  const widgetBox = document.getElementById('addonWidgetBox');
+  const rainBtn = document.getElementById('rainToggleBtn');
+  if (widgetBox && rainBtn && !document.getElementById('openGridBtn')) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px;';
+    rainBtn.style.width = '100%';
+    rainBtn.parentNode.insertBefore(row, rainBtn);
+    row.appendChild(rainBtn);
+
+    const gridBtn = document.createElement('button');
+    gridBtn.id = 'openGridBtn';
+    gridBtn.className = 'btn btn-sm';
+    gridBtn.style.cssText = 'width:100%;background:#064e3b;border:1px solid #10b981;color:#6ee7b7;padding:10px;font-weight:bold;';
+    gridBtn.textContent = 'ตารางเรียน (Grid)';
+    gridBtn.onclick = openTimetableGrid;
+    row.appendChild(gridBtn);
+  }
+};
+if (currentUser) renderAll();
+
