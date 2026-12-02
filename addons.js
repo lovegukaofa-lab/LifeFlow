@@ -995,13 +995,16 @@ window.renderFriendsModalContent = async function() {
   }).join('');
 };
 
-// 6. แทรกเมนู "7. เพื่อน & อันดับ (Friends)" ต่อจาก "6. วิเคราะห์เวลาว่าง" + สั่งหุบเมนูหลักอัตโนมัติ
+// 6. แทรกเมนู "7. เพื่อน & อันดับ (Friends)" ทันทีที่เปิดเมนูหลักหรือโหลดหน้าเสร็จ
 (function injectFriendsCustomMenu() {
   const tryInject = () => {
     if (document.getElementById('friendsCustomMenuItem')) return;
-    const targetItem = Array.from(document.querySelectorAll('div, button, a, li')).find(
-      el => el.children.length <= 2 && el.textContent && el.textContent.includes('6. วิเคราะห์เวลาว่าง')
-    );
+    // ค้นหารายการที่ 6 ในเมนูหลัก (รองรับทั้งข้อความเต็มและข้อความย่อ)
+    const targetItem = Array.from(document.querySelectorAll('div, button, a, li')).find(el => {
+      const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      return el.children.length <= 3 && (txt.includes('6. วิเคราะห์เวลาว่าง') || txt.includes('วิเคราะห์เวลาว่าง'));
+    });
+
     if (!targetItem || !targetItem.parentElement) return;
 
     const friendItem = targetItem.cloneNode(true);
@@ -1015,20 +1018,18 @@ window.renderFriendsModalContent = async function() {
       </svg>
       <span>7. เพื่อน &amp; อันดับ (Friends)</span>
     `;
-    friendItem.onclick = function(e) {
-      e.stopPropagation();
-      // สั่งหุบกล่องเมนูหลักตามกลไกเดิมของหน้าเว็บ (ไม่ล็อก display:none)
-      const menuBox = targetItem.parentElement;
-      if (menuBox) {
-        menuBox.classList.remove('show', 'open', 'active');
-        if (menuBox.parentElement) menuBox.parentElement.classList.remove('show', 'open', 'active');
-      }
-      document.body.click();
+    friendItem.onclick = function() {
+      const mainMenuBtn = Array.from(document.querySelectorAll('button, div')).find(
+        el => el.id !== 'friendsCustomMenuItem' && el.children.length <= 2 && el.textContent && el.textContent.includes('หน้าหลัก (Today)')
+      );
+      if (mainMenuBtn) mainMenuBtn.click();
       openFriendsModal();
     };
     targetItem.parentElement.appendChild(friendItem);
   };
 
+  // ดักจับทั้งตอนโหลดหน้า และทุกครั้งที่มีการแตะหน้าจอเพื่อเปิดเมนู
   tryInject();
+  document.addEventListener('click', () => setTimeout(tryInject, 50));
   setInterval(tryInject, 1000);
 })();
