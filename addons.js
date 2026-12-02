@@ -995,23 +995,40 @@ window.renderFriendsModalContent = async function() {
   }).join('');
 };
 
-// 6. แทรกเมนู "เพื่อน & อันดับ (Friends)" เข้าไปในเมนูหลักซ้ายบนอัตโนมัติ
-(function injectFriendsMenuOption() {
-  const selects = document.querySelectorAll('select');
-  selects.forEach(sel => {
-    const hasToday = Array.from(sel.options).some(o => o.value === 'today' || o.text.includes('หน้าหลัก'));
-    if (hasToday && !Array.from(sel.options).some(o => o.value === 'friends_addon')) {
-      const opt = document.createElement('option');
-      opt.value = 'friends_addon';
-      opt.textContent = 'เพื่อน & อันดับ (Friends)';
-      sel.appendChild(opt);
+// 6. แทรกเมนู "7. เพื่อน & อันดับ (Friends)" ต่อจาก "6. วิเคราะห์เวลาว่าง" + สั่งหุบเมนูหลักอัตโนมัติ
+(function injectFriendsCustomMenu() {
+  const tryInject = () => {
+    if (document.getElementById('friendsCustomMenuItem')) return;
+    const targetItem = Array.from(document.querySelectorAll('div, button, a, li')).find(
+      el => el.children.length <= 2 && el.textContent && el.textContent.includes('6. วิเคราะห์เวลาว่าง')
+    );
+    if (!targetItem || !targetItem.parentElement) return;
 
-      sel.addEventListener('change', function() {
-        if (this.value === 'friends_addon') {
-          openFriendsModal();
-          this.value = 'today';
-        }
-      });
-    }
-  });
+    const friendItem = targetItem.cloneNode(true);
+    friendItem.id = 'friendsCustomMenuItem';
+    friendItem.innerHTML = `
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;">
+        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+        <circle cx="9" cy="7" r="4"></circle>
+        <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+        <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+      </svg>
+      <span>7. เพื่อน &amp; อันดับ (Friends)</span>
+    `;
+    friendItem.onclick = function(e) {
+      e.stopPropagation();
+      // สั่งหุบกล่องเมนูหลักตามกลไกเดิมของหน้าเว็บ (ไม่ล็อก display:none)
+      const menuBox = targetItem.parentElement;
+      if (menuBox) {
+        menuBox.classList.remove('show', 'open', 'active');
+        if (menuBox.parentElement) menuBox.parentElement.classList.remove('show', 'open', 'active');
+      }
+      document.body.click();
+      openFriendsModal();
+    };
+    targetItem.parentElement.appendChild(friendItem);
+  };
+
+  tryInject();
+  setInterval(tryInject, 1000);
 })();
