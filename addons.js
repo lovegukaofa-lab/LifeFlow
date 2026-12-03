@@ -2341,3 +2341,101 @@ window.addEventListener('submit', function(e) {
     } catch (err) {}
   }, 120);
 }, true);
+/* === 11. IOS SAFARI FIX: CLASS FORM SAVE & TIME INPUT LAYOUT === */
+(function fixIosClassFormAndLayout() {
+  if (!document.getElementById('iosTimeInputFixStyle')) {
+    const st = document.createElement('style');
+    st.id = 'iosTimeInputFixStyle';
+    st.textContent = `
+      input[type="time"], input[type="date"] {
+        min-width: 0 !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        box-sizing: border-box !important;
+        -webkit-appearance: none;
+      }
+      form > div, .grid {
+        min-width: 0;
+      }
+    `;
+    document.head.appendChild(st);
+  }
+
+  function bindClassFormFallback() {
+    const forms = Array.from(document.querySelectorAll('form'));
+    forms.forEach(form => {
+      if (form.dataset.iosBound === '1') return;
+      const btnText = (form.textContent || '');
+      if (!btnText.includes('บันทึกตารางเรียน') && !btnText.includes('รหัสวิชา')) return;
+
+      form.dataset.iosBound = '1';
+      form.addEventListener('submit', function(e) {
+        if (typeof currentUser === 'undefined' || !currentUser) return;
+        const prevCount = Array.isArray(currentUser.items) ? currentUser.items.length : 0;
+
+        setTimeout(() => {
+          const afterCount = Array.isArray(currentUser.items) ? currentUser.items.length : 0;
+          if (afterCount > prevCount) return;
+
+          const textInputs = Array.from(form.querySelectorAll('input[type="text"], input:not([type])'));
+          const numInputs = Array.from(form.querySelectorAll('input[type="number"]'));
+          const timeInputs = Array.from(form.querySelectorAll('input[type="time"]'));
+          const selectEl = form.querySelector('select');
+
+          const code = (textInputs[0]?.value || '').trim();
+          const name = (textInputs[1]?.value || textInputs[0]?.value || '').trim();
+          const maxAbs = Math.max(0, parseInt(numInputs[0]?.value || '3', 10));
+          const start = timeInputs[0]?.value || '';
+          const end = timeInputs[1]?.value || '';
+
+          const dayMap = { 'อาทิตย์': 0, 'จันทร์': 1, 'อังคาร': 2, 'พุธ': 3, 'พฤหัสบดี': 4, 'พฤหัสฯ': 4, 'ศุกร์': 5, 'เสาร์': 6 };
+          let dayVal = 1;
+          if (selectEl) {
+            const rawVal = selectEl.value;
+            const rawTxt = selectEl.options[selectEl.selectedIndex]?.text?.trim() || '';
+            if (!isNaN(parseInt(rawVal, 10))) dayVal = parseInt(rawVal, 10);
+            else if (dayMap[rawTxt] !== undefined) dayVal = dayMap[rawTxt];
+          }
+
+          if (!name || !start || !end) {
+            alert('กรุณากรอกชื่อวิชา เวลาเริ่ม และเวลาเลิกเรียนให้ครบครับ');
+            return;
+          }
+
+          const minsDiff = timeToMins(end) - timeToMins(start);
+          if (minsDiff <= 0) {
+            alert('เวลาเลิกเรียนต้องมากกว่าเวลาเริ่มเรียนครับ');
+            return;
+          }
+
+          if (!Array.isArray(currentUser.items)) currentUser.items = [];
+          currentUser.items.push({
+            id: 'cls_' + Date.now(),
+            type: 'class',
+            code,
+            name,
+            day: dayVal,
+            start,
+            end,
+            hours: Number((minsDiff / 60).toFixed(1)),
+            maxAbs,
+            absentCount: 0,
+            done: false
+          });
+
+          if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+          if (typeof renderAll === 'function') renderAll();
+          form.reset();
+          alert(`บันทึกวิชา "${name}" เรียบร้อยแล้ว!`);
+        }, 80);
+      });
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bindClassFormFallback);
+  } else {
+    bindClassFormFallback();
+  }
+  setTimeout(bindClassFormFallback, 800);
+})();
