@@ -3261,3 +3261,165 @@ window.addEventListener('submit', function(e) {
     });
   }
 })();
+/* === 15. COMPLETE TH / EN TRANSLATOR FOR MENUS, DASHBOARD & WIDGETS === */
+(function initCompleteBilingualFix() {
+  const EXACT_MAP = {
+    'หน้าหลัก (Today\'s Dashboard)': 'Today\'s Dashboard',
+    'หน้าหลัก': 'Dashboard',
+    '1. การเข้าเรียน': '1. Class Attendance',
+    '2. อ่านหนังสือ': '2. Reading',
+    '3. ออกกำลังกาย': '3. Workout',
+    '4. ทำงาน (Assignments)': '4. Assignments',
+    '5. เรียนชดเชย': '5. Make-up Class',
+    '6. วิเคราะห์เวลาว่าง': '6. Free Time Analysis',
+    '7. Discipline Leaderboard': '7. Discipline Leaderboard',
+    '8. Proof Gallery (IG Grid)': '8. Proof Gallery (IG Grid)',
+    'สาขาการบัญชี': 'Accounting Major',
+    'ตั้งวันสอบ': 'Set Exam Date',
+    'รายการที่ต้องทำ "ในวันนี้"': 'Today\'s To-Do List',
+    'โน้ตด่วนกันลืม (Quick Memo)': 'Quick Memo',
+    'บันทึกโน้ต': 'Save Memo',
+    'หลอดเลือดวินัย (HP)': 'Discipline HP',
+    'สรุปความสำเร็จรายสัปดาห์': 'Weekly Progress',
+    'Bio Profile': 'Bio Profile',
+    'Rain Sound (Focus)': 'Rain Sound (Focus)',
+    'Timetable (Grid)': 'Timetable (Grid)',
+    'Proof Gallery (IG)': 'Proof Gallery (IG)',
+    'Checked / Done': 'Checked / Done',
+    'Music': 'Music'
+  };
+
+  const TONE_NAME_MAP = {
+    'โหมดหยาบ': 'Harsh Mode',
+    'โหมดพูดแรง': 'Strict Mode',
+    'โหมดพูดดี': 'Polite Mode'
+  };
+
+  let currentAddonLang = (typeof currentUser !== 'undefined' && currentUser?.settings?.lang === 'en') ? 'en' : 'th';
+
+  function translateLine(raw, lang) {
+    if (lang !== 'en' || !raw) return raw;
+    let out = raw;
+    const trimmed = out.trim();
+
+    if (EXACT_MAP[trimmed]) {
+      return out.replace(trimmed, EXACT_MAP[trimmed]);
+    }
+
+    for (const [thKey, enVal] of Object.entries(EXACT_MAP)) {
+      if (out.includes(thKey)) {
+        out = out.split(thKey).join(enVal);
+      }
+    }
+
+    for (const [thTone, enTone] of Object.entries(TONE_NAME_MAP)) {
+      if (out.includes(thTone)) {
+        out = out.split(thTone).join(enTone);
+      }
+    }
+
+    out = out
+      .replace(/ตั้งค่าเสียงเตือน\s*\(([^)]+)\)\s*&\s*ทดสอบ/g, 'Alert Voice Tone ($1) & Test')
+      .replace(/พิกัดเรียน:\s*([^()]+?)\s*\(เปิดตรวจ GPS\)/g, 'Campus GPS: $1 (Active)')
+      .replace(/ตั้งพิกัดสถานที่เรียน\s*\(GPS ปิดอยู่\)/g, 'Set Campus GPS (Off)')
+      .replace(/(\d+(?:\.\d+)?)\s*ชม\./g, '$1 hrs')
+      .replace(/ทำสำเร็จ\s*(\d+)\s*\/\s*(\d+)\s*รายการ/g, 'Completed $1 / $2 items')
+      .replace(/ขาดไปแล้ว\s*(\d+)\/(\d+)\s*ครั้ง/g, 'Absent $1/$2 times')
+      .replace(/เหลือโควตาขาด\s*(\d+)\s*ครั้ง/g, '$1 absences left')
+      .replace(/วินัยสร้างอิสระ เป้าหมายคือ เรียนให้จบ/g, 'Discipline brings freedom; goal is graduation')
+      .replace(/วินัยสร้างอิสระ เป้าหมายคือเกรดนิยม/g, 'Discipline brings freedom; goal is honors');
+
+    return out;
+  }
+
+  function runFullTranslation() {
+    if (!document.body) return;
+
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      const uLang = String(currentUser.settings.lang).toLowerCase();
+      if (uLang === 'en' || uLang === 'th') currentAddonLang = uLang;
+    }
+
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const p = node.parentElement;
+        if (!p || ['SCRIPT', 'STYLE', 'TEXTAREA', 'INPUT'].includes(p.tagName)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+
+    const textNodes = [];
+    let n;
+    while ((n = walker.nextNode())) textNodes.push(n);
+
+    textNodes.forEach(node => {
+      if (node._baseText === undefined) {
+        node._baseText = node.nodeValue;
+      }
+      const target = currentAddonLang === 'en' ? translateLine(node._baseText, 'en') : node._baseText;
+      if (node.nodeValue !== target) {
+        node.nodeValue = target;
+      }
+    });
+  }
+
+  window.setAddonLanguage = function(lang) {
+    currentAddonLang = String(lang || '').toLowerCase() === 'en' ? 'en' : 'th';
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      if (!currentUser.settings) currentUser.settings = {};
+      currentUser.settings.lang = currentAddonLang;
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    }
+    runFullTranslation();
+  };
+
+  // ดักทุกการคลิกปุ่มหรือเปลี่ยนตัวเลือกที่เกี่ยวกับภาษา
+  document.addEventListener('click', (e) => {
+    const el = e.target?.closest('button, a, label, [role="button"], span');
+    if (!el) return;
+    const txt = (el.textContent || '').trim().toLowerCase();
+    if (txt === 'en' || txt.includes('english')) {
+      setTimeout(() => window.setAddonLanguage('en'), 40);
+    } else if (txt === 'th' || txt.includes('ไทย') || txt.includes('thai')) {
+      setTimeout(() => window.setAddonLanguage('th'), 40);
+    } else if (txt.includes('th / en') || txt.includes('ภาษา') || txt.includes('language')) {
+      setTimeout(() => {
+        const cur = (typeof currentUser !== 'undefined' && currentUser?.settings?.lang)
+          ? currentUser.settings.lang
+          : (currentAddonLang === 'en' ? 'th' : 'en');
+        window.setAddonLanguage(cur);
+      }, 60);
+    }
+  }, true);
+
+  document.addEventListener('change', (e) => {
+    const sel = e.target;
+    if (!sel || sel.tagName !== 'SELECT') return;
+    const v = String(sel.value || '').toLowerCase();
+    const t = String(sel.options?.[sel.selectedIndex]?.text || '').toLowerCase();
+    if (v === 'en' || t.includes('en') || t.includes('english')) {
+      setTimeout(() => window.setAddonLanguage('en'), 40);
+    } else if (v === 'th' || t.includes('th') || t.includes('ไทย')) {
+      setTimeout(() => window.setAddonLanguage('th'), 40);
+    }
+  }, true);
+
+  let _trTimer = null;
+  const mo = new MutationObserver(() => {
+    clearTimeout(_trTimer);
+    _trTimer = setTimeout(runFullTranslation, 50);
+  });
+
+  if (document.body) {
+    mo.observe(document.body, { childList: true, subtree: true });
+    runFullTranslation();
+  } else {
+    document.addEventListener('DOMContentLoaded', () => {
+      mo.observe(document.body, { childList: true, subtree: true });
+      runFullTranslation();
+    });
+  }
+})();
