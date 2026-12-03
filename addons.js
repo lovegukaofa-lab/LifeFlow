@@ -5317,3 +5317,964 @@ window.addEventListener('submit', function(e) {
     });
   }
 })();
+/* === 22. DAILY QUEST SCROLL SYSTEM, GACHA ITEM REWARDS & SHAME PROFILE TAGS === */
+(function initDailyQuestScrollAndShameSystem() {
+  const QUEST_STYLE_ID = 'lifeflowDailyQuestRpgStyles';
+  const QUEST_PHRASES = [
+    ['เควสประจำวัน (Daily Quests)', 'Daily Quests'],
+    ['รีเซ็ตในอีก', 'Resets in'],
+    ['ระดับง่าย (Easy)', 'Easy Tier'],
+    ['ระดับปานกลาง (Medium)', 'Medium Tier'],
+    ['ระดับยาก (Boss / Hard)', 'Hard / Boss Tier'],
+    ['รางวัล (Reward)', 'Reward'],
+    ['บทลงโทษ (Penalty)', 'Penalty'],
+    ['รับรางวัล (Claim)', 'Claim Reward'],
+    ['รับแล้ว (Claimed)', 'Claimed'],
+    ['กำลังดำเนินการ', 'In Progress'],
+    ['ล้างคำสาปสำเร็จ!', 'Curse Cleansed!'],
+    ['เปิดกล่องสุ่มไอเทม!', 'Gacha Chest Opened!'],
+    ['รับกล่องสุ่มไอเทม', 'Open Gacha Chest'],
+    ['บัตรอนุญาตขี้เกียจ (+1 Skip Pass)', 'Skip Pass (+1 Skip Pass)'],
+    ['บัตรกันพลาดเช็คอิน (+1 Streak Freeze)', 'Streak Freeze (+1 Freeze)'],
+    ['ยาฟื้นฟูเลือดวินัย (+30% HP)', 'Discipline Elixir (+30% HP)'],
+    ['โบนัสแต้มพิเศษ (+15 แต้ม)', 'Bonus Points (+15 pts)'],
+    ['ไอ้ขี้เกียจสันหลังยาว', 'Lazy Slacker'],
+    ['พวกดีแต่พูด งานง่ายๆ ยังไม่ทำ', 'All Talk, Couldn\'t Even Do Easy Quests'],
+    ['ไอ้กระจอก ใจไม่ถึง', 'Weakling With No Grit'],
+    ['ขี้แพ้ประจำวัน', 'Daily Loser'],
+    ['ไอ้ขี้แพ้ตัวจริง อย่าหวังเกรดนิยม', 'True Loser — Forget Honors'],
+    ['สวะแห่งวินัย หนีเควสประจำวัน', 'Discipline Reject — Dodged Daily Quests'],
+    ['เข้าเรียนให้ครบตามตารางวันนี้', 'Attend all scheduled classes today'],
+    ['อ่านหนังสือหรือทำภารกิจสำเร็จ 1 อย่าง', 'Complete 1 reading or task today'],
+    ['อ่านหนังสือ/ออกกำลังกายสะสมครบ 1.5 ชม.', 'Accumulate 1.5 hrs of reading or workout today'],
+    ['ทำภารกิจสำเร็จ 2 รายการในวันนี้', 'Complete 2 tasks/activities today'],
+    ['เข้าเรียนครบทุกวิชา + ทำภารกิจ/อ่านรวม 3 รายการ (ไม่ขาดเรียน)', 'Attend all classes + complete 3 tasks/study items (0 absences)'],
+    ['หัก -10 แต้ม + ติดป้ายประจาน 24 ชม.', '-10 pts + 24h Shame Tag'],
+    ['หัก -20 แต้ม + ติดป้ายประจาน 24 ชม.', '-20 pts + 24h Shame Tag'],
+    ['หัก -30 แต้ม และ -15% HP + ติดป้ายประจาน 24 ชม.', '-30 pts & -15% HP + 24h Shame Tag']
+  ];
+
+  const EASY_QUEST_POOL = [
+    {
+      id: 'q_easy_class_or_one',
+      titleTh: 'เข้าเรียนให้ครบตามตารางวันนี้',
+      titleEn: 'Attend all scheduled classes today',
+      target: 1,
+      rewardTextTh: '+10 แต้ม และ +10% HP',
+      rewardTextEn: '+10 pts & +10% HP',
+      penaltyTextTh: 'หัก -10 แต้ม + ติดป้ายประจาน 24 ชม.',
+      penaltyTextEn: '-10 pts + 24h Shame Tag',
+      ptsReward: 10,
+      hpReward: 10,
+      ptsPenalty: 10,
+      hpPenalty: 0,
+      shamePool: [
+        { th: 'ไอ้ขี้เกียจสันหลังยาว', en: 'Lazy Slacker' },
+        { th: 'พวกดีแต่พูด งานง่ายๆ ยังไม่ทำ', en: 'All Talk, Couldn\'t Even Do Easy Quests' }
+      ],
+      metricType: 'all_classes_or_one_done'
+    },
+    {
+      id: 'q_easy_one_done',
+      titleTh: 'อ่านหนังสือหรือทำภารกิจสำเร็จ 1 อย่าง',
+      titleEn: 'Complete 1 reading or task today',
+      target: 1,
+      rewardTextTh: '+10 แต้ม และ +10% HP',
+      rewardTextEn: '+10 pts & +10% HP',
+      penaltyTextTh: 'หัก -10 แต้ม + ติดป้ายประจาน 24 ชม.',
+      penaltyTextEn: '-10 pts + 24h Shame Tag',
+      ptsReward: 10,
+      hpReward: 10,
+      ptsPenalty: 10,
+      hpPenalty: 0,
+      shamePool: [
+        { th: 'พวกดีแต่พูด งานง่ายๆ ยังไม่ทำ', en: 'All Talk, Couldn\'t Even Do Easy Quests' },
+        { th: 'ไอ้ขี้เกียจสันหลังยาว', en: 'Lazy Slacker' }
+      ],
+      metricType: 'completed_today_count'
+    }
+  ];
+
+  const MEDIUM_QUEST_POOL = [
+    {
+      id: 'q_med_hours_15',
+      titleTh: 'อ่านหนังสือ/ออกกำลังกายสะสมครบ 1.5 ชม.',
+      titleEn: 'Accumulate 1.5 hrs of reading or workout today',
+      target: 1.5,
+      unit: 'hrs',
+      rewardTextTh: '+20 แต้ม + กล่องสุ่มไอเทมระดับกลาง (1 ชิ้น)',
+      rewardTextEn: '+20 pts + Medium Gacha Chest (1 item)',
+      penaltyTextTh: 'หัก -20 แต้ม + ติดป้ายประจาน 24 ชม.',
+      penaltyTextEn: '-20 pts + 24h Shame Tag',
+      ptsReward: 20,
+      hpReward: 0,
+      ptsPenalty: 20,
+      hpPenalty: 0,
+      gachaTier: 'medium',
+      shamePool: [
+        { th: 'ไอ้กระจอก ใจไม่ถึง', en: 'Weakling With No Grit' },
+        { th: 'ขี้แพ้ประจำวัน', en: 'Daily Loser' }
+      ],
+      metricType: 'study_workout_hours_today'
+    },
+    {
+      id: 'q_med_two_done',
+      titleTh: 'ทำภารกิจสำเร็จ 2 รายการในวันนี้',
+      titleEn: 'Complete 2 tasks/activities today',
+      target: 2,
+      unit: 'count',
+      rewardTextTh: '+20 แต้ม + กล่องสุ่มไอเทมระดับกลาง (1 ชิ้น)',
+      rewardTextEn: '+20 pts + Medium Gacha Chest (1 item)',
+      penaltyTextTh: 'หัก -20 แต้ม + ติดป้ายประจาน 24 ชม.',
+      penaltyTextEn: '-20 pts + 24h Shame Tag',
+      ptsReward: 20,
+      hpReward: 0,
+      ptsPenalty: 20,
+      hpPenalty: 0,
+      gachaTier: 'medium',
+      shamePool: [
+        { th: 'ขี้แพ้ประจำวัน', en: 'Daily Loser' },
+        { th: 'ไอ้กระจอก ใจไม่ถึง', en: 'Weakling With No Grit' }
+      ],
+      metricType: 'completed_today_count'
+    }
+  ];
+
+  const HARD_QUEST_POOL = [
+    {
+      id: 'q_hard_boss_combo',
+      titleTh: 'เข้าเรียนครบทุกวิชา + ทำภารกิจ/อ่านรวม 3 รายการ (ไม่ขาดเรียน)',
+      titleEn: 'Attend all classes + complete 3 tasks/study items (0 absences)',
+      target: 3,
+      unit: 'boss',
+      rewardTextTh: '+35 แต้ม + +20% HP + กล่องสุ่มไอเทมระดับแรร์',
+      rewardTextEn: '+35 pts + +20% HP + Rare Gacha Chest',
+      penaltyTextTh: 'หัก -30 แต้ม และ -15% HP + ติดป้ายประจาน 24 ชม.',
+      penaltyTextEn: '-30 pts & -15% HP + 24h Shame Tag',
+      ptsReward: 35,
+      hpReward: 20,
+      ptsPenalty: 30,
+      hpPenalty: 15,
+      gachaTier: 'hard',
+      shamePool: [
+        { th: 'ไอ้ขี้แพ้ตัวจริง อย่าหวังเกรดนิยม', en: 'True Loser — Forget Honors' },
+        { th: 'สวะแห่งวินัย หนีเควสประจำวัน', en: 'Discipline Reject — Dodged Daily Quests' }
+      ],
+      metricType: 'boss_perfect_discipline'
+    }
+  ];
+
+  let _questCountdownTimer = null;
+  let _isEvaluatingDailyQuests = false;
+
+  function isEn22() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function qText(thStr, enStr) {
+    return isEn22() ? enStr : thStr;
+  }
+
+  function safeToday22() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function injectRpgQuestStyles() {
+    if (document.getElementById(QUEST_STYLE_ID)) return;
+    const st = document.createElement('style');
+    st.id = QUEST_STYLE_ID;
+    st.textContent = `
+      @keyframes rpgPulseGlow {
+        0%, 100% { box-shadow: 0 0 12px rgba(250, 204, 21, 0.25); }
+        50% { box-shadow: 0 0 22px rgba(250, 204, 21, 0.55); }
+      }
+      @keyframes gachaPopIn {
+        0% { transform: scale(0.75) rotate(-3deg); opacity: 0; }
+        70% { transform: scale(1.04) rotate(1deg); opacity: 1; }
+        100% { transform: scale(1) rotate(0deg); opacity: 1; }
+      }
+      .rpg-quest-modal-box {
+        background: linear-gradient(180deg, #11131f 0%, #090a10 100%);
+        border: 1.5px solid #eab308;
+        border-radius: 18px;
+        width: 100%;
+        max-width: 460px;
+        max-height: 88dvh;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        padding: 16px;
+        color: #f8fafc;
+        position: relative;
+        animation: rpgPulseGlow 3.2s infinite ease-in-out;
+      }
+      .rpg-quest-card {
+        background: rgba(15, 23, 42, 0.9);
+        border-radius: 14px;
+        padding: 12px;
+        margin-bottom: 12px;
+        border: 1.5px solid #334155;
+      }
+      .rpg-tier-easy {
+        border-color: #10b981;
+        box-shadow: inset 0 0 18px rgba(16, 185, 129, 0.12);
+      }
+      .rpg-tier-medium {
+        border-color: #8b5cf6;
+        box-shadow: inset 0 0 18px rgba(139, 92, 246, 0.14);
+      }
+      .rpg-tier-hard {
+        border-color: #f59e0b;
+        background: linear-gradient(145deg, rgba(69, 10, 10, 0.72), rgba(15, 23, 42, 0.95));
+        box-shadow: 0 0 16px rgba(239, 68, 68, 0.25), inset 0 0 16px rgba(245, 158, 11, 0.14);
+      }
+      .rpg-prog-track {
+        width: 100%;
+        height: 8px;
+        background: #020617;
+        border: 1px solid #1e293b;
+        border-radius: 999px;
+        overflow: hidden;
+        margin: 8px 0 10px;
+      }
+      .rpg-prog-fill {
+        height: 100%;
+        background: linear-gradient(90deg, #38bdf8, #10b981);
+        transition: width 0.3s ease;
+      }
+      .addon-shame-tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        background: linear-gradient(90deg, #450a0a, #3b0764);
+        color: #fecaca;
+        border: 1.5px solid #ef4444;
+        border-radius: 999px;
+        padding: 2px 8px;
+        font-size: 10px;
+        font-weight: 900;
+        line-height: 1.2;
+        white-space: nowrap;
+        box-shadow: 0 3px 10px rgba(239, 68, 68, 0.45);
+        pointer-events: none;
+      }
+      .addon-profile-stack {
+        position: relative;
+        display: inline-flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        overflow: visible;
+        flex-shrink: 0;
+      }
+      .gacha-chest-card {
+        animation: gachaPopIn 0.38s cubic-bezier(0.2, 0.9, 0.3, 1);
+      }
+    `;
+    document.head.appendChild(st);
+  }
+
+  function generateDailyQuestsForDate(dateStr) {
+    const daySeed = String(dateStr || '').split('-').reduce((acc, ch) => acc + ch.charCodeAt(0) * 13, 0);
+    const pickFrom = (pool, offset) => pool[(daySeed + offset) % pool.length];
+
+    const eTpl = pickFrom(EASY_QUEST_POOL, 0);
+    const mTpl = pickFrom(MEDIUM_QUEST_POOL, 1);
+    const hTpl = pickFrom(HARD_QUEST_POOL, 2);
+
+    return [
+      { ...eTpl, uid: `${dateStr}_easy_${eTpl.id}`, tier: 'easy', date: dateStr, progress: 0, completed: false, claimed: false },
+      { ...mTpl, uid: `${dateStr}_med_${mTpl.id}`, tier: 'medium', date: dateStr, progress: 0, completed: false, claimed: false },
+      { ...hTpl, uid: `${dateStr}_hard_${hTpl.id}`, tier: 'hard', date: dateStr, progress: 0, completed: false, claimed: false }
+    ];
+  }
+
+  function computeQuestProgress(q, userObj, todayStrVal) {
+    const items = Array.isArray(userObj?.items) ? userObj.items : [];
+    const dow = new Date().getDay();
+    const todayClasses = items.filter((i) => i.type === 'class' && Number(i.day) === dow);
+    const checkedClassesToday = todayClasses.filter((i) => i.lastCheckedDate === todayStrVal || i.done);
+    const absentTodayCount = todayClasses.reduce((sum, i) => sum + (Number(i.absentToday) || 0), 0);
+
+    const completedTasksOrStudy = items.filter(
+      (i) => i.type !== 'class' && i.date === todayStrVal && i.done
+    );
+    const studyWorkoutHours = items
+      .filter((i) => (i.type === 'reading' || i.type === 'workout') && i.date === todayStrVal && i.done)
+      .reduce((sum, i) => sum + (Number(i.hours) || 0), 0);
+
+    const allClassesDoneToday = todayClasses.length === 0
+      ? completedTasksOrStudy.length >= 1
+      : checkedClassesToday.length >= todayClasses.length;
+
+    switch (q.metricType) {
+      case 'all_classes_or_one_done':
+        return allClassesDoneToday || completedTasksOrStudy.length >= 1 ? 1 : 0;
+      case 'completed_today_count':
+        return Math.min(q.target, completedTasksOrStudy.length);
+      case 'study_workout_hours_today':
+        return Math.min(q.target, Number(studyWorkoutHours.toFixed(1)));
+      case 'boss_perfect_discipline': {
+        const classesOk = todayClasses.length === 0 || (checkedClassesToday.length >= todayClasses.length && absentTodayCount === 0);
+        const comboScore = (classesOk ? 1 : 0) + Math.min(2, completedTasksOrStudy.length);
+        return Math.min(q.target, comboScore);
+      }
+      default:
+        return q.claimed ? q.target : 0;
+    }
+  }
+
+  /* --- 4. ตรวจบทลงโทษข้ามวันอัตโนมัติ & ล้างคำสาปเมื่อทำเควสสำเร็จ --- */
+  function evaluateDailyQuestsAndRollover() {
+    if (_isEvaluatingDailyQuests) return;
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+
+    _isEvaluatingDailyQuests = true;
+    try {
+      const today = safeToday22();
+      let stateChanged = false;
+
+      // ตรวจสอบวันหมดอายุของป้ายคำห้อยประจาน (24 ชม.)
+      if (currentUser.questShameTag && currentUser.questShameTag.expiresAt) {
+        if (Date.now() >= Number(currentUser.questShameTag.expiresAt)) {
+          currentUser.questShameTag = null;
+          stateChanged = true;
+        }
+      }
+
+      if (!Array.isArray(currentUser.dailyQuests) || currentUser.dailyQuests.length === 0) {
+        currentUser.dailyQuests = generateDailyQuestsForDate(today);
+        stateChanged = true;
+      }
+
+      const questDate = currentUser.dailyQuests[0]?.date;
+
+      // หากเปลี่ยนวันจากเควสชุดเก่า -> ตรวจเควสเมื่อวานที่ยังไม่สำเร็จ (!q.claimed)
+      if (questDate && questDate !== today) {
+        const uncompletedOld = currentUser.dailyQuests.filter((q) => !q.claimed);
+        if (uncompletedOld.length > 0) {
+          let totalPtsPen = 0;
+          let totalHpPen = 0;
+          let pickedShame = null;
+
+          uncompletedOld.forEach((oq) => {
+            totalPtsPen += Number(oq.ptsPenalty) || 0;
+            totalHpPen += Number(oq.hpPenalty) || 0;
+            if (Array.isArray(oq.shamePool) && oq.shamePool.length > 0) {
+              const candidate = oq.shamePool[Math.floor(Math.random() * oq.shamePool.length)];
+              if (!pickedShame || oq.tier === 'hard' || (oq.tier === 'medium' && pickedShame.tier === 'easy')) {
+                pickedShame = { ...candidate, tier: oq.tier };
+              }
+            }
+          });
+
+          if (totalPtsPen > 0) {
+            currentUser.points = (Number(currentUser.points) || 0) - totalPtsPen;
+          }
+          if (totalHpPen > 0) {
+            if (typeof window.changeHp === 'function') {
+              window.changeHp(-totalHpPen);
+            } else {
+              currentUser.hp = Math.max(0, Math.min(100, (Number(currentUser.hp ?? 100)) - totalHpPen));
+            }
+          }
+
+          if (pickedShame) {
+            currentUser.questShameTag = {
+              text: pickedShame.th,
+              textEn: pickedShame.en,
+              tier: pickedShame.tier,
+              expiresAt: Date.now() + 24 * 60 * 60 * 1000
+            };
+          }
+
+          const alertTitle = qText(
+            `บทลงโทษเควสประจำวัน! (-${totalPtsPen} แต้ม${totalHpPen > 0 ? ` / -${totalHpPen}% HP` : ''})`,
+            `Daily Quest Penalty! (-${totalPtsPen} pts${totalHpPen > 0 ? ` / -${totalHpPen}% HP` : ''})`
+          );
+          const shameLabel = pickedShame ? qText(pickedShame.th, pickedShame.en) : '';
+          const alertBody = qText(
+            `ทำเควสเมื่อวานไม่สำเร็จ ${uncompletedOld.length} รายการ${shameLabel ? ` • ติดป้ายประจาน "${shameLabel}" 24 ชม.` : ''}`,
+            `Missed ${uncompletedOld.length} daily quest(s) yesterday${shameLabel ? ` • Shame tag "${shameLabel}" active for 24h` : ''}`
+          );
+
+          if (typeof window.showIosInAppBanner === 'function') {
+            window.showIosInAppBanner(alertTitle, alertBody);
+          }
+          stateChanged = true;
+        }
+
+        // รีเซ็ตและสุ่มเควสใหม่สำหรับวันปัจจุบัน
+        currentUser.dailyQuests = generateDailyQuestsForDate(today);
+        stateChanged = true;
+      }
+
+      // อัปเดตความคืบหน้าของเควสวันนี้
+      currentUser.dailyQuests.forEach((q) => {
+        const nextProg = computeQuestProgress(q, currentUser, today);
+        const nextComp = q.claimed ? true : nextProg >= Number(q.target || 1);
+        if (q.progress !== nextProg || q.completed !== nextComp) {
+          q.progress = nextProg;
+          q.completed = nextComp;
+          stateChanged = true;
+        }
+      });
+
+      if (stateChanged && typeof window.saveCurrentUser === 'function') {
+        window.saveCurrentUser();
+      }
+      updateQuestScrollBadge();
+    } finally {
+      _isEvaluatingDailyQuests = false;
+    }
+  }
+
+  /* --- 1. ปุ่มไอคอนม้วนคัมภีร์ข้างไอคอนเพื่อน (#topRightFriendsBtn) --- */
+  function ensureQuestScrollButton() {
+    const friendBtn = document.getElementById('topRightFriendsBtn');
+    if (!friendBtn || !friendBtn.parentElement) return;
+    if (document.getElementById('topRightQuestScrollBtn')) {
+      updateQuestScrollBadge();
+      return;
+    }
+
+    const qBtn = document.createElement('button');
+    qBtn.id = 'topRightQuestScrollBtn';
+    qBtn.type = 'button';
+    qBtn.className = 'btn';
+    qBtn.title = qText('เควสประจำวัน (Daily Quests)', 'Daily Quests');
+    qBtn.style.cssText = 'position:relative;padding:8px 10px;display:inline-flex;align-items:center;justify-content:center;border-color:#eab308;color:#fde047;background:rgba(234,179,8,0.12);';
+    qBtn.innerHTML = `
+      <svg viewBox="0 0 24 24" style="width:18px;height:18px;stroke:#facc15;fill:none;stroke-width:2;">
+        <path d="M8 3h9a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H7a2 2 0 0 1-2-2V6a3 3 0 0 1 3-3z"/>
+        <path d="M8 3v18"/>
+        <line x1="11" y1="8" x2="16" y2="8"/>
+        <line x1="11" y1="12" x2="16" y2="12"/>
+        <line x1="11" y1="16" x2="14" y2="16"/>
+      </svg>
+      <span id="topRightQuestBadge" class="hidden" style="position:absolute;top:-5px;right:-5px;background:#ef4444;color:#fff;font-size:10px;font-weight:900;min-width:18px;height:18px;padding:0 4px;border-radius:999px;display:flex;align-items:center;justify-content:center;border:2px solid #09090b;box-shadow:0 2px 6px rgba(239,68,68,0.65);">0</span>
+    `;
+    qBtn.onclick = () => window.openDailyQuestsModal();
+
+    friendBtn.parentElement.insertBefore(qBtn, friendBtn);
+    updateQuestScrollBadge();
+  }
+
+  function updateQuestScrollBadge() {
+    const badge = document.getElementById('topRightQuestBadge');
+    if (!badge) return;
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.dailyQuests)) {
+      badge.classList.add('hidden');
+      return;
+    }
+
+    const claimableCount = currentUser.dailyQuests.filter((q) => q.completed && !q.claimed).length;
+    const uncompletedCount = currentUser.dailyQuests.filter((q) => !q.claimed).length;
+    const countToShow = claimableCount > 0 ? claimableCount : uncompletedCount;
+
+    if (countToShow > 0) {
+      badge.textContent = String(countToShow);
+      badge.style.background = claimableCount > 0 ? '#10b981' : '#ef4444';
+      badge.style.color = claimableCount > 0 ? '#022c22' : '#ffffff';
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
+  }
+
+  /* --- 3. ระบบสุ่มไอเทมรางวัล (Gacha Item Drop) เชื่อมกับ currentUser.inv --- */
+  function rollGachaReward(tier) {
+    if (!currentUser.inv) currentUser.inv = { skip: 0, freeze: 0 };
+
+    const pool = [
+      {
+        key: 'skip',
+        nameTh: 'บัตรอนุญาตขี้เกียจ (+1 Skip Pass)',
+        nameEn: 'Skip Pass (+1 Skip Pass)',
+        apply: () => { currentUser.inv.skip = (Number(currentUser.inv.skip) || 0) + 1; }
+      },
+      {
+        key: 'freeze',
+        nameTh: 'บัตรกันพลาดเช็คอิน (+1 Streak Freeze)',
+        nameEn: 'Streak Freeze (+1 Freeze)',
+        apply: () => { currentUser.inv.freeze = (Number(currentUser.inv.freeze) || 0) + 1; }
+      },
+      {
+        key: 'hp',
+        nameTh: 'ยาฟื้นฟูเลือดวินัย (+30% HP)',
+        nameEn: 'Discipline Elixir (+30% HP)',
+        apply: () => {
+          if (typeof window.changeHp === 'function') window.changeHp(30);
+          else currentUser.hp = Math.min(100, (Number(currentUser.hp ?? 100)) + 30);
+        }
+      },
+      {
+        key: 'bonus_pts',
+        nameTh: 'โบนัสแต้มพิเศษ (+15 แต้ม)',
+        nameEn: 'Bonus Points (+15 pts)',
+        apply: () => { currentUser.points = (Number(currentUser.points) || 0) + 15; }
+      }
+    ];
+
+    const firstPick = pool[Math.floor(Math.random() * pool.length)];
+    firstPick.apply();
+    const drops = [qText(firstPick.nameTh, firstPick.nameEn)];
+
+    // ระดับยาก (Boss / Hard) มีโอกาสได้รับไอเทมเบิ้ลหรือบัตรหายากเพิ่มอีก 1 ชิ้น
+    if (tier === 'hard' && Math.random() < 0.65) {
+      const rarePool = pool.filter((p) => p.key === 'skip' || p.key === 'freeze' || p.key === 'bonus_pts');
+      const secondPick = rarePool[Math.floor(Math.random() * rarePool.length)];
+      secondPick.apply();
+      drops.push(qText(secondPick.nameTh, secondPick.nameEn));
+    }
+
+    return drops;
+  }
+
+  function showGachaRewardPopup(dropsList) {
+    let gModal = document.getElementById('dailyQuestGachaPopup');
+    if (!gModal) {
+      gModal = document.createElement('div');
+      gModal.id = 'dailyQuestGachaPopup';
+      gModal.className = 'ios-full-modal';
+      gModal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.88);backdrop-filter:blur(5px);z-index:10012;display:flex;align-items:center;justify-content:center;padding:16px;';
+      document.body.appendChild(gModal);
+    }
+
+    const itemsHtml = dropsList.map((d) => `
+      <div style="background:rgba(16,185,129,0.14);border:1px solid #10b981;color:#6ee7b7;padding:9px 12px;border-radius:10px;font-size:13px;font-weight:800;margin-bottom:8px;">
+        ✦ ${d}
+      </div>
+    `).join('');
+
+    gModal.innerHTML = `
+      <div class="gacha-chest-card" style="background:linear-gradient(180deg,#1e1b4b 0%,#0f172a 100%);border:2px solid #facc15;border-radius:18px;width:100%;max-width:360px;padding:20px;text-align:center;color:#fff;box-shadow:0 18px 42px rgba(250,204,21,0.3);">
+        <div style="font-size:11px;font-weight:800;letter-spacing:1px;color:#fde047;margin-bottom:4px;">GACHA ITEM REWARD</div>
+        <h3 style="margin:0 0 12px;font-size:18px;color:#fff;">${qText('เปิดกล่องสุ่มไอเทม!', 'Gacha Chest Opened!')}</h3>
+        <div style="margin-bottom:14px;">${itemsHtml}</div>
+        <button type="button" onclick="document.getElementById('dailyQuestGachaPopup').style.display='none'" style="width:100%;background:#facc15;color:#09090b;font-weight:900;border:none;padding:10px;border-radius:10px;font-size:13px;cursor:pointer;">
+          ${qText('เก็บเข้ากระเป๋าแล้ว', 'Collected to Inventory')}
+        </button>
+      </div>
+    `;
+    gModal.style.display = 'flex';
+  }
+
+  window.claimDailyQuestReward = function(questUid) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.dailyQuests)) return;
+    const q = currentUser.dailyQuests.find((item) => item.uid === questUid);
+    if (!q || q.claimed) return;
+
+    const today = safeToday22();
+    q.progress = computeQuestProgress(q, currentUser, today);
+    q.completed = q.progress >= Number(q.target || 1);
+    if (!q.completed) return;
+
+    q.claimed = true;
+    currentUser.points = (Number(currentUser.points) || 0) + (Number(q.ptsReward) || 0);
+    if ((Number(q.hpReward) || 0) > 0) {
+      if (typeof window.changeHp === 'function') window.changeHp(Number(q.hpReward));
+      else currentUser.hp = Math.min(100, (Number(currentUser.hp ?? 100)) + Number(q.hpReward));
+    }
+
+    // ทำเควสประจำวันสำเร็จอย่างน้อย 1 เควส -> ล้างคำสาปป้ายประจานได้ทันที
+    let cleansed = false;
+    if (currentUser.questShameTag) {
+      currentUser.questShameTag = null;
+      cleansed = true;
+    }
+
+    let drops = [];
+    if (q.tier === 'medium' || q.tier === 'hard') {
+      drops = rollGachaReward(q.tier);
+    }
+
+    if (typeof window.fireConfetti === 'function') window.fireConfetti();
+    if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    if (typeof window.renderAll === 'function') window.renderAll();
+
+    if (drops.length > 0) {
+      showGachaRewardPopup(drops);
+    } else if (cleansed) {
+      alert(qText(
+        `รับรางวัล +${q.ptsReward} แต้ม และล้างคำสาปป้ายประจานสำเร็จ!`,
+        `Claimed +${q.ptsReward} pts and cleansed your shame tag!`
+      ));
+    } else {
+      alert(qText(
+        `รับรางวัลเควสสำเร็จ! +${q.ptsReward} แต้ม${q.hpReward ? ` และ +${q.hpReward}% HP` : ''}`,
+        `Quest reward claimed! +${q.ptsReward} pts${q.hpReward ? ` & +${q.hpReward}% HP` : ''}`
+      ));
+    }
+
+    window.openDailyQuestsModal();
+  };
+
+  /* --- 2. หน้าต่างเควสประจำวันสไตล์เกม RPG --- */
+  function formatCountdownToMidnight() {
+    const now = new Date();
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
+    const diffSec = Math.max(0, Math.floor((midnight.getTime() - now.getTime()) / 1000));
+    const hh = String(Math.floor(diffSec / 3600)).padStart(2, '0');
+    const mm = String(Math.floor((diffSec % 3600) / 60)).padStart(2, '0');
+    const ss = String(diffSec % 60).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  }
+
+  window.openDailyQuestsModal = function() {
+    injectRpgQuestStyles();
+    evaluateDailyQuestsAndRollover();
+
+    let modal = document.getElementById('dailyQuestsRpgModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'dailyQuestsRpgModal';
+      modal.className = 'ios-full-modal';
+      modal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.88);backdrop-filter:blur(4px);z-index:10008;display:flex;align-items:center;justify-content:center;padding:14px;';
+      document.body.appendChild(modal);
+    }
+
+    const quests = Array.isArray(currentUser?.dailyQuests) ? currentUser.dailyQuests : [];
+    const cardsHtml = quests.map((q) => {
+      const tierClass = q.tier === 'hard'
+        ? 'rpg-tier-hard'
+        : (q.tier === 'medium' ? 'rpg-tier-medium' : 'rpg-tier-easy');
+      const tierLabel = q.tier === 'hard'
+        ? qText('ระดับยาก (Boss / Hard)', 'Hard / Boss Tier')
+        : (q.tier === 'medium' ? qText('ระดับปานกลาง (Medium)', 'Medium Tier') : qText('ระดับง่าย (Easy)', 'Easy Tier'));
+      const tierColor = q.tier === 'hard' ? '#fbbf24' : (q.tier === 'medium' ? '#c084fc' : '#34d399');
+
+      const targetNum = Number(q.target || 1);
+      const progNum = Math.min(targetNum, Number(q.progress || 0));
+      const pct = Math.min(100, Math.round((progNum / targetNum) * 100));
+
+      const rewardDesc = isEn22() ? q.rewardTextEn : q.rewardTextTh;
+      const penaltyDesc = isEn22() ? q.penaltyTextEn : q.penaltyTextTh;
+      const qTitle = isEn22() ? q.titleEn : q.titleTh;
+
+      const btnHtml = q.claimed
+        ? `<button type="button" disabled class="btn btn-sm" style="opacity:0.65;cursor:default;">${qText('รับแล้ว (Claimed)', 'Claimed')}</button>`
+        : (q.completed
+            ? `<button type="button" onclick="claimDailyQuestReward('${q.uid}')" class="btn btn-ok btn-sm" style="font-weight:900;">${qText('รับรางวัล (Claim)', 'Claim Reward')}</button>`
+            : `<span style="font-size:11px;color:#94a3b8;font-weight:700;">${qText('กำลังดำเนินการ', 'In Progress')}</span>`);
+
+      return `
+        <div class="rpg-quest-card ${tierClass}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+            <span style="font-size:11px;font-weight:900;color:${tierColor};letter-spacing:0.4px;">${tierLabel}</span>
+            <span style="font-size:11px;font-weight:800;color:#e2e8f0;">${progNum} / ${targetNum}</span>
+          </div>
+          <div style="font-size:14px;font-weight:800;color:#fff;line-height:1.35;">${qTitle}</div>
+          <div class="rpg-prog-track">
+            <div class="rpg-prog-fill" style="width:${pct}%;"></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr;gap:6px;font-size:11px;margin-bottom:10px;">
+            <div style="background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.35);border-radius:8px;padding:6px 8px;color:#a7f3d0;">
+              <strong style="color:#34d399;">${qText('รางวัล (Reward)', 'Reward')}:</strong> ${rewardDesc}
+            </div>
+            <div style="background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.35);border-radius:8px;padding:6px 8px;color:#fecaca;">
+              <strong style="color:#f87171;">${qText('บทลงโทษ (Penalty)', 'Penalty')}:</strong> ${penaltyDesc}
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;">${btnHtml}</div>
+        </div>
+      `;
+    }).join('');
+
+    modal.innerHTML = `
+      <div class="rpg-quest-modal-box">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:12px;">
+          <div>
+            <div style="font-size:10px;font-weight:800;color:#facc15;letter-spacing:1px;">RPG DISCIPLINE QUESTS</div>
+            <h3 style="margin:2px 0 0;font-size:17px;color:#fff;">${qText('เควสประจำวัน (Daily Quests)', 'Daily Quests')}</h3>
+            <div style="font-size:11px;color:#cbd5e1;margin-top:3px;">
+              ${qText('รีเซ็ตในอีก', 'Resets in')}: <strong id="dailyQuestCountdownClock" style="color:#facc15;font-variant-numeric:tabular-nums;">${formatCountdownToMidnight()}</strong> (23:59:59)
+            </div>
+          </div>
+          <button type="button" onclick="closeDailyQuestsModal()" class="btn btn-danger btn-sm">${qText('ปิด', 'Close')}</button>
+        </div>
+        <div>${cardsHtml}</div>
+      </div>
+    `;
+    modal.style.display = 'flex';
+
+    clearInterval(_questCountdownTimer);
+    _questCountdownTimer = setInterval(() => {
+      const clk = document.getElementById('dailyQuestCountdownClock');
+      if (!clk || modal.style.display === 'none') {
+        clearInterval(_questCountdownTimer);
+        return;
+      }
+      clk.textContent = formatCountdownToMidnight();
+    }, 1000);
+  };
+
+  window.closeDailyQuestsModal = function() {
+    clearInterval(_questCountdownTimer);
+    const modal = document.getElementById('dailyQuestsRpgModal');
+    if (modal) modal.style.display = 'none';
+  };
+
+  /* --- 4. แสดงป้ายคำห้อยประจานบนหัวโปรไฟล์ (ซ้อนแนวตั้งไม่ทับป้าย F อยู่ใกล้ ⬇) --- */
+  function getActiveShameTagLabel(userObj) {
+    const tag = userObj?.questShameTag;
+    if (!tag) return '';
+    if (tag.expiresAt && Date.now() >= Number(tag.expiresAt)) return '';
+    return isEn22() ? (tag.textEn || tag.text || '') : (tag.text || tag.textEn || '');
+  }
+
+  function applyVerticalStackWithShameTag(avatarEl, shameText) {
+    if (!avatarEl || !avatarEl.parentElement) return;
+    const parent = avatarEl.parentElement;
+
+    // หา shell ที่มีอยู่หรือสร้าง shell แนวตั้งเพื่อจัดลำดับ: [ป้ายประจาน] -> [F อยู่ใกล้ ⬇ / รูปโปรไฟล์]
+    let stackBox = parent.classList?.contains('addon-profile-stack') ? parent : null;
+    if (!stackBox) {
+      const existingShell = parent.classList?.contains('addon-f-avatar-shell') ? parent : null;
+      stackBox = document.createElement('div');
+      stackBox.className = 'addon-profile-stack';
+      if (existingShell && existingShell.parentElement) {
+        existingShell.parentElement.insertBefore(stackBox, existingShell);
+        stackBox.appendChild(existingShell);
+      } else {
+        parent.insertBefore(stackBox, avatarEl);
+        stackBox.appendChild(avatarEl);
+      }
+    }
+
+    stackBox.querySelectorAll('.addon-shame-tag').forEach((el) => el.remove());
+
+    if (shameText) {
+      const shameEl = document.createElement('div');
+      shameEl.className = 'addon-shame-tag';
+      shameEl.textContent = `💀 ${shameText}`;
+      stackBox.insertBefore(shameEl, stackBox.firstChild);
+    }
+  }
+
+  function renderShameTagsAcrossProfiles() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    const myShame = getActiveShameTagLabel(currentUser);
+
+    // 1) Dashboard bioMiniHeader
+    const bioMini = document.getElementById('bioMiniHeader');
+    if (bioMini) {
+      const av = bioMini.querySelector('img') || bioMini.querySelector('div[style*="border-radius:50%"]');
+      applyVerticalStackWithShameTag(av, myShame);
+    }
+
+    // 2) openBioModal
+    const bioModal = document.getElementById('bioProfileModal');
+    if (bioModal) {
+      const preview = document.getElementById('bioAvatarPreview');
+      applyVerticalStackWithShameTag(preview, myShame);
+    }
+
+    // 3) renderIgCatalogBody
+    const igModal = document.getElementById('igCatalogModal');
+    const igUser = window.activeIgUserData || currentUser;
+    if (igModal && igUser) {
+      const igShame = igUser.id === currentUser.id ? myShame : getActiveShameTagLabel(igUser);
+      const headerSection = igModal.querySelector('div[style*="max-width:480px"]');
+      const flexRow = headerSection?.querySelector('div[style*="display:flex;align-items:center;gap:18px"]');
+      const igAvatar = flexRow?.firstElementChild;
+      if (igAvatar && igAvatar !== flexRow.children[1]) {
+        applyVerticalStackWithShameTag(igAvatar, igShame);
+      }
+    }
+
+    // 4) renderFriendsModalContent (Leaderboard)
+    const lbContainer = document.getElementById('cloudLeaderboardContainer');
+    if (lbContainer) {
+      Array.from(lbContainer.children).forEach((card) => {
+        const isMeRow = (card.textContent || '').includes('คุณ');
+        const shameLbl = isMeRow ? myShame : '';
+        const av = card.querySelector('img') || card.querySelector('div[style*="border-radius:50%"]');
+        applyVerticalStackWithShameTag(av, shameLbl);
+      });
+    }
+
+    // 5) renderGameFriendManagerModal
+    const friendTabBody = document.getElementById('gameFriendTabBody');
+    if (friendTabBody) {
+      Array.from(friendTabBody.children).forEach((row) => {
+        const av = row.querySelector('img') || row.querySelector('div[style*="border-radius:50%"]');
+        applyVerticalStackWithShameTag(av, '');
+      });
+    }
+  }
+
+  /* --- ซิงก์ questShameTag & dailyQuests ผ่าน saveCurrentUser() และดึงข้อมูลเพื่อนบน Cloud --- */
+  const _prevSaveCurrentUser22 = window.saveCurrentUser;
+  window.saveCurrentUser = function() {
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      if (currentUser.questShameTag && currentUser.questShameTag.expiresAt && Date.now() >= Number(currentUser.questShameTag.expiresAt)) {
+        currentUser.questShameTag = null;
+      }
+    }
+    const res = typeof _prevSaveCurrentUser22 === 'function'
+      ? _prevSaveCurrentUser22.apply(this, arguments)
+      : undefined;
+    setTimeout(() => {
+      ensureQuestScrollButton();
+      updateQuestScrollBadge();
+      renderShameTagsAcrossProfiles();
+    }, 25);
+    return res;
+  };
+
+  const _prevRenderFriends22 = window.renderFriendsModalContent;
+  window.renderFriendsModalContent = async function() {
+    if (typeof _prevRenderFriends22 === 'function') {
+      await _prevRenderFriends22.apply(this, arguments);
+    }
+
+    const lbContainer = document.getElementById('cloudLeaderboardContainer');
+    if (lbContainer && typeof FIREBASE_DB_URL !== 'undefined' && typeof currentUser !== 'undefined') {
+      try {
+        const res = await fetch(`${FIREBASE_DB_URL}/users.json`);
+        const allUsers = (await res.json()) || {};
+        const keyFn = typeof safeCloudKey === 'function'
+          ? safeCloudKey
+          : (s) => encodeURIComponent(String(s).trim().toLowerCase()).replace(/\./g, '%2E');
+
+        const friendIds = Array.isArray(currentUser?.cloudFriends) ? currentUser.cloudFriends : [];
+        const sortedFriends = friendIds
+          .map((fid) => allUsers[keyFn(fid)] || Object.values(allUsers).find((u) => u.id === fid))
+          .filter(Boolean)
+          .sort((a, b) => (b.points || 0) - (a.points || 0));
+
+        const nonMeCards = Array.from(lbContainer.children).filter((c) => !(c.textContent || '').includes('คุณ'));
+        nonMeCards.forEach((card, idx) => {
+          const fObj = sortedFriends[idx];
+          if (!fObj) return;
+          const av = card.querySelector('img') || card.querySelector('div[style*="border-radius:50%"]');
+          applyVerticalStackWithShameTag(av, getActiveShameTagLabel(fObj));
+        });
+      } catch (e) {}
+    }
+    renderShameTagsAcrossProfiles();
+  };
+
+  const _prevRenderGameFriends22 = window.renderGameFriendManagerModal;
+  window.renderGameFriendManagerModal = async function() {
+    if (typeof _prevRenderGameFriends22 === 'function') {
+      await _prevRenderGameFriends22.apply(this, arguments);
+    }
+
+    const friendTabBody = document.getElementById('gameFriendTabBody');
+    if (friendTabBody && typeof FIREBASE_DB_URL !== 'undefined' && typeof currentUser !== 'undefined') {
+      try {
+        const res = await fetch(`${FIREBASE_DB_URL}/users.json`);
+        const allUsers = (await res.json()) || {};
+        const keyFn = typeof safeCloudKey === 'function'
+          ? safeCloudKey
+          : (s) => encodeURIComponent(String(s).trim().toLowerCase()).replace(/\./g, '%2E');
+
+        const friendIds = Array.isArray(currentUser?.cloudFriends) ? currentUser.cloudFriends : [];
+        Array.from(friendTabBody.children).forEach((row) => {
+          const txt = row.textContent || '';
+          const matchedId = friendIds.find((fid) => txt.includes(`ID: ${fid}`));
+          if (!matchedId) return;
+          const fObj = allUsers[keyFn(matchedId)] || Object.values(allUsers).find((u) => u.id === matchedId);
+          if (!fObj) return;
+          const av = row.querySelector('img') || row.querySelector('div[style*="border-radius:50%"]');
+          applyVerticalStackWithShameTag(av, getActiveShameTagLabel(fObj));
+        });
+      } catch (e) {}
+    }
+    renderShameTagsAcrossProfiles();
+  };
+
+  const _prevRenderAll22 = window.renderAll;
+  window.renderAll = function() {
+    if (typeof _prevRenderAll22 === 'function') {
+      _prevRenderAll22.apply(this, arguments);
+    }
+    injectRpgQuestStyles();
+    ensureQuestScrollButton();
+    evaluateDailyQuestsAndRollover();
+    renderShameTagsAcrossProfiles();
+  };
+
+  /* --- 5. รองรับ 2 ภาษา (TH / EN) ร่วมกับระบบสลับภาษาในส่วนที่ 16 --- */
+  function translateQuestDom() {
+    if (!document.body) return;
+    const enMode = isEn22();
+
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const p = node.parentElement;
+        if (!p || ['SCRIPT', 'STYLE', 'INPUT', 'TEXTAREA'].includes(p.tagName)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+
+    const nodes = [];
+    let cur;
+    while ((cur = walker.nextNode())) nodes.push(cur);
+
+    nodes.forEach((node) => {
+      if (node._q22Orig === undefined) node._q22Orig = node.nodeValue;
+      if (!enMode) {
+        if (node.nodeValue !== node._q22Orig) node.nodeValue = node._q22Orig;
+      } else {
+        let converted = node._q22Orig;
+        for (const [thStr, enStr] of QUEST_PHRASES) {
+          if (converted.includes(thStr)) {
+            converted = converted.split(thStr).join(enStr);
+          }
+        }
+        if (node.nodeValue !== converted) node.nodeValue = converted;
+      }
+    });
+  }
+
+  let _q22Timer = null;
+  const q22Observer = new MutationObserver(() => {
+    clearTimeout(_q22Timer);
+    _q22Timer = setTimeout(() => {
+      ensureQuestScrollButton();
+      updateQuestScrollBadge();
+      renderShameTagsAcrossProfiles();
+      translateQuestDom();
+    }, 60);
+  });
+
+  function bootQuestSystem() {
+    injectRpgQuestStyles();
+    ensureQuestScrollButton();
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      evaluateDailyQuestsAndRollover();
+    }
+    renderShameTagsAcrossProfiles();
+    translateQuestDom();
+    if (document.body) {
+      q22Observer.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.body) {
+    bootQuestSystem();
+  } else {
+    document.addEventListener('DOMContentLoaded', bootQuestSystem);
+  }
+
+  setInterval(() => {
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      ensureQuestScrollButton();
+      evaluateDailyQuestsAndRollover();
+      renderShameTagsAcrossProfiles();
+    }
+  }, 20000);
+})();
