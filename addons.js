@@ -2911,3 +2911,160 @@ window.addEventListener('submit', function(e) {
     startAddonObservers();
   }
 })();
+/* === 13. IOS SAFARI CAMERA FIX (REMOVE PRE-CAMERA ALERT BLOCKING) === */
+(function fixIosSafariCameraTrigger() {
+  function runLiveCameraWithStamp(labelText) {
+    return new Promise((resolve, reject) => {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = 'image/*';
+      inp.setAttribute('capture', 'environment');
+      inp.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0.01;z-index:20001;';
+      document.body.appendChild(inp);
+
+      let settled = false;
+      const cleanup = () => {
+        try { inp.value = ''; } catch (e) {}
+        try { inp.remove(); } catch (e) {}
+      };
+      const finishOk = (val) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(val);
+      };
+      const finishErr = (msg) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(msg);
+      };
+
+      inp.addEventListener('change', (e) => {
+        const f = e.target?.files?.[0];
+        if (!f) return finishErr('ไม่ได้ถ่ายรูปยืนยัน');
+        const r = new FileReader();
+        r.onerror = () => finishErr('อ่านไฟล์รูปไม่สำเร็จ');
+        r.onload = (ev) => {
+          const img = new Image();
+          img.onerror = () => finishErr('อ่านไฟล์รูปไม่สำเร็จ');
+          img.onload = () => {
+            try {
+              const c = document.createElement('canvas');
+              const maxDim = 540;
+              const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+              c.width = Math.max(1, Math.round((img.width || 540) * scale));
+              c.height = Math.max(1, Math.round((img.height || 540) * scale));
+              const ctx = c.getContext('2d');
+              ctx.drawImage(img, 0, 0, c.width, c.height);
+              const t = new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+              ctx.fillStyle = 'rgba(2,6,23,0.8)';
+              ctx.fillRect(0, Math.max(0, c.height - 34), c.width, 34);
+              ctx.fillStyle = '#34d399';
+              ctx.font = 'bold 12px sans-serif';
+              ctx.fillText(`✓ ${labelText} | ${t}`, 10, c.height - 12);
+              const outUrl = c.toDataURL('image/jpeg', 0.65);
+              c.width = 0;
+              c.height = 0;
+              img.src = '';
+              finishOk(outUrl);
+            } catch (err) {
+              finishErr('ประมวลผลรูปภาพไม่สำเร็จ');
+            }
+          };
+          img.src = ev.target.result;
+        };
+        r.readAsDataURL(f);
+      }, { once: true });
+
+      try {
+        inp.click();
+      } catch (err) {
+        finishErr('เบราว์เซอร์ไม่อนุญาตให้เปิดกล้อง');
+      }
+    });
+  }
+
+  window.captureLivePhotoWithStamp = runLiveCameraWithStamp;
+
+  window.attendClass = async function(id, attended) {
+    const it = currentUser?.items?.find(i => i.id === id);
+    if (!it) return;
+    const today = typeof todayStr === 'function' ? todayStr() : '';
+    if (it.lastCheckedDate === today) return alert('คุณเช็คชื่อวิชานี้ของวันนี้ไปแล้ว!');
+
+    if (!attended) {
+      it.lastCheckedDate = today;
+      it.done = true;
+      if (navigator.vibrate) {
+        try { navigator.vibrate([250, 100, 250]); } catch (e) {}
+      }
+      it.absentCount = (it.absentCount || 0) + 1;
+      currentUser.points -= 10;
+      if (typeof changeHp === 'function') changeHp(-15);
+      const remain = (it.maxAbs || 0) - it.absentCount;
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof renderAll === 'function') renderAll();
+      return alert(`ขาดเรียน ${it.name}! โดนหัก -10 แต้ม (ขาดไปแล้ว ${it.absentCount}/${it.maxAbs || 0} ครั้ง | เหลือโควตา ${Math.max(0, remain)} ครั้ง)`);
+    }
+
+    const now = new Date();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    const startMins = typeof timeToMins === 'function' ? timeToMins(it.start) : 0;
+    const endMins = typeof timeToMins === 'function' ? timeToMins(it.end) : 1440;
+    if (nowMins < startMins - 15 || nowMins > Math.max(startMins + 45, endMins)) {
+      return alert(`หมดเวลาหรือยังไม่ถึงเวลาเช็กชื่อ!\nวิชา ${it.name} (${it.start}-${it.end}) เช็กชื่อได้เฉพาะช่วงก่อนเริ่ม 15 นาที จนถึงหลังเริ่ม 45 นาทีเท่านั้น`);
+    }
+
+    let gpsTag = 'ไม่ได้เปิดตรวจ GPS';
+    const gps = currentUser.campusGps;
+    if (gps && gps.enabled && !isNaN(gps.lat) && !isNaN(gps.lng)) {
+      if (!navigator.geolocation) return alert('อุปกรณ์ไม่รองรับ GPS ไม่สามารถเช็กชื่อได้');
+      try {
+        const pos = await new Promise((res, rej) => {
+          navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: true, timeout: 10000 });
+        });
+        const R = 6371e3;
+        const toRad = x => (x * Math.PI) / 180;
+        const dLat = toRad(gps.lat - pos.coords.latitude);
+        const dLon = toRad(gps.lng - pos.coords.longitude);
+        const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(pos.coords.latitude)) * Math.cos(toRad(gps.lat)) * Math.sin(dLon / 2) ** 2;
+        const dist = Math.round(R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))));
+        if (dist > gps.radius) {
+          return alert(`เช็กชื่อไม่ผ่าน! คุณอยู่ห่างจาก "${gps.placeName}" ประมาณ ${dist.toLocaleString()} เมตร (อนุญาตไม่เกิน ${gps.radius.toLocaleString()} เมตร)`);
+        }
+        gpsTag = `ยืนยัน GPS: ${gps.placeName} (ห่าง ${dist} ม.)`;
+      } catch (e) {
+        return alert('กรุณาเปิด GPS (Location) และอนุญาตสิทธิ์ตำแหน่งที่ตั้งก่อนกดเข้าเรียนครับ');
+      }
+    }
+
+    try {
+      const photoUrl = await runLiveCameraWithStamp(`เข้าเรียน: ${it.name}`);
+      it.lastCheckedDate = today;
+      it.done = true;
+      currentUser.points += 5;
+      if (typeof changeHp === 'function') changeHp(5);
+      if (!Array.isArray(currentUser.proofLogs)) currentUser.proofLogs = [];
+      currentUser.proofLogs.unshift({
+        id: 'pf_' + Date.now(),
+        type: 'เข้าเรียน',
+        title: `${it.code ? `[${it.code}] ` : ''}${it.name}`,
+        note: `เข้าเรียนตรงเวลา (${it.start}-${it.end})`,
+        photo: photoUrl,
+        gpsStatus: gpsTag,
+        pts: 5,
+        reports: [],
+        penalized: false,
+        timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+      });
+      if (currentUser.proofLogs.length > 9) currentUser.proofLogs = currentUser.proofLogs.slice(0, 9);
+      if (typeof fireConfetti === 'function') fireConfetti();
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof renderAll === 'function') renderAll();
+      alert(`ยืนยันเข้าเรียน ${it.name} สำเร็จ! +5 แต้ม (โพสต์ลงแคตตาล็อกหลักฐานแล้ว)`);
+    } catch (err) {
+      alert(`ยกเลิกการเช็กชื่อ: ${err} (ต้องถ่ายรูปสดยืนยันเท่านั้นจึงจะได้แต้ม)`);
+    }
+  };
+})();
