@@ -3423,3 +3423,171 @@ window.addEventListener('submit', function(e) {
     });
   }
 })();
+/* === 16. DIRECT TH / EN FORCE SWITCHER & FULL PAGE TRANSLATOR === */
+(function initDirectForceLanguageSwitcher() {
+  const PHRASE_MAP = [
+    ['หน้าหลัก (Today\'s Dashboard)', 'Today\'s Dashboard'],
+    ['หน้าหลัก', 'Dashboard'],
+    ['1. การเข้าเรียน', '1. Class Attendance'],
+    ['2. อ่านหนังสือ', '2. Reading'],
+    ['3. ออกกำลังกาย', '3. Workout'],
+    ['4. ทำงาน (Assignments)', '4. Assignments'],
+    ['5. เรียนชดเชย', '5. Make-up Class'],
+    ['6. วิเคราะห์เวลาว่าง', '6. Free Time Analysis'],
+    ['7. Discipline Leaderboard', '7. Discipline Leaderboard'],
+    ['8. Proof Gallery (IG Grid)', '8. Proof Gallery (IG Grid)'],
+    ['สาขาการบัญชี', 'Accounting Major'],
+    ['ตั้งวันสอบ', 'Set Exam Date'],
+    ['รายการที่ต้องทำ "ในวันนี้"', 'Today\'s To-Do List'],
+    ['โน้ตด่วนกันลืม (Quick Memo)', 'Quick Memo'],
+    ['บันทึกโน้ต', 'Save Memo'],
+    ['หลอดเลือดวินัย (HP)', 'Discipline HP'],
+    ['สรุปความสำเร็จรายสัปดาห์', 'Weekly Progress'],
+    ['โหมดหยาบ', 'Harsh Mode'],
+    ['โหมดพูดแรง', 'Strict Mode'],
+    ['โหมดพูดดี', 'Polite Mode'],
+    ['วินัยสร้างอิสระ เป้าหมายคือ เรียนให้จบ', 'Discipline brings freedom; goal is graduation'],
+    ['วินัยสร้างอิสระ เป้าหมายคือเกรดนิยม', 'Discipline brings freedom; goal is honors'],
+    ['เข้าเรียน (+5)', 'Attend (+5)'],
+    ['ขาดเรียน', 'Absent'],
+    ['เริ่มจับเวลา', 'Start Timer'],
+    ['ใช้ Skip Pass', 'Use Skip Pass'],
+    ['เช็คชื่อ / เสร็จแล้ว', 'Checked / Done'],
+    ['เสียงฝนตกอ่านหนังสือ', 'Rain Sound (Focus)'],
+    ['ปิดเสียงฝนตก (เล่นอยู่)', 'Stop Rain Sound'],
+    ['ตารางเรียน (Grid)', 'Timetable (Grid)'],
+    ['คลังรูปหลักฐาน (IG)', 'Proof Gallery (IG)'],
+    ['หน้าไบโอ', 'Bio Profile'],
+    ['ห้องเรียน (Room)', 'Room'],
+    ['กลุ่มเรียน (Sec)', 'Section (Sec)'],
+    ['บันทึกตารางเรียน', 'Save Class'],
+    ['รหัสวิชา', 'Course Code'],
+    ['ชื่อวิชา', 'Course Name'],
+    ['วันในสัปดาห์', 'Day of Week'],
+    ['โควตาขาดเรียนสูงสุด (ครั้ง)', 'Max Absences'],
+    ['เวลาเริ่ม', 'Start Time'],
+    ['เวลาเลิกเรียน', 'End Time'],
+    ['จันทร์', 'Mon'],
+    ['อังคาร', 'Tue'],
+    ['พุธ', 'Wed'],
+    ['พฤหัสฯ', 'Thu'],
+    ['พฤหัสบดี', 'Thu'],
+    ['ศุกร์', 'Fri'],
+    ['เสาร์', 'Sat'],
+    ['อาทิตย์', 'Sun'],
+    ['ชม.', 'hrs']
+  ];
+
+  function getLangMode() {
+    if (window._forceAddonLang === 'en' || window._forceAddonLang === 'th') {
+      return window._forceAddonLang;
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      const l = String(currentUser.settings.lang).toLowerCase();
+      if (l === 'en' || l === 'th') return l;
+    }
+    return 'th';
+  }
+
+  function convertToEnglish(text) {
+    let out = text;
+    for (const [th, en] of PHRASE_MAP) {
+      if (out.includes(th)) {
+        out = out.split(th).join(en);
+      }
+    }
+    out = out
+      .replace(/ตั้งค่าเสียงเตือน\s*\(([^)]+)\)\s*&\s*ทดสอบ/g, 'Alert Voice Tone ($1) & Test')
+      .replace(/พิกัดเรียน:\s*([^()]+?)\s*\(เปิดตรวจ GPS\)/g, 'Campus GPS: $1 (Active)')
+      .replace(/ตั้งพิกัดสถานที่เรียน\s*\(GPS ปิดอยู่\)/g, 'Set Campus GPS (Off)')
+      .replace(/ทำสำเร็จ\s*(\d+)\s*\/\s*(\d+)\s*รายการ/g, 'Completed $1 / $2 items')
+      .replace(/ขาดไปแล้ว\s*(\d+)\/(\d+)\s*ครั้ง/g, 'Absent $1/$2 times')
+      .replace(/เหลือโควตาขาด\s*(\d+)\s*ครั้ง/g, '$1 absences left');
+    return out;
+  }
+
+  function applyForceLanguageNow() {
+    if (!document.body) return;
+    const mode = getLangMode();
+
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const tag = node.parentElement?.tagName;
+        if (!tag || ['SCRIPT', 'STYLE', 'INPUT', 'TEXTAREA'].includes(tag)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (node.parentElement.closest('#addonLangSwitchPill')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+
+    const list = [];
+    let n;
+    while ((n = walker.nextNode())) list.push(n);
+
+    list.forEach(node => {
+      if (node._rawTh === undefined) node._rawTh = node.nodeValue;
+      const desired = mode === 'en' ? convertToEnglish(node._rawTh) : node._rawTh;
+      if (node.nodeValue !== desired) node.nodeValue = desired;
+    });
+
+    const pill = document.getElementById('addonLangSwitchPill');
+    if (pill) {
+      pill.textContent = mode === 'en' ? 'EN → TH' : 'TH → EN';
+      pill.style.background = mode === 'en' ? '#10b981' : '#1e293b';
+      pill.style.color = mode === 'en' ? '#020617' : '#38bdf8';
+    }
+  }
+
+  window.toggleAddonForceLang = function() {
+    const next = getLangMode() === 'en' ? 'th' : 'en';
+    window._forceAddonLang = next;
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      if (!currentUser.settings) currentUser.settings = {};
+      currentUser.settings.lang = next;
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    }
+    if (typeof window.setLang === 'function') {
+      try { window.setLang(next); } catch (e) {}
+    }
+    if (typeof window.renderAll === 'function') {
+      try { window.renderAll(); } catch (e) {}
+    }
+    applyForceLanguageNow();
+  };
+
+  function ensureLangPill() {
+    if (document.getElementById('addonLangSwitchPill') || !document.body) return;
+    const btn = document.createElement('button');
+    btn.id = 'addonLangSwitchPill';
+    btn.type = 'button';
+    btn.textContent = 'TH → EN';
+    btn.style.cssText = 'position:fixed;bottom:14px;left:14px;z-index:9995;background:#1e293b;color:#38bdf8;border:1px solid #38bdf8;border-radius:999px;padding:7px 12px;font-size:11px;font-weight:800;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,0.6);';
+    btn.onclick = window.toggleAddonForceLang;
+    document.body.appendChild(btn);
+  }
+
+  let _t = null;
+  const obs = new MutationObserver(() => {
+    clearTimeout(_t);
+    _t = setTimeout(applyForceLanguageNow, 40);
+  });
+
+  function start() {
+    ensureLangPill();
+    applyForceLanguageNow();
+    if (document.body) {
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+    setInterval(applyForceLanguageNow, 700);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start);
+  } else {
+    start();
+  }
+})();
