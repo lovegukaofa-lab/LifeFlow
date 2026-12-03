@@ -8390,3 +8390,161 @@ window.addEventListener('submit', function(e) {
 
   setTimeout(syncCustomSprite, 500);
 })();
+/* === 24.4 SPRITE MOTION: JUMP & CHEER ON QUEST CLEAR / SLUMP ON QUEST FAIL (NON-DESTRUCTIVE APPEND) === */
+(function initRpgSpriteMotion24_4() {
+  const SPRITE_URL = 'https://i.ibb.co/sdc4xpT2/1000012736.png';
+  const STYLE_ID = 'lf-rpg-sprite-motion-24-4-style';
+  let activeState = ''; // 'cheer' | 'slump' | ''
+  let cheerTimer = null;
+
+  function injectMotionCss() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      #addonRpgCompanionBox .rpg-sprite-img {
+        transform-origin: bottom center;
+        will-change: transform, filter;
+      }
+      @keyframes lfSpriteJumpCheer24_4 {
+        0%, 100% {
+          transform: translateY(0) scale(1, 1) rotate(0deg);
+          filter: brightness(1.05);
+        }
+        15% {
+          transform: translateY(2px) scale(1.07, 0.91) rotate(-2deg);
+        }
+        38% {
+          transform: translateY(-16px) scale(0.95, 1.06) rotate(-7deg);
+          filter: brightness(1.15);
+        }
+        52% {
+          transform: translateY(-18px) scale(0.95, 1.06) rotate(7deg);
+          filter: brightness(1.15);
+        }
+        75% {
+          transform: translateY(0) scale(1.04, 0.95) rotate(0deg);
+        }
+      }
+      @keyframes lfSpriteSlumpFail24_4 {
+        0%, 100% {
+          transform: translateY(5px) scale(1.05, 0.89) rotate(-3deg);
+          filter: brightness(0.72) saturate(0.75);
+        }
+        50% {
+          transform: translateY(6px) scale(1.06, 0.87) rotate(2deg);
+          filter: brightness(0.68) saturate(0.7);
+        }
+      }
+      #addonRpgCompanionBox .rpg-sprite-img.lf-motion-cheer-24-4 {
+        animation: lfSpriteJumpCheer24_4 0.75s cubic-bezier(0.22, 1, 0.36, 1) 2;
+      }
+      #addonRpgCompanionBox .rpg-sprite-img.lf-motion-slump-24-4 {
+        animation: lfSpriteSlumpFail24_4 1.8s ease-in-out infinite;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function getSpriteImg() {
+    return document.querySelector('#addonRpgCompanionBox .rpg-sprite-img');
+  }
+
+  function applySpriteMotionState(state) {
+    injectMotionCss();
+    activeState = state || '';
+    const img = getSpriteImg();
+    if (!img) return;
+
+    if (SPRITE_URL && (!img.getAttribute('src') || img.getAttribute('src').indexOf('http') !== 0)) {
+      img.src = SPRITE_URL;
+    }
+
+    img.classList.remove('lf-motion-cheer-24-4', 'lf-motion-slump-24-4');
+    void img.offsetWidth; // รีเซ็ตจังหวะแอนิเมชันให้เริ่มใหม่ลื่นๆ
+
+    if (activeState === 'cheer') {
+      img.classList.add('lf-motion-cheer-24-4');
+    } else if (activeState === 'slump') {
+      img.classList.add('lf-motion-slump-24-4');
+    }
+  }
+
+  function triggerCheerMotion(durationMs) {
+    if (cheerTimer) clearTimeout(cheerTimer);
+    applySpriteMotionState('cheer');
+    cheerTimer = setTimeout(function() {
+      cheerTimer = null;
+      const shouldSlump = detectQuestFailedOrLowHp();
+      applySpriteMotionState(shouldSlump ? 'slump' : '');
+    }, durationMs || 1550);
+  }
+
+  function detectQuestFailedOrLowHp() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) {
+        if (currentUser.shameTitle || currentUser.isDangerZone) return true;
+        if (typeof currentUser.rpgHp === 'number' && currentUser.rpgHp <= 25) return true;
+        const qState = currentUser.dailyQuest || currentUser.questState || currentUser.rpgQuest;
+        if (qState && (qState.status === 'failed' || qState.overdue || qState.shameActive)) return true;
+      }
+    } catch (e) {}
+
+    const boxText = (document.querySelector('#addonRpgCompanionBox')?.innerText || '').toLowerCase();
+    if (/ล้มเหลว|พลาด|ค้าง|ติดโทษ|failed|overdue|shame/.test(boxText)) return true;
+    return false;
+  }
+
+  function refreshMotionFromState() {
+    if (cheerTimer) {
+      applySpriteMotionState('cheer');
+      return;
+    }
+    applySpriteMotionState(detectQuestFailedOrLowHp() ? 'slump' : '');
+  }
+
+  function wrapGlobalFn(fnName, onAfter) {
+    const prev = window[fnName];
+    if (typeof prev !== 'function') return;
+    window[fnName] = function() {
+      const res = prev.apply(this, arguments);
+      try { onAfter.apply(this, arguments); } catch (e) {}
+      return res;
+    };
+  }
+
+  // ครอบฟังก์ชันที่เกี่ยวกับการเรนเดอร์กล่อง ภารกิจสำเร็จ และภารกิจพลาด (ไม่พังหากฟังก์ชันไหนไม่มี)
+  wrapGlobalFn('renderRpgCompanionBox', function() {
+    if (SPRITE_URL) {
+      const img = getSpriteImg();
+      if (img) img.src = SPRITE_URL;
+    }
+    refreshMotionFromState();
+  });
+
+  ['claimDailyQuestReward', 'completeDailyQuest', 'finishDailyQuest', 'onQuestSuccess'].forEach(function(name) {
+    wrapGlobalFn(name, function() {
+      triggerCheerMotion(1600);
+    });
+  });
+
+  ['failDailyQuest', 'checkOverdueDailyQuest', 'applyQuestPenalty', 'onQuestFail', 'resetRpgCompanionSprite'].forEach(function(name) {
+    wrapGlobalFn(name, function() {
+      setTimeout(refreshMotionFromState, 120);
+    });
+  });
+
+  // เผื่อหน้าเว็บอัปเดต DOM ผ่านปุ่มหรือข้อความภารกิจโดยไม่ได้เรียกฟังก์ชันชื่อตรงกัน
+  document.addEventListener('click', function(ev) {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('button') : null;
+    if (!btn) return;
+    const label = (btn.innerText || '').trim();
+    if (/รับรางวัล|ส่งภารกิจ|ทำสำเร็จ|claim|complete/i.test(label)) {
+      setTimeout(function() { triggerCheerMotion(1600); }, 180);
+    } else if (/ยอมแพ้|ล้มเหลว|fail|give up/i.test(label)) {
+      setTimeout(refreshMotionFromState, 180);
+    }
+  }, true);
+
+  setTimeout(refreshMotionFromState, 650);
+})();
