@@ -8356,10 +8356,10 @@ window.addEventListener('submit', function(e) {
 
   setTimeout(applyEnhancedInjuryVisuals, 480);
 })();
-                             
+
 /* === 24.3 SET CUSTOM SPRITE AS DEFAULT (NON-DESTRUCTIVE APPEND) === */
 (function applyCustomSpriteUrl() {
-  const CUSTOM_SPRITE_URL = 'https://i.ibb.co/ชื่อไฟล์รูปของคุณ.png'; // วางลิงก์รูปโดยตรง (Direct Link)
+  const CUSTOM_SPRITE_URL = 'https://i.ibb.co/sdc4xpT2/1000012736.png';
 
   function syncCustomSprite() {
     if (!CUSTOM_SPRITE_URL || CUSTOM_SPRITE_URL.indexOf('https://') !== 0) return;
