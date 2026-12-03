@@ -7613,3 +7613,540 @@ window.addEventListener('submit', function(e) {
     startPvpBattleAddon();
   }
 })();
+/* === 24. RPG COMPANION FULL-BODY SPRITE ON DASHBOARD (IOS SAFARI & QUICKEDIT SAFE) === */
+(function initRpgCompanionSprite() {
+  const RPG_STYLE_ID = 'addonRpgCompanionStyles';
+  const RPG_BOX_ID = 'addonRpgCompanionBox';
+  const RPG_FILE_INPUT_ID = 'addonRpgSpriteFileInput';
+
+  // ตัวละคร Pixel Art เต็มตัว หนุ่มผมน้ำตาลเข้ม ฮู้ดดำ-ขาว รองเท้าผ้าใบ (128x128px crisp pixel art)
+  const DEFAULT_RPG_SPRITE_URL = (function buildDefaultCompanionSprite() {
+    if (typeof document === 'undefined') return '';
+    try {
+      const c = document.createElement('canvas');
+      c.width = 128;
+      c.height = 128;
+      const ctx = c.getContext('2d');
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, 128, 128);
+
+      const px = (x, y, w, h, color) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, w, h);
+      };
+
+      // เงาใต้เท้า
+      px(36, 118, 56, 5, 'rgba(0,0,0,0.45)');
+
+      // ขอบนอกและทรงผมสีน้ำตาลเข้มยุ่งๆ
+      px(42, 10, 44, 6, '#140e0c');
+      px(34, 16, 60, 8, '#140e0c');
+      px(28, 24, 72, 10, '#140e0c');
+      px(24, 34, 14, 22, '#140e0c');
+      px(90, 34, 14, 22, '#140e0c');
+
+      // เนื้อผมน้ำตาลเข้ม + ไฮไลต์
+      px(44, 14, 40, 6, '#4b352c');
+      px(36, 20, 56, 8, '#3d2a23');
+      px(32, 28, 64, 8, '#35241e');
+      px(30, 36, 10, 16, '#35241e');
+      px(88, 36, 10, 16, '#35241e');
+      px(46, 22, 12, 4, '#6b4d3f');
+      px(70, 22, 10, 4, '#6b4d3f');
+      px(38, 32, 8, 4, '#5c4135');
+      px(82, 32, 8, 4, '#5c4135');
+
+      // ใบหน้า & หู
+      px(38, 36, 52, 26, '#140e0c');
+      px(40, 38, 48, 22, '#f2c19d');
+      px(40, 54, 48, 6, '#e0a982');
+      px(34, 46, 6, 10, '#140e0c');
+      px(88, 46, 6, 10, '#140e0c');
+      px(36, 48, 4, 6, '#e0a982');
+      px(88, 48, 4, 6, '#e0a982');
+
+      // คิ้ว ดวงตา และปาก
+      px(44, 44, 14, 3, '#261914');
+      px(70, 44, 14, 3, '#261914');
+      px(46, 47, 10, 9, '#140e0c');
+      px(72, 47, 10, 9, '#140e0c');
+      px(48, 48, 6, 4, '#ffffff');
+      px(74, 48, 6, 4, '#ffffff');
+      px(58, 55, 12, 2, '#9e5d46');
+
+      // คอ & ฮู้ดสีขาว-ดำ
+      px(56, 60, 16, 6, '#d9a17a');
+      px(34, 62, 60, 8, '#140e0c');
+      px(36, 64, 56, 5, '#e2e8f0');
+      px(38, 66, 52, 3, '#ffffff');
+
+      // เสื้อฮู้ดดำ แถบขาวกลางเสื้อ และแขนเสื้อ
+      px(28, 70, 72, 30, '#140e0c');
+      px(30, 72, 68, 26, '#1e2229');
+      // แถบขาวตรงกลางเสื้อฮู้ด
+      px(56, 70, 16, 28, '#f8fafc');
+      px(62, 72, 4, 26, '#cbd5e1');
+      // ลายแถบข้างแขนเสื้อ
+      px(24, 76, 4, 18, '#f8fafc');
+      px(100, 76, 4, 18, '#f8fafc');
+      // ชายเสื้อขอบขาว
+      px(32, 95, 64, 3, '#e2e8f0');
+
+      // แขนและมือ
+      px(18, 72, 10, 22, '#140e0c');
+      px(100, 72, 10, 22, '#140e0c');
+      px(20, 74, 6, 18, '#1e2229');
+      px(102, 74, 6, 18, '#1e2229');
+      px(18, 94, 10, 8, '#140e0c');
+      px(100, 94, 10, 8, '#140e0c');
+      px(20, 95, 6, 6, '#f2c19d');
+      px(102, 95, 6, 6, '#f2c19d');
+
+      // กางเกงขายาวสีดำ
+      px(38, 98, 52, 12, '#140e0c');
+      px(40, 98, 20, 12, '#1c2026');
+      px(68, 98, 20, 12, '#1c2026');
+
+      // รองเท้าผ้าใบสีดำ-ขาว
+      px(34, 110, 24, 9, '#140e0c');
+      px(70, 110, 24, 9, '#140e0c');
+      px(36, 111, 14, 4, '#1e2229');
+      px(72, 111, 14, 4, '#1e2229');
+      px(36, 115, 20, 3, '#f8fafc');
+      px(72, 115, 20, 3, '#f8fafc');
+
+      return c.toDataURL('image/png');
+    } catch (e) {
+      return '';
+    }
+  })();
+
+  let _rpgCelebrateTimer = null;
+  let _rpgIsCelebrating = false;
+
+  function isRpgEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function rpgTxt(th, en) {
+    return isRpgEn() ? en : th;
+  }
+
+  function injectRpgCompanionStyles() {
+    if (document.getElementById(RPG_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = RPG_STYLE_ID;
+    style.textContent = `
+      @keyframes rpgIdleBreathe {
+        0%, 100% { transform: translateY(0px) scaleY(1); }
+        50% { transform: translateY(-3px) scaleY(1.02); }
+      }
+      @keyframes rpgCriticalShake {
+        0%, 100% { transform: translateX(0px) rotate(0deg); }
+        20% { transform: translateX(-3px) rotate(-1.5deg); }
+        40% { transform: translateX(3px) rotate(1.5deg); }
+        60% { transform: translateX(-3px) rotate(-1deg); }
+        80% { transform: translateX(3px) rotate(1deg); }
+      }
+      @keyframes rpgDangerAuraPulse {
+        0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.25), inset 0 0 10px rgba(239, 68, 68, 0.2); }
+        50% { box-shadow: 0 0 16px 4px rgba(239, 68, 68, 0.75), inset 0 0 16px rgba(239, 68, 68, 0.45); }
+      }
+      @keyframes rpgCelebrateJump {
+        0%, 100% { transform: translateY(0px) scale(1); }
+        25% { transform: translateY(-12px) scale(1.05, 0.95); }
+        50% { transform: translateY(0px) scale(0.96, 1.04); }
+        75% { transform: translateY(-10px) scale(1.04, 0.96); }
+      }
+      .rpg-window-frame {
+        background: #090d16;
+        border: 2.5px solid #f8fafc;
+        outline: 2px solid #090d16;
+        border-radius: 12px;
+        padding: 12px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+        color: #f8fafc;
+        box-sizing: border-box;
+      }
+      .rpg-sprite-stage {
+        position: relative;
+        width: 108px;
+        height: 112px;
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-end;
+        background: radial-gradient(circle at 50% 65%, rgba(148, 163, 184, 0.16), rgba(15, 23, 42, 0.85) 75%);
+        border: 1.5px solid #334155;
+        border-radius: 10px;
+        padding-top: 14px;
+        box-sizing: border-box;
+      }
+      .rpg-sprite-stage.is-critical {
+        border-color: #ef4444;
+        animation: rpgDangerAuraPulse 1.1s infinite;
+      }
+      .rpg-sprite-img {
+        width: 100px;
+        height: 100px;
+        object-fit: contain;
+        image-rendering: pixelated;
+        image-rendering: crisp-edges;
+        -ms-interpolation-mode: nearest-neighbor;
+        display: block;
+      }
+      .rpg-anim-idle {
+        animation: rpgIdleBreathe 2.2s ease-in-out infinite;
+      }
+      .rpg-anim-critical {
+        animation: rpgCriticalShake 0.36s linear infinite;
+      }
+      .rpg-anim-celebrate {
+        animation: rpgCelebrateJump 0.85s ease-in-out 2;
+      }
+      .rpg-warn-bubble {
+        position: absolute;
+        top: -10px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: #dc2626;
+        color: #ffffff;
+        border: 1.5px solid #fef08a;
+        border-radius: 6px;
+        padding: 1px 6px;
+        font-size: 9.5px;
+        font-weight: 900;
+        white-space: nowrap;
+        z-index: 3;
+        box-shadow: 0 2px 8px rgba(220, 38, 38, 0.7);
+      }
+      .rpg-stat-bar-track {
+        width: 100%;
+        height: 10px;
+        background: #1e293b;
+        border: 1.5px solid #e2e8f0;
+        border-radius: 4px;
+        overflow: hidden;
+        box-sizing: border-box;
+      }
+      .rpg-action-btn {
+        background: #1e293b;
+        color: #f8fafc;
+        border: 1.5px solid #cbd5e1;
+        border-radius: 7px;
+        padding: 5px 9px;
+        font-size: 11px;
+        font-weight: 800;
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .rpg-action-btn:active {
+        transform: scale(0.97);
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function ensureHiddenSpriteInput() {
+    let input = document.getElementById(RPG_FILE_INPUT_ID);
+    if (!input) {
+      input = document.createElement('input');
+      input.type = 'file';
+      input.id = RPG_FILE_INPUT_ID;
+      input.accept = 'image/png,image/*';
+      input.style.display = 'none';
+      input.addEventListener('change', handleRpgSpriteFileChange);
+      document.body.appendChild(input);
+    }
+    return input;
+  }
+
+  function stripNearWhiteBackground(ctx, w, h) {
+    try {
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const d = imgData.data;
+      const visited = new Uint8Array(w * h);
+      const queue = [];
+
+      const isNearWhite = (idx) => d[idx] >= 242 && d[idx + 1] >= 242 && d[idx + 2] >= 242 && d[idx + 3] > 0;
+      const pushIfBg = (x, y) => {
+        if (x < 0 || y < 0 || x >= w || y >= h) return;
+        const pos = y * w + x;
+        if (visited[pos]) return;
+        visited[pos] = 1;
+        if (isNearWhite(pos * 4)) queue.push(pos);
+      };
+
+      for (let x = 0; x < w; x++) {
+        pushIfBg(x, 0);
+        pushIfBg(x, h - 1);
+      }
+      for (let y = 0; y < h; y++) {
+        pushIfBg(0, y);
+        pushIfBg(w - 1, y);
+      }
+
+      while (queue.length > 0) {
+        const pos = queue.shift();
+        d[pos * 4 + 3] = 0;
+        const x = pos % w;
+        const y = (pos - x) / w;
+        pushIfBg(x + 1, y);
+        pushIfBg(x - 1, y);
+        pushIfBg(x, y + 1);
+        pushIfBg(x, y - 1);
+      }
+
+      ctx.putImageData(imgData, 0, 0);
+    } catch (e) {}
+  }
+
+  function handleRpgSpriteFileChange(e) {
+    const file = e.target?.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = function(ev) {
+      const img = new Image();
+      img.onload = function() {
+        try {
+          const maxSize = 220;
+          const natW = img.naturalWidth || img.width || 100;
+          const natH = img.naturalHeight || img.height || 100;
+          const scale = Math.min(1, maxSize / Math.max(natW, natH));
+          const outW = Math.max(1, Math.round(natW * scale));
+          const outH = Math.max(1, Math.round(natH * scale));
+
+          const canvas = document.createElement('canvas');
+          canvas.width = outW;
+          canvas.height = outH;
+          const ctx = canvas.getContext('2d');
+          ctx.clearRect(0, 0, outW, outH);
+          ctx.imageSmoothingEnabled = false;
+          ctx.webkitImageSmoothingEnabled = false;
+          ctx.msImageSmoothingEnabled = false;
+          ctx.drawImage(img, 0, 0, outW, outH);
+          stripNearWhiteBackground(ctx, outW, outH);
+
+          const resizedDataUrl = canvas.toDataURL('image/png');
+          if (typeof currentUser !== 'undefined' && currentUser) {
+            currentUser.rpgSprite = resizedDataUrl;
+            if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+          }
+          window.renderRpgCompanionBox();
+          if (typeof window.showIosInAppBanner === 'function') {
+            window.showIosInAppBanner(
+              rpgTxt('เปลี่ยนตัวละครสำเร็จ', 'Sprite Updated'),
+              rpgTxt(`ย่อขนาดเป็น ${outW}x${outH}px แบบคงความคมชัด Pixel แล้ว`, `Resized to ${outW}x${outH}px preserving crisp pixels`)
+            );
+          }
+        } catch (err) {
+          alert(rpgTxt('ไม่สามารถประมวลผลรูปภาพได้ กรุณาลองไฟล์ PNG อื่น', 'Could not process image. Please try another PNG file.'));
+        }
+      };
+      img.onerror = function() {
+        alert(rpgTxt('ไม่สามารถเปิดไฟล์รูปภาพนี้ได้', 'Unable to load selected image file.'));
+      };
+      img.src = ev.target.result;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  }
+
+  window.triggerRpgSpriteUpload = function() {
+    const input = ensureHiddenSpriteInput();
+    input.click();
+  };
+
+  window.resetRpgCompanionSprite = function() {
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      currentUser.rpgSprite = DEFAULT_RPG_SPRITE_URL;
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    }
+    window.renderRpgCompanionBox();
+    if (typeof window.showIosInAppBanner === 'function') {
+      window.showIosInAppBanner(
+        rpgTxt('รีเซ็ตชุดเริ่มต้นแล้ว', 'Default Sprite Restored'),
+        rpgTxt('กลับไปใช้ตัวละครหนุ่มผมน้ำตาลฮู้ดดำเริ่มต้น', 'Reverted to default brown-haired black-hoodie sprite')
+      );
+    }
+  };
+
+  window.triggerRpgCompanionCelebrate = function() {
+    _rpgIsCelebrating = true;
+    window.renderRpgCompanionBox();
+    if (_rpgCelebrateTimer) clearTimeout(_rpgCelebrateTimer);
+    _rpgCelebrateTimer = setTimeout(() => {
+      _rpgIsCelebrating = false;
+      window.renderRpgCompanionBox();
+    }, 1800);
+  };
+
+  function findTodoListAnchorOnDashboard() {
+    const candidates = Array.from(document.querySelectorAll('h1, h2, h3, h4, div, span, label'));
+    for (const el of candidates) {
+      if (el.id === RPG_BOX_ID || el.closest('#' + RPG_BOX_ID)) continue;
+      const txt = (el.textContent || '').trim();
+      if (!txt || txt.length > 80) continue;
+      if (txt.includes('รายการที่ต้องทำในวันนี้') || txt.toLowerCase().includes("today's to-do") || txt.toLowerCase().includes('todo list')) {
+        const card = el.closest('.card, .box, .panel, section, article') || el.parentElement;
+        if (card && card.parentElement) return card;
+      }
+    }
+    return null;
+  }
+
+  window.renderRpgCompanionBox = function() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    injectRpgCompanionStyles();
+    ensureHiddenSpriteInput();
+
+    const pts = Number(currentUser.points) || 0;
+    const hp = Math.max(0, Math.min(100, Number(currentUser.hp ?? 100)));
+    const lv = Math.max(1, Math.floor(pts / 20) + 1);
+    const ptsPct = Math.max(0, Math.min(100, pts % 100 === 0 && pts > 0 ? 100 : Math.abs(pts) % 100));
+    const isCritical = pts <= 0 || hp <= 30;
+
+    let animClass = 'rpg-anim-idle';
+    if (_rpgIsCelebrating) {
+      animClass = 'rpg-anim-celebrate';
+    } else if (isCritical) {
+      animClass = 'rpg-anim-critical';
+    }
+
+    const spriteSrc = (typeof currentUser.rpgSprite === 'string' && currentUser.rpgSprite.trim())
+      ? currentUser.rpgSprite.trim()
+      : DEFAULT_RPG_SPRITE_URL;
+
+    let box = document.getElementById(RPG_BOX_ID);
+    if (!box) {
+      box = document.createElement('div');
+      box.id = RPG_BOX_ID;
+      box.style.cssText = 'width:100%;margin-bottom:12px;box-sizing:border-box;';
+    }
+
+    box.innerHTML = `
+      <div class="rpg-window-frame">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;border-bottom:1px solid #334155;padding-bottom:6px;">
+          <div style="font-size:12px;font-weight:900;letter-spacing:0.4px;color:#f8fafc;">
+            ${rpgTxt('RPG PARTNER • ตัวละครคู่ใจ', 'RPG PARTNER')}
+          </div>
+          <div style="background:#f8fafc;color:#090d16;font-size:11px;font-weight:900;padding:2px 8px;border-radius:6px;">
+            Lv.${lv}
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:14px;">
+          <div class="rpg-sprite-stage ${isCritical ? 'is-critical' : ''}">
+            ${isCritical ? `<div class="rpg-warn-bubble">${rpgTxt('ใกล้ติด F แล้ว!', 'DANGER: NEAR F!')}</div>` : ''}
+            <img src="${spriteSrc}" alt="RPG Character" class="rpg-sprite-img ${animClass}" />
+          </div>
+
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;">
+            <div>
+              <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:800;margin-bottom:3px;color:#fca5a5;">
+                <span>HP</span>
+                <span>${hp}%</span>
+              </div>
+              <div class="rpg-stat-bar-track">
+                <div style="width:${hp}%;height:100%;background:#ef4444;transition:width 0.25s ease;"></div>
+              </div>
+            </div>
+
+            <div>
+              <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:800;margin-bottom:3px;color:#93c5fd;">
+                <span>PTS</span>
+                <span>${pts}</span>
+              </div>
+              <div class="rpg-stat-bar-track">
+                <div style="width:${ptsPct}%;height:100%;background:#3b82f6;transition:width 0.25s ease;"></div>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:2px;">
+              <button type="button" onclick="triggerRpgSpriteUpload()" class="rpg-action-btn">
+                ${rpgTxt('เปลี่ยนตัวละคร (.png)', 'Change Sprite (.png)')}
+              </button>
+              <button type="button" onclick="resetRpgCompanionSprite()" class="rpg-action-btn" style="background:#0f172a;color:#cbd5e1;border-color:#64748b;">
+                ${rpgTxt('รีเซ็ตชุดเริ่มต้น', 'Reset Default')}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const widgetBox = document.getElementById('addonWidgetBox');
+    const todoAnchor = findTodoListAnchorOnDashboard();
+
+    if (widgetBox && widgetBox.parentElement) {
+      if (widgetBox.nextSibling !== box) {
+        widgetBox.parentElement.insertBefore(box, widgetBox.nextSibling);
+      }
+    } else if (todoAnchor && todoAnchor.parentElement) {
+      if (todoAnchor.previousSibling !== box) {
+        todoAnchor.parentElement.insertBefore(box, todoAnchor);
+      }
+    } else {
+      const dash = document.getElementById('dashboardView') || document.getElementById('appView') || document.body;
+      if (dash && box.parentElement !== dash) {
+        dash.appendChild(box);
+      }
+    }
+  };
+
+  /* --- Extend / Wrap ฟังก์ชันเดิมโดยไม่แก้ไขโค้ดเก่า --- */
+  const _prevBootApp24 = window.bootApp;
+  window.bootApp = function() {
+    const res = typeof _prevBootApp24 === 'function' ? _prevBootApp24.apply(this, arguments) : undefined;
+    setTimeout(() => window.renderRpgCompanionBox(), 360);
+    return res;
+  };
+
+  const _prevRenderDashboard24 = window.renderDashboard;
+  window.renderDashboard = function() {
+    const res = typeof _prevRenderDashboard24 === 'function' ? _prevRenderDashboard24.apply(this, arguments) : undefined;
+    window.renderRpgCompanionBox();
+    return res;
+  };
+
+  const _prevRenderAll24 = window.renderAll;
+  window.renderAll = function() {
+    const res = typeof _prevRenderAll24 === 'function' ? _prevRenderAll24.apply(this, arguments) : undefined;
+    window.renderRpgCompanionBox();
+    return res;
+  };
+
+  const _prevToggleAddonForceLang24 = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function() {
+    const res = typeof _prevToggleAddonForceLang24 === 'function'
+      ? _prevToggleAddonForceLang24.apply(this, arguments)
+      : undefined;
+    window.renderRpgCompanionBox();
+    return res;
+  };
+
+  ['checkInClass', 'confirmClassCheckIn', 'submitTaskProof', 'completeTask', 'toggleTaskDone', 'claimDailyQuestReward'].forEach((fnName) => {
+    const prevFn = window[fnName];
+    if (typeof prevFn === 'function') {
+      window[fnName] = function() {
+        const res = prevFn.apply(this, arguments);
+        setTimeout(() => window.triggerRpgCompanionCelebrate(), 120);
+        return res;
+      };
+    }
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(() => window.renderRpgCompanionBox(), 250));
+  } else {
+    setTimeout(() => window.renderRpgCompanionBox(), 250);
+  }
+})();
