@@ -3790,3 +3790,610 @@ window.addEventListener('submit', function(e) {
     }
   };
 })();
+/* === 19. AUTO GPS FACT-CHECK & SYNC FIX FOR FRIEND REPORTS === */
+(function initAutoGpsFactCheckAndSyncFix() {
+  const FACT_CHECK_PHRASES = [
+    ['✓ ยืนยันพิกัดแล้ว (พ้นข้อกล่าวหา)', '✓ GPS Verified (Cleared)'],
+    ['✕ ผิดกติกา (หัก -15 แต้ม)', '✕ Rule Violation (-15 pts)'],
+    ['ไม่มีข้อมูลพิกัด GPS ยืนยัน', 'No Verified GPS Coordinates'],
+    ['ยืนยันพิกัด GPS แล้ว', 'GPS Verified'],
+    ['อยู่นอกรัศมีสถานที่เรียน', 'Outside Campus Radius'],
+    ['ระยะห่างจากจุดเรียนจริง:', 'Distance from Campus:'],
+    ['รายงานรูปผิดกติกา / โกง (หัก -15 แต้ม)', 'Report Rule Violation (-15 pts)'],
+    ['พ้นข้อกล่าวหาแล้ว (ยืนยันพิกัด GPS ถูกต้อง)', 'Cleared (Valid Campus GPS Verified)']
+  ];
+
+  let _isProcessingPenaltyQueue = false;
+  let _isSyncingCloudState = false;
+
+  function isEnLang() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function fcMsg(thText, enText) {
+    return isEnLang() ? enText : thText;
+  }
+
+  function calcGeoMeters(lat1, lon1, lat2, lon2) {
+    const R = 6371e3;
+    const toRad = (deg) => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+    return Math.round(R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))));
+  }
+
+  function hasValidCampusGps(gps) {
+    return !!(
+      gps &&
+      gps.lat !== '' &&
+      gps.lng !== '' &&
+      gps.lat !== null &&
+      gps.lng !== null &&
+      !Number.isNaN(Number(gps.lat)) &&
+      !Number.isNaN(Number(gps.lng))
+    );
+  }
+
+  async function captureCurrentGpsSnapshot() {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      return {
+        captureCoords: null,
+        distanceToCampus: null,
+        statusText: fcMsg('ไม่มีข้อมูลพิกัด GPS ยืนยัน', 'No Verified GPS Coordinates')
+      };
+    }
+
+    const gpsCfg = (typeof currentUser !== 'undefined' && currentUser?.campusGps) ? currentUser.campusGps : null;
+
+    try {
+      const pos = await new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: true,
+          timeout: 8000,
+          maximumAge: 0
+        });
+      });
+
+      const coords = {
+        lat: Number(pos.coords.latitude.toFixed(6)),
+        lng: Number(pos.coords.longitude.toFixed(6)),
+        accuracy: Math.round(pos.coords.accuracy || 0),
+        capturedAt: new Date().toISOString()
+      };
+
+      let distanceToCampus = null;
+      let statusText = fcMsg(
+        `พิกัด GPS: ${coords.lat}, ${coords.lng} (±${coords.accuracy}m)`,
+        `GPS: ${coords.lat}, ${coords.lng} (±${coords.accuracy}m)`
+      );
+
+      if (hasValidCampusGps(gpsCfg)) {
+        distanceToCampus = calcGeoMeters(coords.lat, coords.lng, Number(gpsCfg.lat), Number(gpsCfg.lng));
+        const placeLabel = gpsCfg.placeName || fcMsg('สถานที่เรียน', 'Campus');
+        statusText = fcMsg(
+          `ยืนยันพิกัด GPS แล้ว: ${placeLabel} (ห่าง ${distanceToCampus.toLocaleString()} ม.)`,
+          `GPS Verified: ${placeLabel} (${distanceToCampus.toLocaleString()} m away)`
+        );
+      }
+
+      return { captureCoords: coords, distanceToCampus, statusText };
+    } catch (err) {
+      return {
+        captureCoords: null,
+        distanceToCampus: null,
+        statusText: fcMsg('ไม่มีข้อมูลพิกัด GPS ยืนยัน', 'No Verified GPS Coordinates')
+      };
+    }
+  }
+
+  function enrichLatestProofWithSnapshot(snapshot) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.proofLogs) || !currentUser.proofLogs.length) {
+      return;
+    }
+    const latest = currentUser.proofLogs[0];
+    if (!latest) return;
+
+    latest.captureCoords = snapshot.captureCoords;
+    latest.distanceToCampus = snapshot.distanceToCampus;
+    if (snapshot.statusText) {
+      latest.gpsStatus = snapshot.statusText;
+    }
+    if (!latest.factCheckStatus) {
+      latest.factCheckStatus = snapshot.captureCoords ? 'gps_captured' : 'no_gps';
+    }
+    if (!latest.pendingPenalty) {
+      latest.pendingPenalty = null;
+    }
+  }
+
+  /* --- 1. ดัก attendClass และ submitProof เพื่อฝัง captureCoords & distanceToCampus ณ วินาทีถ่ายรูป --- */
+  const _prevAttendClass19 = window.attendClass;
+  window.attendClass = async function(id, attended) {
+    const it = (typeof currentUser !== 'undefined' && currentUser?.items)
+      ? currentUser.items.find(i => i.id === id)
+      : null;
+    const prevTopId = (typeof currentUser !== 'undefined' && currentUser?.proofLogs?.[0]?.id) || null;
+
+    let gpsSnapshot = null;
+    if (attended && it) {
+      gpsSnapshot = await captureCurrentGpsSnapshot();
+    }
+
+    const result = typeof _prevAttendClass19 === 'function'
+      ? await _prevAttendClass19.apply(this, arguments)
+      : undefined;
+
+    if (attended && gpsSnapshot && typeof currentUser !== 'undefined' && currentUser?.proofLogs?.[0]) {
+      const topLog = currentUser.proofLogs[0];
+      if (topLog.id !== prevTopId) {
+        enrichLatestProofWithSnapshot(gpsSnapshot);
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      }
+    }
+    return result;
+  };
+
+  const _prevSubmitProof19 = window.submitProof;
+  window.submitProof = async function() {
+    const txtVal = (document.getElementById('proofText')?.value || '').trim();
+    const prevTopId = (typeof currentUser !== 'undefined' && currentUser?.proofLogs?.[0]?.id) || null;
+    const canCapture = txtVal.length >= 10;
+
+    const gpsSnapshot = canCapture ? await captureCurrentGpsSnapshot() : null;
+
+    const result = typeof _prevSubmitProof19 === 'function'
+      ? await _prevSubmitProof19.apply(this, arguments)
+      : undefined;
+
+    if (gpsSnapshot && typeof currentUser !== 'undefined' && currentUser?.proofLogs?.[0]) {
+      const topLog = currentUser.proofLogs[0];
+      if (topLog.id !== prevTopId) {
+        enrichLatestProofWithSnapshot(gpsSnapshot);
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      }
+    }
+    return result;
+  };
+
+  /* --- 3. ประมวลผลคิวหักแต้ม/HP บนเครื่องเจ้าตัวโดยตรง (Safe Cloud Sync & Penalty Queue) --- */
+  function processPendingFraudPenaltiesOnOwner() {
+    if (_isProcessingPenaltyQueue) return;
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.proofLogs)) {
+      return;
+    }
+
+    _isProcessingPenaltyQueue = true;
+    try {
+      let totalDeductPoints = 0;
+      let totalDeductHp = 0;
+      let triggeredCount = 0;
+      const reasons = [];
+
+      currentUser.proofLogs.forEach((log) => {
+        if (!log || log.factCheckStatus !== 'fraud_confirmed') return;
+        if (!log.pendingPenalty || log.pendingPenalty.applied !== false) return;
+
+        const amt = Math.abs(Number(log.pendingPenalty.amount ?? 15)) || 15;
+        const hpLoss = Math.abs(Number(log.pendingPenalty.hpLoss ?? 15)) || 15;
+
+        log.pendingPenalty.applied = true;
+        log.pendingPenalty.appliedAt = new Date().toISOString();
+        log.penalized = true;
+
+        totalDeductPoints += amt;
+        totalDeductHp += hpLoss;
+        triggeredCount += 1;
+        if (log.pendingPenalty.reason) reasons.push(log.pendingPenalty.reason);
+      });
+
+      if (triggeredCount > 0) {
+        currentUser.points = (Number(currentUser.points) || 0) - totalDeductPoints;
+        if (typeof window.changeHp === 'function') {
+          window.changeHp(-totalDeductHp);
+        } else {
+          currentUser.hp = Math.max(0, Math.min(100, (Number(currentUser.hp ?? 100)) - totalDeductHp));
+        }
+
+        const bannerTitle = fcMsg(
+          `ถูกหัก -${totalDeductPoints} แต้ม / -${totalDeductHp}% HP`,
+          `Penalty Applied: -${totalDeductPoints} pts / -${totalDeductHp}% HP`
+        );
+        const reasonSummary = reasons.length ? ` (${reasons.join(', ')})` : '';
+        const bannerBody = fcMsg(
+          `ตรวจสอบพบว่าพิกัด GPS ไม่ตรง/อยู่นอกพื้นที่ หรือหลักฐานผิดกติกา${reasonSummary}`,
+          `GPS location mismatch/outside radius or rule violation confirmed${reasonSummary}`
+        );
+
+        if (typeof window.showIosInAppBanner === 'function') {
+          window.showIosInAppBanner(bannerTitle, bannerBody);
+        }
+
+        if (typeof window.saveCurrentUser === 'function') {
+          window.saveCurrentUser();
+        }
+        if (typeof window.renderAll === 'function') {
+          window.renderAll();
+        }
+      }
+    } finally {
+      _isProcessingPenaltyQueue = false;
+    }
+  }
+
+  /* --- Hook saveCurrentUser & syncCloudSocialState เพื่อรัน Penalty Queue อย่างปลอดภัย --- */
+  const _prevSaveCurrentUser19 = window.saveCurrentUser;
+  window.saveCurrentUser = function() {
+    processPendingFraudPenaltiesOnOwner();
+    if (typeof _prevSaveCurrentUser19 === 'function') {
+      return _prevSaveCurrentUser19.apply(this, arguments);
+    }
+  };
+
+  const _prevSyncCloudSocialState19 = window.syncCloudSocialState;
+  window.syncCloudSocialState = async function() {
+    if (_isSyncingCloudState) return;
+    _isSyncingCloudState = true;
+    try {
+      const res = typeof _prevSyncCloudSocialState19 === 'function'
+        ? await _prevSyncCloudSocialState19.apply(this, arguments)
+        : undefined;
+
+      // ดึง proofLogs ล่าสุดของตัวเองจาก Cloud เพื่อให้คำสั่ง fraud_confirmed / pendingPenalty อัปเดตเข้ามา
+      if (typeof currentUser !== 'undefined' && currentUser?.id && typeof FIREBASE_DB_URL !== 'undefined') {
+        const keyFn = typeof safeCloudKey === 'function'
+          ? safeCloudKey
+          : (s) => encodeURIComponent(String(s).trim().toLowerCase()).replace(/\./g, '%2E');
+
+        try {
+          const r = await fetch(`${FIREBASE_DB_URL}/users/${keyFn(currentUser.id)}.json`);
+          const cloudDoc = await r.json();
+          if (cloudDoc && Array.isArray(cloudDoc.proofLogs)) {
+            const localLogs = Array.isArray(currentUser.proofLogs) ? currentUser.proofLogs : [];
+            currentUser.proofLogs = cloudDoc.proofLogs.map((cLog) => {
+              const localMatch = localLogs.find((l) => l.id && cLog.id && l.id === cLog.id);
+              if (localMatch?.pendingPenalty?.applied && cLog?.pendingPenalty) {
+                return {
+                  ...cLog,
+                  pendingPenalty: { ...cLog.pendingPenalty, applied: true }
+                };
+              }
+              return cLog;
+            });
+          }
+        } catch (fetchErr) {}
+      }
+
+      processPendingFraudPenaltiesOnOwner();
+      return res;
+    } finally {
+      _isSyncingCloudState = false;
+    }
+  };
+
+  /* --- 2. ระบบตรวจสอบข้อเท็จจริงอัตโนมัติเมื่อเพื่อนกดรายงาน (reportFriendFraudPhoto) --- */
+  window.reportFriendFraudPhoto = async function(friendId, logIdx) {
+    const promptMsg = fcMsg(
+      'ระบุเหตุผลที่รายงาน (เช่น อยู่นอกพื้นที่เรียน / รูปไม่ตรงกับภารกิจ):',
+      'Enter reason for reporting (e.g., outside campus / invalid proof):'
+    );
+    const reasonInput = prompt(promptMsg);
+    if (!reasonInput || !reasonInput.trim()) return;
+    const reason = reasonInput.trim();
+
+    const btn = document.getElementById('reportCheatPhotoBtn');
+    const origBtnText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.textContent = fcMsg('กำลังตรวจสอบข้อเท็จจริง GPS...', 'Running GPS Fact-Check...');
+      btn.disabled = true;
+    }
+
+    try {
+      const dbUrl = typeof FIREBASE_DB_URL !== 'undefined'
+        ? FIREBASE_DB_URL
+        : 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+      const keyFn = typeof safeCloudKey === 'function'
+        ? safeCloudKey
+        : (s) => encodeURIComponent(String(s).trim().toLowerCase()).replace(/\./g, '%2E');
+
+      const key = keyFn(friendId);
+      const res = await fetch(`${dbUrl}/users/${key}.json`);
+      const friendData = await res.json();
+
+      if (!friendData || !Array.isArray(friendData.proofLogs) || !friendData.proofLogs[logIdx]) {
+        alert(fcMsg('ไม่พบข้อมูลรูปภาพนี้บนเซิร์ฟเวอร์', 'Proof record not found on server.'));
+        return;
+      }
+
+      const targetLog = friendData.proofLogs[logIdx];
+      if (!Array.isArray(targetLog.reports)) targetLog.reports = [];
+
+      const reporterId = (typeof currentUser !== 'undefined' && currentUser?.id) ? currentUser.id : 'friend';
+      if (targetLog.factCheckStatus === 'verified_clean') {
+        alert(fcMsg(
+          'หลักฐานนี้ผ่านการตรวจสอบพิกัด GPS แล้ว (พ้นข้อกล่าวหา)',
+          'This proof has already passed GPS verification (cleared).'
+        ));
+        return;
+      }
+
+      if (targetLog.factCheckStatus === 'fraud_confirmed' || targetLog.reports.some((r) => String(r).startsWith(reporterId))) {
+        alert(fcMsg('คุณได้ดำเนินการกับรูปหลักฐานนี้ไปแล้วครับ', 'You have already reviewed/reported this proof.'));
+        return;
+      }
+
+      targetLog.reports.push(`${reporterId} (${reason})`);
+
+      const isAttendanceProof =
+        String(targetLog.type || '').includes('เข้าเรียน') ||
+        String(targetLog.type || '').toLowerCase().includes('class');
+      const campusGps = friendData.campusGps || null;
+      const coords = targetLog.captureCoords || null;
+
+      let computedDistance = null;
+      if (coords && hasValidCampusGps(campusGps)) {
+        computedDistance = calcGeoMeters(
+          Number(coords.lat),
+          Number(coords.lng),
+          Number(campusGps.lat),
+          Number(campusGps.lng)
+        );
+        targetLog.distanceToCampus = computedDistance;
+      } else if (typeof targetLog.distanceToCampus === 'number') {
+        computedDistance = targetLog.distanceToCampus;
+      }
+
+      const radiusMeters = Number(campusGps?.radius ?? 1500);
+      const isWithinCampusRadius =
+        isAttendanceProof &&
+        coords &&
+        hasValidCampusGps(campusGps) &&
+        typeof computedDistance === 'number' &&
+        computedDistance <= radiusMeters;
+
+      if (isWithinCampusRadius) {
+        // กรณีที่ 1: พิกัดตรงความจริง — ยกฟ้องอัตโนมัติ (ไม่หักแต้ม และไม่แตะยอด points ของเพื่อน)
+        targetLog.factCheckStatus = 'verified_clean';
+        targetLog.pendingPenalty = null;
+        targetLog.penalized = false;
+        targetLog.gpsStatus = fcMsg(
+          `ยืนยันพิกัด GPS แล้ว: ${campusGps.placeName || 'สถานที่เรียน'} (ห่าง ${computedDistance} ม.)`,
+          `GPS Verified: ${campusGps.placeName || 'Campus'} (${computedDistance} m away)`
+        );
+
+        await fetch(`${dbUrl}/users/${key}.json`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(friendData)
+        });
+
+        alert(fcMsg(
+          `ระบบตรวจสอบพิกัด GPS แล้ว: ผู้ใช้อยู่ในสถานที่เรียนจริง (ห่าง ${computedDistance} เมตร) จึงไม่มีการหักแต้ม`,
+          `GPS Fact-Check: User is at the actual class location (${computedDistance} m away), so no points were deducted.`
+        ));
+      } else {
+        // กรณีที่ 2: พิกัดไม่ตรง / อยู่นอกพื้นที่ / ไม่มีพิกัด หรือรายงานรูปภารกิจที่มีหลักฐานผิดกติกา — ตัดสินผิดกติกาอัตโนมัติ
+        targetLog.factCheckStatus = 'fraud_confirmed';
+        targetLog.pendingPenalty = {
+          amount: 15,
+          hpLoss: 15,
+          reason,
+          reportedBy: reporterId,
+          distanceToCampus: computedDistance,
+          applied: false,
+          createdAt: new Date().toISOString()
+        };
+
+        if (typeof computedDistance === 'number') {
+          targetLog.gpsStatus = fcMsg(
+            `อยู่นอกรัศมีสถานที่เรียน (ห่าง ${computedDistance.toLocaleString()} ม.)`,
+            `Outside Campus Radius (${computedDistance.toLocaleString()} m away)`
+          );
+        } else if (!coords) {
+          targetLog.gpsStatus = fcMsg('ไม่มีข้อมูลพิกัด GPS ยืนยัน', 'No Verified GPS Coordinates');
+        }
+
+        // บันทึกเฉพาะสถานะ factCheckStatus & pendingPenalty ลง log โดยไม่หัก points ทับจากเครื่องผู้รายงานโดยตรง
+        await fetch(`${dbUrl}/users/${key}.json`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(friendData)
+        });
+
+        alert(fcMsg(
+          'ระบบตรวจสอบแล้ว: ตัดสินผิดกติกา (fraud_confirmed) และออกคำสั่งหัก -15 แต้ม / -15 HP เข้าคิวรอซิงค์ที่เครื่องเจ้าของบัญชีแล้ว',
+          'Fact-Check Complete: Rule violation confirmed (fraud_confirmed); -15 pts / -15 HP penalty queued for owner sync.'
+        ));
+      }
+
+      const detailModal = document.getElementById('singleProofViewer');
+      if (detailModal) detailModal.style.display = 'none';
+
+      window.activeIgUserData = friendData;
+      if (typeof window.renderIgCatalogBody === 'function') {
+        window.renderIgCatalogBody();
+      }
+    } catch (err) {
+      alert(fcMsg(
+        'เกิดข้อผิดพลาดในการตรวจสอบข้อเท็จจริงบน Cloud กรุณาลองใหม่',
+        'Error running Cloud fact-check. Please try again.'
+      ));
+    } finally {
+      if (btn) {
+        btn.textContent = origBtnText;
+        btn.disabled = false;
+      }
+    }
+  };
+
+  /* --- 4. แสดงป้ายสถานะผลการตรวจสอบบนหน้า IG Grid และหน้าดูรูปเดี่ยว --- */
+  function getFactCheckBadgeHtml(lg) {
+    const status = lg?.factCheckStatus;
+    if (status === 'verified_clean') {
+      return `<span class="addon-fc-badge" style="display:inline-block;background:rgba(16,185,129,0.18);border:1px solid #10b981;color:#6ee7b7;font-size:10px;font-weight:800;padding:3px 8px;border-radius:999px;margin-bottom:6px;">${fcMsg('✓ ยืนยันพิกัดแล้ว (พ้นข้อกล่าวหา)', '✓ GPS Verified (Cleared)')}</span>`;
+    }
+    if (status === 'fraud_confirmed' || lg?.penalized) {
+      const distVal = lg?.pendingPenalty?.distanceToCampus ?? lg?.distanceToCampus;
+      const distText = typeof distVal === 'number'
+        ? ` • ${fcMsg('ระยะห่างจากจุดเรียนจริง:', 'Distance from Campus:')} ${distVal.toLocaleString()} ${fcMsg('ม.', 'm')}`
+        : ` • ${fcMsg('ไม่มีข้อมูลพิกัด GPS ยืนยัน', 'No Verified GPS Coordinates')}`;
+      return `<span class="addon-fc-badge" style="display:inline-block;background:rgba(239,68,68,0.2);border:1px solid #ef4444;color:#fca5a5;font-size:10px;font-weight:800;padding:3px 8px;border-radius:999px;margin-bottom:6px;">${fcMsg('✕ ผิดกติกา (หัก -15 แต้ม)', '✕ Rule Violation (-15 pts)')}${distText}</span>`;
+    }
+    return '';
+  }
+
+  const _prevRenderIgCatalogBody19 = window.renderIgCatalogBody;
+  window.renderIgCatalogBody = function() {
+    if (typeof _prevRenderIgCatalogBody19 === 'function') {
+      _prevRenderIgCatalogBody19.apply(this, arguments);
+    }
+
+    const modal = document.getElementById('igCatalogModal');
+    const u = window.activeIgUserData;
+    if (!modal || !u || !Array.isArray(u.proofLogs)) return;
+
+    const tiles = Array.from(modal.querySelectorAll('div[onclick*="openSingleProofDetail"]'));
+    tiles.forEach((tile) => {
+      const m = (tile.getAttribute('onclick') || '').match(/openSingleProofDetail\((\d+)\)/);
+      if (!m) return;
+      const lg = u.proofLogs[Number(m[1])];
+      if (!lg) return;
+
+      const existingCorner = tile.querySelector('.addon-ig-fc-corner');
+      if (existingCorner) existingCorner.remove();
+
+      const imgEl = tile.querySelector('img');
+      if (lg.factCheckStatus === 'verified_clean') {
+        if (imgEl) imgEl.style.filter = 'none';
+        const tag = document.createElement('div');
+        tag.className = 'addon-ig-fc-corner';
+        tag.style.cssText = 'position:absolute;top:5px;left:5px;background:rgba(16,185,129,0.92);color:#022c22;font-size:9px;font-weight:800;padding:2px 5px;border-radius:4px;z-index:2;';
+        tag.textContent = fcMsg('✓ ยืนยันพิกัดแล้ว', '✓ GPS OK');
+        tile.appendChild(tag);
+      } else if (lg.factCheckStatus === 'fraud_confirmed' || lg.penalized) {
+        if (imgEl) imgEl.style.filter = 'grayscale(80%) brightness(0.6)';
+        const distVal = lg?.pendingPenalty?.distanceToCampus ?? lg?.distanceToCampus;
+        const tag = document.createElement('div');
+        tag.className = 'addon-ig-fc-corner';
+        tag.style.cssText = 'position:absolute;top:5px;left:5px;background:rgba(239,68,68,0.92);color:#fff;font-size:9px;font-weight:800;padding:2px 5px;border-radius:4px;z-index:2;';
+        tag.textContent = typeof distVal === 'number'
+          ? `✕ -15 (${distVal.toLocaleString()}m)`
+          : fcMsg('✕ ผิดกติกา -15', '✕ -15 pts');
+        tile.appendChild(tag);
+      }
+    });
+  };
+
+  const _prevOpenSingleProofDetail19 = window.openSingleProofDetail;
+  window.openSingleProofDetail = function(idx) {
+    if (typeof _prevOpenSingleProofDetail19 === 'function') {
+      _prevOpenSingleProofDetail19.apply(this, arguments);
+    }
+
+    const detailModal = document.getElementById('singleProofViewer');
+    const u = window.activeIgUserData;
+    const lg = u?.proofLogs?.[idx];
+    if (!detailModal || !u || !lg) return;
+
+    const cardBox = detailModal.firstElementChild;
+    const bodySection = cardBox?.children?.[2];
+    if (!bodySection) return;
+
+    // ล้างป้ายเสริมเก่าก่อนวาดใหม่
+    bodySection.querySelectorAll('.addon-fc-detail-box').forEach((el) => el.remove());
+
+    const statusBox = document.createElement('div');
+    statusBox.className = 'addon-fc-detail-box';
+    statusBox.style.cssText = 'margin-bottom:10px;';
+
+    const distVal = lg?.pendingPenalty?.distanceToCampus ?? lg?.distanceToCampus;
+    const gpsSummaryLine = typeof distVal === 'number'
+      ? `<div style="font-size:11px;color:#cbd5e1;margin-top:3px;">${fcMsg('ระยะห่างจากจุดเรียนจริง:', 'Distance from Campus:')} <strong style="color:#38bdf8;">${distVal.toLocaleString()} ${fcMsg('เมตร', 'm')}</strong></div>`
+      : (!lg.captureCoords
+          ? `<div style="font-size:11px;color:#fca5a5;margin-top:3px;">${fcMsg('ไม่มีข้อมูลพิกัด GPS ยืนยัน', 'No Verified GPS Coordinates')}</div>`
+          : '');
+
+    statusBox.innerHTML = `${getFactCheckBadgeHtml(lg)}${gpsSummaryLine}`;
+    bodySection.insertBefore(statusBox, bodySection.firstChild);
+
+    // ถ้าเป็น verified_clean ให้ซ่อนปุ่มรายงานซ้ำและแสดงข้อความพ้นข้อกล่าวหา
+    if (lg.factCheckStatus === 'verified_clean') {
+      const repBtn = document.getElementById('reportCheatPhotoBtn');
+      if (repBtn) repBtn.style.display = 'none';
+
+      const clearedNote = document.createElement('div');
+      clearedNote.className = 'addon-fc-detail-box';
+      clearedNote.style.cssText = 'background:rgba(16,185,129,0.14);border:1px solid #10b981;color:#6ee7b7;font-size:11px;padding:8px 10px;border-radius:8px;margin-top:6px;font-weight:700;';
+      clearedNote.textContent = fcMsg(
+        '✓ ยืนยันพิกัดแล้ว (พ้นข้อกล่าวหา) — ระบบยกฟ้องอัตโนมัติและไม่หักแต้ม',
+        '✓ GPS Verified (Cleared) — Auto-dismissed with no point deduction'
+      );
+      bodySection.appendChild(clearedNote);
+    }
+  };
+
+  /* --- 5. รองรับ 2 ภาษา (TH / EN) ร่วมกับระบบสลับภาษาในส่วนที่ 16 --- */
+  function translateFactCheckDom() {
+    if (!document.body) return;
+    const enMode = isEnLang();
+
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const p = node.parentElement;
+        if (!p || ['SCRIPT', 'STYLE', 'INPUT', 'TEXTAREA'].includes(p.tagName)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+
+    const textNodes = [];
+    let cur;
+    while ((cur = walker.nextNode())) textNodes.push(cur);
+
+    textNodes.forEach((node) => {
+      if (node._fcOrigText === undefined) node._fcOrigText = node.nodeValue;
+      if (!enMode) {
+        if (node.nodeValue !== node._fcOrigText) node.nodeValue = node._fcOrigText;
+      } else {
+        let converted = node._fcOrigText;
+        for (const [thStr, enStr] of FACT_CHECK_PHRASES) {
+          if (converted.includes(thStr)) {
+            converted = converted.split(thStr).join(enStr);
+          }
+        }
+        converted = converted.replace(/ระยะห่างจากจุดเรียนจริง:\s*([\d,]+)\s*ม\./g, 'Distance from Campus: $1 m');
+        if (node.nodeValue !== converted) node.nodeValue = converted;
+      }
+    });
+  }
+
+  let _fcTimer = null;
+  const fcObserver = new MutationObserver(() => {
+    clearTimeout(_fcTimer);
+    _fcTimer = setTimeout(translateFactCheckDom, 50);
+  });
+
+  if (document.body) {
+    fcObserver.observe(document.body, { childList: true, subtree: true });
+    translateFactCheckDom();
+  } else {
+    document.addEventListener('DOMContentLoaded', () => {
+      fcObserver.observe(document.body, { childList: true, subtree: true });
+      translateFactCheckDom();
+    });
+  }
+
+  if (typeof currentUser !== 'undefined' && currentUser) {
+    processPendingFraudPenaltiesOnOwner();
+  }
+})();
