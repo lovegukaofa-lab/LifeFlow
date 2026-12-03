@@ -3790,3 +3790,148 @@ window.addEventListener('submit', function(e) {
     }
   };
 })();
+/* === 19. FACT-CHECK CONFIRMATION MODAL & ACCURATE CLOUD PENALTY SYNC === */
+(function initFactCheckBeforePenalty() {
+  const FACT_CHECK_REASONS = [
+    'รูปเก่า / ไม่ใช่ภาพถ่ายสดในขณะเรียนหรือทำภารกิจ',
+    'สถานที่หรือเวลาที่ถ่ายไม่สอดคล้องกับตารางเรียน / GPS',
+    'รูปไม่ชัดเจน / ไม่แสดงหลักฐานการเข้าเรียนหรือผลงานจริง',
+    'อื่นๆ (ระบุเหตุผลเพิ่มเติมด้านล่าง)'
+  ];
+
+  function resolveDbUrl() {
+    if (typeof FIREBASE_DB_URL === 'string' && FIREBASE_DB_URL) return FIREBASE_DB_URL;
+    return 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+  }
+
+  function toCloudKey(str) {
+    return encodeURIComponent(String(str || '').trim().toLowerCase()).replace(/\./g, '%2E');
+  }
+
+  // เปิดหน้าต่างตรวจสอบข้อเท็จจริงก่อนหักแต้มเพื่อน
+  window.reportFriendFraudPhoto = async function(friendId, logIdx) {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    if (String(friendId).toLowerCase() === String(currentUser.id).toLowerCase()) {
+      return alert('ไม่สามารถรายงานโพสต์ของตัวเองได้ครับ');
+    }
+
+    let friendData = (window.activeIgUserData && window.activeIgUserData.id === friendId)
+      ? window.activeIgUserData
+      : null;
+
+    try {
+      const res = await fetch(`${resolveDbUrl()}/users/${toCloudKey(friendId)}.json`);
+      const fresh = await res.json();
+      if (fresh) friendData = fresh;
+    } catch (e) {}
+
+    const log = friendData?.proofLogs?.[logIdx];
+    if (!friendData || !log) {
+      return alert('ไม่พบข้อมูลหลักฐานนี้บนเซิร์ฟเวอร์');
+    }
+
+    const reporters = Array.isArray(log.reports) ? log.reports : [];
+    if (reporters.some(r => String(r).startsWith(currentUser.id))) {
+      return alert('คุณได้รายงานหลักฐานนี้ไปแล้วครับ');
+    }
+
+    let modal = document.getElementById('factCheckPenaltyModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'factCheckPenaltyModal';
+      modal.className = 'ios-full-modal';
+      modal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.94);backdrop-filter:blur(4px);z-index:10006;display:flex;align-items:center;justify-content:center;padding:14px;';
+      document.body.appendChild(modal);
+    }
+
+    const reasonOptions = FACT_CHECK_REASONS.map((r, i) =>
+      `<option value="${r.replace(/"/g, '&quot;')}">${i + 1}. ${r}</option>`
+    ).join('');
+
+    modal.innerHTML = `
+      <div style="background:#0f172a;border:1.5px solid #f59e0b;border-radius:16px;width:100%;max-width:410px;max-height:88dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;color:#fff;padding:16px;box-shadow:0 20px 45px rgba(0,0,0,0.85);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <div>
+            <strong style="font-size:15px;color:#fbbf24;">ตรวจสอบข้อเท็จจริงก่อนหักแต้ม</strong>
+            <div style="font-size:11px;color:#94a3b8;">ผู้ถูกแจ้ง: <strong style="color:#fff;">${friendData.name || friendData.id}</strong> (${friendData.id})</div>
+          </div>
+          <button type="button" onclick="document.getElementById('factCheckPenaltyModal').style.display='none'" style="background:#334155;color:#fff;border:none;border-radius:8px;padding:5px 10px;font-size:11px;font-weight:bold;cursor:pointer;">ปิด</button>
+        </div>
+
+        ${log.photo
+          ? `<img src="${log.photo}" style="width:100%;max-height:220px;object-fit:contain;background:#020617;border:1px solid #1e293b;border-radius:10px;margin-bottom:10px;display:block;">`
+          : ''}
+
+        <div style="background:#020617;border:1px solid #1e293b;border-radius:10px;padding:10px;font-size:12px;margin-bottom:12px;line-height:1.45;">
+          <div><strong style="color:#34d399;">[${log.type || 'หลักฐาน'}]</strong> ${log.title || '-'}</div>
+          <div style="color:#cbd5e1;margin-top:3px;">บันทึก: ${log.note || '-'}</div>
+          <div style="color:#94a3b8;font-size:11px;margin-top:4px;">เวลา: ${log.timeStr || '-'} • ${log.gpsStatus || 'ไม่ระบุ GPS'}</div>
+          <div style="color:#fca5a5;font-size:11px;margin-top:4px;">ผลเมื่อยืนยัน: หัก <strong>-15 แต้ม</strong> และลด HP <strong>-15%</strong> ในบัญชีของเพื่อนทันที</div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:8px;font-size:12px;">
+          <div>
+            <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">1. ข้อเท็จจริงที่ตรวจพบ</label>
+            <select id="factCheckReasonSelect" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;font-size:16px;">
+              ${reasonOptions}
+            </select>
+          </div>
+          <div>
+            <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">2. รายละเอียดเพิ่มเติม (จำเป็นหากเลือก "อื่นๆ")</label>
+            <input id="factCheckDetailInput" type="text" placeholder="ระบุรายละเอียดหลักฐานที่ผิดปกติ..." style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;font-size:16px;">
+          </div>
+          <label style="display:flex;align-items:flex-start;gap:8px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.45);padding:9px 10px;border-radius:10px;cursor:pointer;margin-top:2px;">
+            <input id="factCheckConfirmChk" type="checkbox" style="accent-color:#ef4444;width:16px;height:16px;margin-top:2px;flex-shrink:0;">
+            <span style="font-size:11px;color:#fecaca;line-height:1.4;">ข้าพเจ้าได้ตรวจสอบหลักฐาน รูปภาพ และข้อมูลของโพสต์นี้แล้ว และยืนยันว่ามีการกระทำผิดกติกาจริง</span>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1.3fr;gap:8px;margin-top:4px;">
+            <button type="button" onclick="document.getElementById('factCheckPenaltyModal').style.display='none'" style="background:#1e293b;color:#cbd5e1;border:1px solid #334155;padding:10px;border-radius:10px;font-weight:bold;cursor:pointer;">ยกเลิก</button>
+            <button id="confirmFactCheckPenaltyBtn" type="button" onclick="confirmAndApplyFriendPenalty('${friendData.id}', ${logIdx})" style="background:#ef4444;color:#fff;border:none;padding:10px;border-radius:10px;font-weight:bold;cursor:pointer;">ยืนยันและหัก -15 แต้ม</button>
+          </div>
+        </div>
+      </div>
+    `;
+    modal.style.display = 'flex';
+  };
+
+  window.confirmAndApplyFriendPenalty = async function(friendId, logIdx) {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    const checked = document.getElementById('factCheckConfirmChk')?.checked;
+    const selVal = document.getElementById('factCheckReasonSelect')?.value || FACT_CHECK_REASONS[0];
+    const extra = (document.getElementById('factCheckDetailInput')?.value || '').trim();
+    const btn = document.getElementById('confirmFactCheckPenaltyBtn');
+
+    if (!checked) {
+      return alert('กรุณาติ๊กยืนยันการตรวจสอบข้อเท็จจริงก่อนกดหักแต้มครับ');
+    }
+    if (selVal.startsWith('อื่นๆ') && !extra) {
+      return alert('กรุณาระบุรายละเอียดเพิ่มเติมเมื่อเลือก "อื่นๆ" ครับ');
+    }
+
+    const finalReason = extra ? `${selVal} — ${extra}` : selVal;
+    if (btn) {
+      btn.textContent = 'กำลังบันทึก...';
+      btn.disabled = true;
+    }
+
+    try {
+      const dbUrl = resolveDbUrl();
+      const targetKey = toCloudKey(friendId);
+      const res = await fetch(`${dbUrl}/users/${targetKey}.json`);
+      const friendData = await res.json();
+
+      if (!friendData || !Array.isArray(friendData.proofLogs) || !friendData.proofLogs[logIdx]) {
+        return alert('ไม่พบข้อมูลหลักฐานนี้บนเซิร์ฟเวอร์');
+      }
+
+      const targetLog = friendData.proofLogs[logIdx];
+      if (!Array.isArray(targetLog.reports)) targetLog.reports = [];
+      const reportTag = `${currentUser.id} (${finalReason})`;
+      if (!targetLog.reports.some(r => String(r).startsWith(currentUser.id))) {
+        targetLog.reports.push(reportTag);
+      }
+
+      if (!targetLog.penalized) {
+        targetLog.penalized = true;
+        targetLog.penaltyReason = finalReason;
+        friendData.points = (Number(friendData.points) || 0) - 15
