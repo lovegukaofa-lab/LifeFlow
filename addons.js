@@ -8178,4 +8178,182 @@ window.addEventListener('submit', function(e) {
     setTimeout(() => window.renderRpgCompanionBox(), 250);
   }
 })();
+/* === 24.2 MULTI-STAGE RPG INJURY POSES & SMOKE VFX (NON-DESTRUCTIVE APPEND) === */
+(function enhanceRpgCompanionInjuryPoses() {
+  const INJURY_V2_STYLE_ID = 'addonRpgInjuryV2Styles';
+  const INJURY_V2_VFX_CLASS = 'rpg-v2-vfx-layer';
+
+  let _testHurtTimer = null;
+  let _testHurtPhase = 0; // 0 = off, 1 = impact/clutch, 2 = collapsed/knockout
+
+  function isInjEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function injTxt(th, en) {
+    return isInjEn() ? en : th;
+  }
+
+  function injectInjuryV2Styles() {
+    if (document.getElementById(INJURY_V2_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = INJURY_V2_STYLE_ID;
+    style.textContent = `
+      @keyframes rpgClutchWobble {
+        0%, 100% { transform: translate(0px, 2px) rotate(-5deg) scaleY(0.96); }
+        25% { transform: translate(-2px, 3px) rotate(-8deg) scaleY(0.94); }
+        50% { transform: translate(2px, 2px) rotate(-3deg) scaleY(0.96); }
+        75% { transform: translate(-2px, 4px) rotate(-7deg) scaleY(0.93); }
+      }
+      @keyframes rpgKnockoutFall {
+        0% { transform: translate(0px, 0px) rotate(0deg); }
+        35% { transform: translate(-6px, 6px) rotate(-35deg); }
+        70% { transform: translate(-12px, 14px) rotate(-86deg); }
+        85% { transform: translate(-12px, 12px) rotate(-80deg); }
+        100% { transform: translate(-12px, 14px) rotate(-84deg); }
+      }
+      @keyframes rpgSmokeRise {
+        0% { opacity: 0.9; transform: translateY(0px) scale(0.9); }
+        60% { opacity: 0.65; transform: translateY(-10px) scale(1.1); }
+        100% { opacity: 0; transform: translateY(-20px) scale(1.25); }
+      }
+      @keyframes rpgHitSparkFlash {
+        0%, 100% { opacity: 0.15; transform: scale(0.9); }
+        50% { opacity: 1; transform: scale(1.12); }
+      }
+      .rpg-pose-wounded {
+        transform-origin: 50% 88%;
+        animation: rpgClutchWobble 0.75s ease-in-out infinite !important;
+      }
+      .rpg-pose-knockout {
+        transform-origin: 48% 86%;
+        animation: rpgKnockoutFall 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+      }
+      .rpg-v2-smoke {
+        animation: rpgSmokeRise 1.4s ease-out infinite;
+      }
+      .rpg-v2-spark {
+        animation: rpgHitSparkFlash 0.55s ease-in-out infinite;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function buildInjuryVfxSvg(isKnockout) {
+    return `
+      <svg class="${INJURY_V2_VFX_CLASS}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" shape-rendering="crispEdges" width="100" height="100" style="position:absolute;inset:0;width:100px;height:100px;pointer-events:none;image-rendering:pixelated;z-index:2;">
+        <!-- กลุ่มควันดำแบบ Pixel ลอยขึ้น -->
+        <g class="rpg-v2-smoke">
+          <rect x="4" y="13" width="2" height="2" fill="#475569"/>
+          <rect x="5" y="11" width="2" height="2" fill="#64748b"/>
+          <rect x="18" y="14" width="2" height="2" fill="#475569"/>
+          <rect x="17" y="12" width="2" height="2" fill="#94a3b8"/>
+        </g>
+        ${!isKnockout ? `
+        <!-- ประกายกระแทกสีแดง-ส้มตอนทรุด -->
+        <g class="rpg-v2-spark">
+          <rect x="3" y="8" width="1" height="1" fill="#ef4444"/>
+          <rect x="2" y="9" width="2" height="1" fill="#f97316"/>
+          <rect x="20" y="9" width="2" height="1" fill="#ef4444"/>
+          <rect x="21" y="8" width="1" height="1" fill="#fde047"/>
+        </g>` : `
+        <!-- ดาวมึน / ควันตอนน็อค 0 HP -->
+        <g class="rpg-v2-smoke">
+          <rect x="10" y="15" width="3" height="1" fill="#cbd5e1"/>
+          <rect x="11" y="13" width="2" height="2" fill="#94a3b8"/>
+        </g>`}
+      </svg>
+    `;
+  }
+
+  window.previewRpgInjurySequence = function() {
+    if (_testHurtTimer) clearTimeout(_testHurtTimer);
+    _testHurtPhase = 1;
+    if (typeof window.renderRpgCompanionBox === 'function') window.renderRpgCompanionBox();
+
+    _testHurtTimer = setTimeout(() => {
+      _testHurtPhase = 2;
+      if (typeof window.renderRpgCompanionBox === 'function') window.renderRpgCompanionBox();
+
+      _testHurtTimer = setTimeout(() => {
+        _testHurtPhase = 0;
+        if (typeof window.renderRpgCompanionBox === 'function') window.renderRpgCompanionBox();
+      }, 2200);
+    }, 1800);
+  };
+
+  function applyEnhancedInjuryVisuals() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    injectInjuryV2Styles();
+
+    const box = document.getElementById('addonRpgCompanionBox');
+    if (!box) return;
+
+    const stage = box.querySelector('.rpg-sprite-stage');
+    const stack = box.querySelector('.rpg-char-stack');
+    if (!stage || !stack) return;
+
+    // ลบ VFX เก่าก่อนอัปเดต
+    stack.querySelectorAll('.' + INJURY_V2_VFX_CLASS).forEach((el) => el.remove());
+    stack.classList.remove('rpg-pose-wounded', 'rpg-pose-knockout');
+
+    const pts = Number(currentUser.points) || 0;
+    const hp = Math.max(0, Math.min(100, Number(currentUser.hp ?? 100)));
+
+    const isTestMode = _testHurtPhase > 0;
+    const isKnockout = _testHurtPhase === 2 || (!isTestMode && hp <= 0);
+    const isWounded = _testHurtPhase === 1 || (!isTestMode && !isKnockout && (hp <= 30 || pts <= 0));
+
+    if (isKnockout || isWounded) {
+      stage.classList.add('is-critical');
+      stack.classList.remove('rpg-anim-idle', 'rpg-anim-critical', 'rpg-anim-celebrate');
+      stack.classList.add(isKnockout ? 'rpg-pose-knockout' : 'rpg-pose-wounded');
+      stack.insertAdjacentHTML('beforeend', buildInjuryVfxSvg(isKnockout));
+
+      let bubble = stage.querySelector('.rpg-warn-bubble');
+      if (!bubble) {
+        bubble = document.createElement('div');
+        bubble.className = 'rpg-warn-bubble';
+        stage.insertBefore(bubble, stage.firstChild);
+      }
+      bubble.textContent = isKnockout
+        ? injTxt('0 HP • น็อคแล้ว!', '0 HP • KNOCKED OUT!')
+        : injTxt('บาดเจ็บ! ใกล้ติด F!', 'WOUNDED! NEAR F!');
+
+      const statusEl = box.querySelector('.rpg-injury-status');
+      if (statusEl) {
+        statusEl.textContent = isKnockout
+          ? injTxt('💀 หมดสภาพต่อสู้: ล้มนอน & ควันขึ้น (รีบทำเควสฟื้น HP!)', '💀 Knocked Out: Collapsed & Smoking (Complete quests to heal!)')
+          : injTxt('🩸 บาดเจ็บ: โอนเอนกุมแผล & ควันขึ้น', '🩸 Wounded: Staggering & Smoking');
+      }
+    }
+
+    // เพิ่มปุ่ม "ทดลองเจ็บ" ในแถวปุ่มด้านล่าง (ถ้ายังไม่มี)
+    const btnRow = box.querySelector('.rpg-action-btn')?.parentElement;
+    if (btnRow && !btnRow.querySelector('.rpg-test-hurt-btn')) {
+      const testBtn = document.createElement('button');
+      testBtn.type = 'button';
+      testBtn.className = 'rpg-action-btn rpg-test-hurt-btn';
+      testBtn.style.cssText = 'background:#3f1219;color:#fecdd3;border-color:#fb7185;';
+      testBtn.textContent = injTxt('ทดลองเจ็บ', 'Test Hurt');
+      testBtn.onclick = () => window.previewRpgInjurySequence();
+      btnRow.appendChild(testBtn);
+    }
+  }
+
+  const _prevRenderRpgBox24_2 = window.renderRpgCompanionBox;
+  window.renderRpgCompanionBox = function() {
+    const res = typeof _prevRenderRpgBox24_2 === 'function' ? _prevRenderRpgBox24_2.apply(this, arguments) : undefined;
+    applyEnhancedInjuryVisuals();
+    return res;
+  };
+
+  setTimeout(applyEnhancedInjuryVisuals, 480);
+})();
                              
