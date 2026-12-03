@@ -2018,3 +2018,23 @@ if (typeof currentUser !== 'undefined' && currentUser) {
     window.syncCloudSocialState();
   }, 600);
 }
+/* === FIX IOS & ANDROID FORM SAVE CONSISTENCY === */
+function parseLocalDateSafe(dateStr) {
+  if (!dateStr || typeof dateStr !== 'string') return new Date();
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length === 3 && !parts.some(isNaN)) {
+    return new Date(parts[0], parts[1] - 1, parts[2]);
+  }
+  return new Date(dateStr);
+}
+
+window.addEventListener('submit', function(e) {
+  const form = e.target;
+  if (!form || !form.closest('section')) return;
+  setTimeout(() => {
+    try {
+      if (typeof saveCurrentUser === 'function') saveCurrentUser();
+      if (typeof renderAll === 'function') renderAll();
+    } catch (err) {}
+  }, 120);
+}, true);
