@@ -5317,3 +5317,1032 @@ window.addEventListener('submit', function(e) {
     });
   }
 })();
+/* === 22. DAILY QUEST SYSTEM & PUBLIC SHAME BANNER (IOS SAFARI & ANDROID) === */
+(function initDailyQuestSystem() {
+  const DQ_STYLE_ID = 'dqAddonStyles';
+  const DQ_SHAME_QUOTES = {
+    th: [
+      'ไอ้ขี้แพ้! รับเควสระดับภัยพิบัติแล้วหนีหางจุกตูด ดีแต่ปากไร้ความรับผิดชอบ',
+      'ประกาศคนขี้ขลาด: กล้ารับเควสภัยพิบัติแต่ทำไม่สำเร็จ โดนริบแต้มเหลือ 0 ประจานทั้งเซิร์ฟ!',
+      'จอมอู้แห่งปี! ทิ้งเควสภัยพิบัติกลางทาง ไร้สัจจะ ไร้ความรับผิดชอบ!'
+    ],
+    en: [
+      'TOTAL LOSER! Accepted a Catastrophe Quest and chickened out. All talk, zero accountability!',
+      'PUBLIC SHAME: Failed a Catastrophe Quest! Points wiped to 0 and HP dropped to 1%.',
+      'ULTIMATE SLACKER: Abandoned a Catastrophe Quest before midnight. Zero discipline!'
+    ]
+  };
+
+  const DQ_QUEST_POOLS = {
+    easy: [
+      {
+        id: 'dq_e1',
+        thTitle: 'อ่านหนังสือทบทวนเบาๆ 30 นาที',
+        enTitle: 'Light Study Review for 30 Minutes',
+        thDesc: 'หยิบชีทเรียนหรือสรุปวิชามาอ่านทบทวนให้ครบ 30 นาที',
+        enDesc: 'Review your lecture notes or study sheets for 30 minutes.'
+      },
+      {
+        id: 'dq_e2',
+        thTitle: 'จิบน้ำสะอาดให้ครบ 2 ลิตรวันนี้',
+        enTitle: 'Drink 2 Liters of Water Today',
+        thDesc: 'ดูแลร่างกาย เติมน้ำให้ครบ 2 ลิตร (ถ่ายรูปขวดน้ำยืนยัน)',
+        enDesc: 'Stay hydrated and finish 2 liters of water (snap a photo of your bottle).'
+      },
+      {
+        id: 'dq_e3',
+        thTitle: 'จัดโต๊ะอ่านหนังสือให้เป็นระเบียบ',
+        enTitle: 'Organize Your Study Desk',
+        thDesc: 'เก็บกวาดโต๊ะเรียน/โต๊ะอ่านหนังสือให้พร้อมลุยงาน (ถ่ายรูปโต๊ะที่จัดเสร็จ)',
+        enDesc: 'Clean and organize your study desk (snap a photo of the tidy desk).'
+      }
+    ],
+    normal: [
+      {
+        id: 'dq_n1',
+        thTitle: 'อ่านหนังสือต่อเนื่อง 1 ชั่วโมงเต็ม',
+        enTitle: 'Continuous 1-Hour Study Session',
+        thDesc: 'โฟกัสอ่านหนังสือหรือทำโจทย์แบบห้ามไถโซเชียลครบ 1 ชั่วโมง',
+        enDesc: 'Focus on studying or solving problems without social media for 1 full hour.'
+      },
+      {
+        id: 'dq_n2',
+        thTitle: 'สรุปเนื้อหาวิชาที่เรียนวันนี้ 1 หน้ากระดาษ',
+        enTitle: 'Summarize Today’s Lecture (1 Full Page)',
+        thDesc: 'เขียนสรุปใจความสำคัญของวิชาที่เรียนลงสมุด/iPad ให้ครบ 1 หน้า',
+        enDesc: 'Write a 1-page summary of today’s class notes on paper or tablet.'
+      },
+      {
+        id: 'dq_n3',
+        thTitle: 'ออกกำลังกายเรียกเหงื่อ 45 นาที',
+        enTitle: '45-Minute Sweat Workout',
+        thDesc: 'เวทเทรนนิ่งหรือคาร์ดิโอให้ครบ 45 นาทีเพื่อปลุกพลังวินัย',
+        enDesc: 'Complete 45 minutes of strength training or cardio.'
+      }
+    ],
+    hard: [
+      {
+        id: 'dq_h1',
+        thTitle: 'อ่านหนังสือโหมดโฟกัสเข้มข้น 2 ชั่วโมงเต็ม',
+        enTitle: 'Deep Focus Study Session (2 Full Hours)',
+        thDesc: 'อ่านหนังสือหรือเตรียมสอบต่อเนื่อง 2 ชั่วโมงเต็มห้ามอู้เด็ดขาด',
+        enDesc: 'Study or prepare for exams intensively for 2 full hours without slacking.'
+      },
+      {
+        id: 'dq_h2',
+        thTitle: 'เคลียร์งานค้าง / การบ้านให้เสร็จ 2 ชิ้น',
+        enTitle: 'Clear 2 Pending Assignments / Tasks',
+        thDesc: 'สะสางงานค้างหรือแบบฝึกหัดให้เสร็จสมบูรณ์อย่างน้อย 2 ชิ้นวันนี้',
+        enDesc: 'Finish at least 2 pending assignments or problem sets today.'
+      },
+      {
+        id: 'dq_h3',
+        thTitle: 'ทำโจทย์เก่า / ข้อสอบย้อนหลัง 2 ชุดเต็ม',
+        enTitle: 'Complete 2 Full Past Exam Sets',
+        thDesc: 'ฝึกทำข้อสอบเก่าพร้อมตรวจเฉลยละเอียดให้ครบ 2 ชุด',
+        enDesc: 'Solve and review 2 complete past exam sets.'
+      }
+    ],
+    catastrophe: [
+      {
+        id: 'dq_c1',
+        thTitle: 'นรกแห่งวินัย: อ่านหนังสือ/เคลียร์งานหนัก 3 ชั่วโมงรวด!',
+        enTitle: 'DISCIPLINE HELL: 3-Hour Non-Stop Study / Heavy Work!',
+        thDesc: 'อ่านหนังสือหรือเคลียร์งานหนักติดต่อกัน 3 ชั่วโมงเต็ม (รับแล้วห้ามยกเลิก เดิมพันด้วยแต้มทั้งหมด!)',
+        enDesc: '3 straight hours of heavy study or work. All points & HP are on the line!'
+      },
+      {
+        id: 'dq_c2',
+        thTitle: 'ค่ายนรกเตรียมสอบ: สรุปเนื้อหาทั้งบท + ทำโจทย์ 3 ชั่วโมงเต็ม',
+        enTitle: 'EXAM BOOTCAMP: Full Chapter Summary + 3-Hour Drill',
+        thDesc: 'สรุปเนื้อหาเข้มข้นพร้อมตะลุยโจทย์ 3 ชั่วโมงเต็มก่อนเที่ยงคืน (พลาด = หมดตัว + แขวนป้ายประจาน!)',
+        enDesc: 'Complete a full chapter summary plus 3 hours of drills before midnight (Fail = Wipeout + Public Shame!)'
+      }
+    ]
+  };
+
+  const DQ_TIERS = {
+    easy: {
+      key: 'easy',
+      badgeTh: '🟢 ระดับง่าย (EASY)',
+      badgeEn: '🟢 EASY TIER',
+      color: '#10b981',
+      border: '#059669',
+      bgSoft: 'rgba(16, 185, 129, 0.14)',
+      rewardPts: 15,
+      rewardHp: 10,
+      rewardSkip: 0,
+      penPts: 10,
+      penHp: 10,
+      isCatastrophe: false
+    },
+    normal: {
+      key: 'normal',
+      badgeTh: '🟡 ระดับปานกลาง (NORMAL)',
+      badgeEn: '🟡 NORMAL TIER',
+      color: '#f59e0b',
+      border: '#d97706',
+      bgSoft: 'rgba(245, 158, 11, 0.14)',
+      rewardPts: 30,
+      rewardHp: 15,
+      rewardSkip: 0,
+      penPts: 25,
+      penHp: 20,
+      isCatastrophe: false
+    },
+    hard: {
+      key: 'hard',
+      badgeTh: '🔴 ระดับยาก (HARD)',
+      badgeEn: '🔴 HARD TIER',
+      color: '#ef4444',
+      border: '#dc2626',
+      bgSoft: 'rgba(239, 68, 68, 0.16)',
+      rewardPts: 60,
+      rewardHp: 25,
+      rewardSkip: 0,
+      penPts: 50,
+      penHp: 40,
+      isCatastrophe: false
+    },
+    catastrophe: {
+      key: 'catastrophe',
+      badgeTh: '💀 ระดับภัยพิบัติ (CATASTROPHE)',
+      badgeEn: '💀 CATASTROPHE TIER',
+      color: '#f43f5e',
+      border: '#e11d48',
+      bgSoft: 'rgba(225, 29, 72, 0.22)',
+      rewardPts: 150,
+      rewardHp: 100,
+      rewardSkip: 1,
+      penPts: 999999,
+      penHp: 99,
+      isCatastrophe: true
+    }
+  };
+
+  let _dqAutoPopupShownDate = null;
+  let _dqSubmittingProof = false;
+  let _dqCloudUsersCache = null;
+  let _dqCloudCacheTs = 0;
+
+  function isDqEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function dqTxt(th, en) {
+    return isDqEn() ? en : th;
+  }
+
+  function dqToday() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function dqEscape(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  /* --- 0. CSS เฉพาะตัวขึ้นต้นด้วย dq- / addonQuest --- */
+  function injectDqStyles() {
+    if (document.getElementById(DQ_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = DQ_STYLE_ID;
+    style.textContent = `
+      @keyframes dqPulseGlow {
+        0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.45); }
+        50% { box-shadow: 0 0 14px 2px rgba(245, 158, 11, 0.75); }
+      }
+      @keyframes dqShameFlame {
+        0%, 100% { border-color: #ef4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.45); }
+        50% { border-color: #fb7185; box-shadow: 0 0 18px rgba(225, 29, 72, 0.85); }
+      }
+      .dq-top-btn {
+        position: relative;
+        padding: 8px 10px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: linear-gradient(135deg, #1e1b4b 0%, #312e81 100%);
+        border: 1px solid #f59e0b;
+        color: #fde68a;
+        border-radius: 8px;
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .dq-top-btn.dq-has-pending {
+        animation: dqPulseGlow 2s infinite;
+      }
+      .dq-top-badge {
+        position: absolute;
+        top: -6px;
+        right: -6px;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 4px;
+        border-radius: 999px;
+        background: linear-gradient(135deg, #f59e0b, #ef4444);
+        color: #fff;
+        font-size: 10px;
+        font-weight: 900;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 2px solid #09090b;
+        box-shadow: 0 2px 6px rgba(239, 68, 68, 0.7);
+      }
+      .dq-modal-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 10020;
+        background: rgba(2, 6, 23, 0.88);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom));
+      }
+      .dq-modal-card {
+        width: 100%;
+        max-width: 440px;
+        max-height: 88dvh;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        background: #0f172a;
+        border: 1.5px solid #334155;
+        border-radius: 18px;
+        padding: 18px;
+        color: #f8fafc;
+        box-shadow: 0 22px 50px rgba(0, 0, 0, 0.85);
+      }
+      .dq-shame-banner {
+        background: linear-gradient(135deg, #450a0a 0%, #7f1d1d 50%, #450a0a 100%);
+        border: 1.5px solid #ef4444;
+        color: #fecaca;
+        border-radius: 10px;
+        padding: 8px 11px;
+        font-size: 12px;
+        font-weight: 800;
+        line-height: 1.4;
+        animation: dqShameFlame 2.2s infinite;
+        word-break: break-word;
+      }
+      .dq-shame-banner-compact {
+        background: linear-gradient(90deg, #450a0a, #881337);
+        border: 1px solid #f43f5e;
+        color: #ffe4e6;
+        border-radius: 8px;
+        padding: 5px 8px;
+        font-size: 11px;
+        font-weight: 800;
+        margin-top: 6px;
+        line-height: 1.35;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- สุ่มเควสประจำวัน (4 ระดับความยาก) --- */
+  function rollNewDailyQuestForDate(dateStr) {
+    const roll = Math.random();
+    let tierKey = 'easy';
+    if (roll < 0.35) tierKey = 'easy';
+    else if (roll < 0.70) tierKey = 'normal';
+    else if (roll < 0.90) tierKey = 'hard';
+    else tierKey = 'catastrophe';
+
+    const pool = DQ_QUEST_POOLS[tierKey];
+    const picked = pool[Math.floor(Math.random() * pool.length)];
+    const tier = DQ_TIERS[tierKey];
+
+    return {
+      id: `${picked.id}_${Date.now()}`,
+      date: dateStr,
+      tier: tierKey,
+      thTitle: picked.thTitle,
+      enTitle: picked.enTitle,
+      thDesc: picked.thDesc,
+      enDesc: picked.enDesc,
+      rewardPts: tier.rewardPts,
+      rewardHp: tier.rewardHp,
+      rewardSkip: tier.rewardSkip,
+      penPts: tier.penPts,
+      penHp: tier.penHp,
+      status: 'pending', // 'pending' | 'accepted' | 'declined' | 'completed' | 'failed'
+      completed: false,
+      acceptedAt: null,
+      completedAt: null
+    };
+  }
+
+  /* --- 5. ตรวจสอบเควสล้มเหลวข้ามวัน & บทลงโทษระดับภัยพิบัติ --- */
+  function evaluateOvernightDailyQuestPenalty() {
+    if (typeof currentUser === 'undefined' || !currentUser) return false;
+    const q = currentUser.dailyQuest;
+    if (!q || !q.date) return false;
+
+    const today = dqToday();
+    if (q.date < today && q.status === 'accepted' && !q.completed) {
+      q.status = 'failed';
+      q.failedAt = new Date().toISOString();
+
+      const tier = DQ_TIERS[q.tier] || DQ_TIERS.easy;
+
+      if (q.tier === 'catastrophe') {
+        currentUser.points = 0;
+        currentUser.hp = 1;
+        const quotePool = isDqEn() ? DQ_SHAME_QUOTES.en : DQ_SHAME_QUOTES.th;
+        const shameText = quotePool[Math.floor(Math.random() * quotePool.length)];
+        currentUser.shameBanner = shameText;
+
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+        if (typeof window.renderAll === 'function') window.renderAll();
+
+        setTimeout(() => {
+          alert(dqTxt(
+            `💀 หายนะระดับภัยพิบัติ! คุณรับเควส "${q.thTitle}" แล้วทำไม่สำเร็จก่อนเที่ยงคืน!\n• แต้มสะสมถูกริบเหลือ 0 ทันที\n• HP เหลือ 1% ทันที\n• ติดป้ายประจานบนโปรไฟล์ให้เพื่อนทุกคนเห็น จนกว่าจะพิชิตเควสใหม่สำเร็จ!`,
+            `💀 CATASTROPHE FAILURE! You failed "${q.enTitle}" before midnight!\n• Points wiped to 0\n• HP dropped to 1%\n• Public Shame Banner pinned to your profile until you clear a new quest!`
+          ));
+        }, 120);
+      } else {
+        const penPts = Number(q.penPts ?? tier.penPts) || 10;
+        const penHp = Number(q.penHp ?? tier.penHp) || 10;
+        currentUser.points = (Number(currentUser.points) || 0) - penPts;
+        if (typeof window.changeHp === 'function') {
+          window.changeHp(-penHp);
+        } else {
+          currentUser.hp = Math.max(0, Math.min(100, (Number(currentUser.hp) || 100) - penHp));
+        }
+
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+        if (typeof window.renderAll === 'function') window.renderAll();
+
+        setTimeout(() => {
+          alert(dqTxt(
+            `⚠️ เควสประจำวันล้มเหลว! คุณรับเควส "${q.thTitle}" แต่ไม่ส่งหลักฐานก่อนเที่ยงคืน\nโดนลงโทษหัก -${penPts} แต้ม และ -${penHp}% HP!`,
+            `⚠️ DAILY QUEST FAILED! You accepted "${q.enTitle}" but didn't finish before midnight.\nPenalty: -${penPts} pts & -${penHp}% HP!`
+          ));
+        }, 120);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function ensureTodayDailyQuest() {
+    if (typeof currentUser === 'undefined' || !currentUser) return null;
+    evaluateOvernightDailyQuestPenalty();
+
+    const today = dqToday();
+    if (!currentUser.dailyQuest || currentUser.dailyQuest.date !== today) {
+      currentUser.dailyQuest = rollNewDailyQuestForDate(today);
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    }
+    return currentUser.dailyQuest;
+  }
+
+  /* --- 1. ปุ่มไอคอนเควสประจำวัน (Top-Right Quest Icon) ข้าง #topRightFriendsBtn --- */
+  window.injectTopRightQuestButton = function() {
+    injectDqStyles();
+    if (typeof window.injectTopRightFriendButton === 'function') {
+      window.injectTopRightFriendButton();
+    }
+
+    const friendBtn = document.getElementById('topRightFriendsBtn');
+    const userMenu = document.getElementById('userMenu');
+    const wrapper = friendBtn?.parentElement || userMenu?.parentElement?.parentElement;
+    if (!wrapper) return;
+
+    let questBtn = document.getElementById('topRightQuestBtn');
+    if (!questBtn) {
+      questBtn = document.createElement('button');
+      questBtn.id = 'topRightQuestBtn';
+      questBtn.type = 'button';
+      questBtn.className = 'btn dq-top-btn';
+      questBtn.title = dqTxt('เควสประจำวัน (Daily Quest)', 'Daily Quest');
+      questBtn.innerHTML = `
+        <svg viewBox="0 0 24 24" style="width:18px;height:18px;">
+          <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/>
+          <polyline points="14 2 14 8 20 8"/>
+          <path d="M9 15l2 2 4-4"/>
+        </svg>
+        <span id="topRightQuestBadge" class="dq-top-badge hidden">!</span>
+      `;
+      questBtn.onclick = () => window.openDailyQuestModal(true);
+
+      if (friendBtn && friendBtn.parentElement === wrapper) {
+        wrapper.insertBefore(questBtn, friendBtn);
+      } else {
+        wrapper.insertBefore(questBtn, wrapper.firstChild);
+      }
+    }
+
+    updateTopRightQuestBadge();
+  };
+
+  window.updateTopRightQuestBadge = function() {
+    const btn = document.getElementById('topRightQuestBtn');
+    const badge = document.getElementById('topRightQuestBadge');
+    if (!btn || !badge || typeof currentUser === 'undefined' || !currentUser) return;
+
+    const q = currentUser.dailyQuest;
+    const today = dqToday();
+    const isToday = q && q.date === today;
+
+    if (!isToday || q.status === 'pending') {
+      badge.textContent = '!';
+      badge.classList.remove('hidden');
+      btn.classList.add('dq-has-pending');
+    } else if (q.status === 'accepted' && !q.completed) {
+      badge.textContent = '1';
+      badge.classList.remove('hidden');
+      btn.classList.add('dq-has-pending');
+    } else {
+      badge.classList.add('hidden');
+      btn.classList.remove('dq-has-pending');
+    }
+  };
+
+  /* --- 2, 3, 4. หน้าต่างเควสประจำวัน: สุ่ม / รับ-ปฏิเสธ / ส่งหลักฐานถ่ายรูปสด --- */
+  window.openDailyQuestModal = function(isManualOpen = false) {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    injectDqStyles();
+    const q = ensureTodayDailyQuest();
+    if (!q) return;
+
+    const today = dqToday();
+    if (!isManualOpen) {
+      if (q.status !== 'pending') return;
+      if (_dqAutoPopupShownDate === today) return;
+      _dqAutoPopupShownDate = today;
+    }
+
+    let modal = document.getElementById('addonQuestModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'addonQuestModal';
+      modal.className = 'dq-modal-backdrop';
+      document.body.appendChild(modal);
+    }
+    modal.style.display = 'flex';
+    renderDailyQuestModalBody();
+  };
+
+  window.closeDailyQuestModal = function() {
+    const modal = document.getElementById('addonQuestModal');
+    if (modal) modal.style.display = 'none';
+    updateTopRightQuestBadge();
+  };
+
+  window.renderDailyQuestModalBody = function() {
+    const modal = document.getElementById('addonQuestModal');
+    if (!modal || typeof currentUser === 'undefined' || !currentUser) return;
+
+    const q = ensureTodayDailyQuest();
+    const tier = DQ_TIERS[q.tier] || DQ_TIERS.easy;
+    const en = isDqEn();
+    const title = en ? q.enTitle : q.thTitle;
+    const desc = en ? q.enDesc : q.thDesc;
+    const tierBadge = en ? tier.badgeEn : tier.badgeTh;
+
+    const rewardSummary = tier.isCatastrophe
+      ? dqTxt('+150 แต้ม, ฟื้นฟู HP เต็ม 100% + บัตร Skip Pass 1 ใบ', '+150 pts, Full 100% HP + 1 Skip Pass')
+      : dqTxt(`+${q.rewardPts} แต้ม, +${q.rewardHp}% HP`, `+${q.rewardPts} pts, +${q.rewardHp}% HP`);
+
+    const penaltySummary = tier.isCatastrophe
+      ? dqTxt(
+          'แต้มสะสมถูกริบเหลือ 0 ทันที, HP เหลือ 1% ทันที และติดป้ายประจาน (Shame Tag) แขวนด่าบนโปรไฟล์!',
+          'Points wiped to 0, HP dropped to 1%, and Public Shame Banner pinned to your profile!'
+        )
+      : dqTxt(`-${q.penPts} แต้ม, -${q.penHp}% HP`, `-${q.penPts} pts, -${q.penHp}% HP`);
+
+    const shameNoticeHtml = currentUser.shameBanner
+      ? `<div class="dq-shame-banner" style="margin-bottom:12px;">
+          <div style="font-size:10px;text-transform:uppercase;letter-spacing:1px;color:#fda4af;margin-bottom:2px;">
+            ${dqTxt('🔥 คุณกำลังติดสถานะประจาน (SHAME TAG)', '🔥 ACTIVE PUBLIC SHAME STATUS')}
+          </div>
+          <div>"${dqEscape(currentUser.shameBanner)}"</div>
+          <div style="font-size:11px;color:#fecdd3;font-weight:500;margin-top:4px;">
+            ${dqTxt('* พิชิตเควสวันนี้ให้สำเร็จเพื่อปลดล็อกป้ายประจานนี้ออก!', '* Complete today’s quest to remove this shame banner!')}
+          </div>
+        </div>`
+      : '';
+
+    let statusSectionHtml = '';
+
+    if (q.status === 'pending') {
+      statusSectionHtml = `
+        <div style="background:rgba(245,158,11,0.12);border:1px solid #f59e0b;border-radius:10px;padding:10px;font-size:12px;color:#fde68a;margin-bottom:14px;line-height:1.45;">
+          <strong>${dqTxt('⚠️ กติกาคำท้า:', '⚠️ QUEST RULE:')}</strong>
+          ${dqTxt(
+            'กด "ปฏิเสธ" ตอนนี้จะไม่เสียแต้มใดๆ แต่หากกด "รับคำท้า" แล้วทำไม่สำเร็จก่อนเที่ยงคืน (23:59 น.) จะโดนบทลงโทษทันที!',
+            'Declining now costs 0 pts. If you ACCEPT and fail before midnight (23:59), penalties trigger immediately!'
+          )}
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1.35fr;gap:8px;">
+          <button type="button" onclick="declineTodayDailyQuest()" class="btn" style="background:#1e293b;border-color:#475569;color:#cbd5e1;padding:11px;font-weight:700;">
+            ${dqTxt('ปฏิเสธ / ไม่รับเควสนี้', 'Decline Quest')}
+          </button>
+          <button type="button" onclick="acceptTodayDailyQuest()" class="btn btn-primary" style="background:${tier.border};border-color:${tier.color};color:#fff;padding:11px;font-weight:800;">
+            ${dqTxt('⚔️ รับคำท้า / ยอมรับเควส', '⚔️ Accept Challenge')}
+          </button>
+        </div>
+      `;
+    } else if (q.status === 'accepted' && !q.completed) {
+      statusSectionHtml = `
+        <div style="background:rgba(56,189,248,0.12);border:1px solid #38bdf8;border-radius:10px;padding:10px;font-size:12px;color:#bae6fd;margin-bottom:12px;line-height:1.45;">
+          <strong>${dqTxt('⏳ กำลังทำภารกิจ (เส้นตาย 23:59 น.)', '⏳ QUEST IN PROGRESS (Deadline 23:59)')}</strong><br/>
+          ${dqTxt(
+            'เมื่อทำเสร็จแล้ว ให้พิมพ์สรุปสิ่งที่ทำอย่างน้อย 15 ตัวอักษร แล้วกดถ่ายรูปสดยืนยันหลักฐาน',
+            'Once finished, write a summary (min 15 chars) and snap a live photo proof.'
+          )}
+        </div>
+        <div style="margin-bottom:12px;">
+          <label for="dqProofSummaryInput" style="display:block;font-size:12px;color:#94a3b8;margin-bottom:5px;">
+            ${dqTxt('สรุปสิ่งที่ทำสำเร็จ (อย่างน้อย 15 ตัวอักษร) *', 'Summary of what you completed (min 15 chars) *')}
+          </label>
+          <textarea id="dqProofSummaryInput" rows="3" placeholder="${dqTxt('เช่น อ่านหนังสือบทที่ 5 จบครบตามเวลาและสรุปโน้ตเรียบร้อยแล้ว...', 'e.g. Completed Chapter 5 review and wrote full study notes...')}" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:10px;border-radius:10px;font-size:16px;resize:none;"></textarea>
+        </div>
+        <button id="dqSubmitProofBtn" type="button" onclick="completeTodayDailyQuest()" class="btn btn-ok" style="width:100%;padding:12px;font-size:14px;font-weight:800;background:#10b981;color:#020617;border:none;">
+          ${dqTxt('📸 ส่งหลักฐานสำเร็จเควส (ถ่ายรูปสด)', '📸 Submit Proof & Complete Quest')}
+        </button>
+      `;
+    } else if (q.status === 'completed' || q.completed) {
+      statusSectionHtml = `
+        <div style="background:rgba(16,185,129,0.16);border:1.5px solid #10b981;border-radius:12px;padding:14px;text-align:center;color:#6ee7b7;">
+          <div style="font-size:16px;font-weight:900;margin-bottom:4px;">
+            ${dqTxt('🏆 พิชิตเควสประจำวันนี้สำเร็จแล้ว!', '🏆 DAILY QUEST COMPLETED!')}
+          </div>
+          <div style="font-size:12px;color:#d1fae5;">
+            ${dqTxt('รับรางวัลเรียบร้อยแล้ว กลับมาสุ่มเควสใหม่ได้พรุ่งนี้!', 'Rewards claimed! Come back tomorrow for a new quest.')}
+          </div>
+        </div>
+      `;
+    } else if (q.status === 'declined') {
+      statusSectionHtml = `
+        <div style="background:#1e293b;border:1px solid #334155;border-radius:12px;padding:14px;text-align:center;color:#94a3b8;">
+          <div style="font-size:14px;font-weight:800;color:#e2e8f0;margin-bottom:4px;">
+            ${dqTxt('ปฏิเสธเควสของวันนี้แล้ว', 'Today’s Quest Declined')}
+          </div>
+          <div style="font-size:12px;">
+            ${dqTxt('ไม่เสียแต้มและไม่เสีย HP กลับมาสุ่มเควสใหม่ได้ในวันพรุ่งนี้', 'No points or HP lost. Come back tomorrow for a new roll!')}
+          </div>
+        </div>
+      `;
+    } else if (q.status === 'failed') {
+      statusSectionHtml = `
+        <div style="background:rgba(239,68,68,0.18);border:1.5px solid #ef4444;border-radius:12px;padding:14px;text-align:center;color:#fca5a5;">
+          <div style="font-size:15px;font-weight:900;margin-bottom:4px;">
+            ${dqTxt('💀 เควสล้มเหลวและโดนลงโทษแล้ว', '💀 QUEST FAILED & PENALIZED')}
+          </div>
+          <div style="font-size:12px;">
+            ${dqTxt('รับผิดชอบผลของการกระทำ และเตรียมแก้มือในวันพรุ่งนี้!', 'Own your mistake and redeem yourself tomorrow!')}
+          </div>
+        </div>
+      `;
+    }
+
+    modal.innerHTML = `
+      <div class="dq-modal-card" style="border-color:${tier.border};">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+          <div>
+            <div style="font-size:11px;font-weight:800;letter-spacing:1px;color:#f59e0b;">
+              ${dqTxt('DAILY QUEST BOARD • เควสประจำวัน', 'DAILY QUEST BOARD')}
+            </div>
+            <div style="font-size:11px;color:#94a3b8;">${dqEscape(q.date)}</div>
+          </div>
+          <button type="button" onclick="closeDailyQuestModal()" class="btn btn-danger btn-sm">
+            ${dqTxt('ปิด', 'Close')}
+          </button>
+        </div>
+
+        ${shameNoticeHtml}
+
+        <div style="background:${tier.bgSoft};border:1.5px solid ${tier.border};border-radius:14px;padding:14px;margin-bottom:14px;">
+          <div style="display:inline-block;background:#020617;border:1px solid ${tier.color};color:${tier.color};font-size:11px;font-weight:900;padding:3px 10px;border-radius:999px;margin-bottom:8px;">
+            ${tierBadge}
+          </div>
+          <div style="font-size:16px;font-weight:800;color:#fff;line-height:1.35;margin-bottom:6px;">
+            ${dqEscape(title)}
+          </div>
+          <div style="font-size:12.5px;color:#cbd5e1;line-height:1.45;margin-bottom:12px;">
+            ${dqEscape(desc)}
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr;gap:6px;font-size:12px;">
+            <div style="background:rgba(2,6,23,0.75);border:1px solid rgba(16,185,129,0.45);border-radius:8px;padding:8px 10px;color:#6ee7b7;">
+              <strong>${dqTxt('🎁 รางวัลเมื่อสำเร็จ:', '🎁 Reward:')}</strong> ${rewardSummary}
+            </div>
+            <div style="background:rgba(2,6,23,0.75);border:1px solid rgba(239,68,68,0.55);border-radius:8px;padding:8px 10px;color:#fca5a5;">
+              <strong>${dqTxt('☠️ บทลงโทษหากรับแล้วไม่ทำ:', '☠️ Failure Penalty:')}</strong> ${penaltySummary}
+            </div>
+          </div>
+        </div>
+
+        ${statusSectionHtml}
+      </div>
+    `;
+  };
+
+  /* --- 3. ปุ่มปฏิเสธ & ปุ่มรับคำท้า --- */
+  window.declineTodayDailyQuest = function() {
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.dailyQuest) return;
+    currentUser.dailyQuest.status = 'declined';
+    currentUser.dailyQuest.declinedAt = new Date().toISOString();
+    if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    updateTopRightQuestBadge();
+    closeDailyQuestModal();
+    if (typeof window.showIosInAppBanner === 'function') {
+      window.showIosInAppBanner(
+        dqTxt('ปฏิเสธเควสประจำวันแล้ว', 'Daily Quest Declined'),
+        dqTxt('ไม่เสียแต้มและไม่เสีย HP กลับมาลุ้นใหม่พรุ่งนี้!', '0 pts and 0 HP lost. Come back tomorrow!')
+      );
+    }
+  };
+
+  window.acceptTodayDailyQuest = function() {
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.dailyQuest) return;
+    const q = currentUser.dailyQuest;
+    if (q.tier === 'catastrophe') {
+      const ok = confirm(dqTxt(
+        '💀 คำเตือนระดับภัยพิบัติ!\nหากรับเควสนี้แล้วทำไม่สำเร็จก่อนเที่ยงคืน (23:59 น.) แต้มทั้งหมดจะเหลือ 0, HP เหลือ 1% และโดนแขวนป้ายประจานบนโปรไฟล์ให้เพื่อนทุกคนเห็น!\n\nยืนยันจะรับคำท้าหรือไม่?',
+        '💀 CATASTROPHE WARNING!\nIf you fail before midnight (23:59), your points drop to 0, HP drops to 1%, and a Public Shame Banner is pinned to your profile!\n\nAccept this challenge?'
+      ));
+      if (!ok) return;
+    }
+
+    q.status = 'accepted';
+    q.acceptedAt = new Date().toISOString();
+    if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    updateTopRightQuestBadge();
+    renderDailyQuestModalBody();
+  };
+
+  /* --- 4. ส่งหลักฐานเพื่อสำเร็จเควส (บังคับพิมพ์ >= 15 ตัวอักษร + ถ่ายรูปสด) --- */
+  window.completeTodayDailyQuest = async function() {
+    if (_dqSubmittingProof) return;
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.dailyQuest) return;
+
+    const q = currentUser.dailyQuest;
+    if (q.status !== 'accepted' || q.completed) return;
+
+    const summaryEl = document.getElementById('dqProofSummaryInput');
+    const summaryText = (summaryEl?.value || '').trim();
+    if (summaryText.length < 15) {
+      alert(dqTxt(
+        'กรุณาพิมพ์สรุปสิ่งที่ทำอย่างน้อย 15 ตัวอักษรเพื่อยืนยันหลักฐานครับ!',
+        'Please write a completion summary of at least 15 characters!'
+      ));
+      summaryEl?.focus();
+      return;
+    }
+
+    if (/^(.)\1{6,}$/.test(summaryText.replace(/\s/g, ''))) {
+      alert(dqTxt(
+        'ระบบตรวจพบการพิมพ์ข้อความซ้ำมั่วๆ กรุณาพิมพ์สรุปผลลัพธ์จริงครับ!',
+        'Spam/repeated characters detected. Please write a genuine summary!'
+      ));
+      return;
+    }
+
+    const btn = document.getElementById('dqSubmitProofBtn');
+    _dqSubmittingProof = true;
+    if (btn) btn.disabled = true;
+
+    try {
+      const stampLabel = isDqEn() ? `Quest: ${q.enTitle}` : `เควส: ${q.thTitle}`;
+      let photoUrl = '';
+      if (typeof window.captureLivePhotoWithStamp === 'function') {
+        photoUrl = await window.captureLivePhotoWithStamp(stampLabel);
+      } else {
+        throw new Error(dqTxt('ไม่พบระบบถ่ายรูปสด', 'Live camera module unavailable'));
+      }
+
+      const tier = DQ_TIERS[q.tier] || DQ_TIERS.easy;
+      q.completed = true;
+      q.status = 'completed';
+      q.completedAt = new Date().toISOString();
+      q.proofNote = summaryText;
+
+      // มอบรางวัลตามระดับความยาก
+      currentUser.points = (Number(currentUser.points) || 0) + (Number(q.rewardPts) || tier.rewardPts);
+      if (tier.isCatastrophe) {
+        currentUser.hp = 100;
+        if (!currentUser.inv) currentUser.inv = { skip: 0, freeze: 0 };
+        currentUser.inv.skip = (Number(currentUser.inv.skip) || 0) + 1;
+      } else if (typeof window.changeHp === 'function') {
+        window.changeHp(Number(q.rewardHp) || tier.rewardHp);
+      } else {
+        currentUser.hp = Math.min(100, (Number(currentUser.hp) || 0) + (Number(q.rewardHp) || tier.rewardHp));
+      }
+
+      // ปลดล็อกป้ายประจาน (ถ้ามี)
+      const clearedShame = !!currentUser.shameBanner;
+      if (clearedShame) {
+        currentUser.shameBanner = '';
+      }
+
+      // บันทึกรูปลง proofLogs (IG Grid)
+      if (!Array.isArray(currentUser.proofLogs)) currentUser.proofLogs = [];
+      currentUser.proofLogs.unshift({
+        id: 'pf_dq_' + Date.now(),
+        type: dqTxt('เควสประจำวัน', 'Daily Quest'),
+        title: isDqEn() ? q.enTitle : q.thTitle,
+        note: summaryText,
+        photo: photoUrl,
+        gpsStatus: dqTxt('ยืนยันภาพถ่ายสด (Daily Quest)', 'Live Photo Verified (Daily Quest)'),
+        pts: Number(q.rewardPts) || tier.rewardPts,
+        reports: [],
+        penalized: false,
+        timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+      });
+      if (currentUser.proofLogs.length > 9) {
+        currentUser.proofLogs = currentUser.proofLogs.slice(0, 9);
+      }
+
+      if (typeof window.fireConfetti === 'function') window.fireConfetti();
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+
+      updateTopRightQuestBadge();
+      renderDailyQuestModalBody();
+
+      const bonusMsg = tier.isCatastrophe
+        ? dqTxt(' + ฟื้นฟู HP 100% + บัตร Skip Pass 1 ใบ!', ' + Full 100% HP + 1 Skip Pass!')
+        : dqTxt(` +${q.rewardHp}% HP!`, ` +${q.rewardHp}% HP!`);
+      const shameClearedMsg = clearedShame
+        ? dqTxt('\n🔓 ปลดล็อกป้ายประจานออกจากโปรไฟล์เรียบร้อยแล้ว!', '\n🔓 Public Shame Banner removed from your profile!')
+        : '';
+
+      alert(dqTxt(
+        `🎉 สำเร็จเควสประจำวัน! รับ +${q.rewardPts} แต้ม${bonusMsg}${shameClearedMsg}`,
+        `🎉 Daily Quest Completed! Earned +${q.rewardPts} pts${bonusMsg}${shameClearedMsg}`
+      ));
+    } catch (err) {
+      alert(dqTxt(
+        `ยกเลิกการส่งหลักฐาน: ${err} (ต้องถ่ายรูปสดยืนยันเท่านั้นจึงจะสำเร็จเควส)`,
+        `Submission cancelled: ${err} (Live photo proof is required to complete the quest)`
+      ));
+    } finally {
+      _dqSubmittingProof = false;
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  /* --- 5. แสดงป้ายประจานสีแดงเพลิงทั้ง 4 จุดสำคัญ + ดึงข้อมูลเพื่อนจาก Firebase --- */
+  function buildShameBannerHtml(shameText, compact = false) {
+    if (!shameText || !String(shameText).trim()) return '';
+    const titleLabel = dqTxt('💀 ป้ายประจานความล้มเหลว:', '💀 PUBLIC SHAME TAG:');
+    if (compact) {
+      return `<div class="dq-shame-banner-compact">🔥 ${titleLabel} "${dqEscape(shameText)}"</div>`;
+    }
+    return `
+      <div class="dq-shame-banner addonQuestShameBox" style="width:100%;margin-bottom:10px;">
+        <div style="font-size:10px;letter-spacing:0.8px;color:#fda4af;margin-bottom:2px;">🔥 ${titleLabel}</div>
+        <div>"${dqEscape(shameText)}"</div>
+      </div>
+    `;
+  }
+
+  function injectShameIntoDashboard() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    const headerBox = document.getElementById('bioMiniHeader');
+    if (!headerBox || !headerBox.parentNode) return;
+
+    const existing = document.getElementById('addonQuestDashShame');
+    const shame = String(currentUser.shameBanner || '').trim();
+
+    if (!shame) {
+      if (existing) existing.remove();
+      return;
+    }
+
+    let box = existing;
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'addonQuestDashShame';
+      box.style.cssText = 'width:100%;grid-column:1/-1;box-sizing:border-box;';
+    }
+    box.innerHTML = buildShameBannerHtml(shame, false);
+
+    if (box.parentNode !== headerBox.parentNode || box.nextSibling !== headerBox) {
+      headerBox.parentNode.insertBefore(box, headerBox);
+    }
+  }
+
+  function injectShameIntoBioModal() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    const modal = document.getElementById('bioProfileModal');
+    if (!modal || modal.style.display === 'none') return;
+
+    const card = modal.firstElementChild;
+    if (!card) return;
+    card.querySelectorAll('.addonQuestBioShame').forEach((el) => el.remove());
+
+    const shame = String(currentUser.shameBanner || '').trim();
+    if (!shame) return;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'addonQuestBioShame';
+    wrap.style.marginTop = '10px';
+    wrap.innerHTML = buildShameBannerHtml(shame, false);
+
+    const headerCenter = card.querySelector('div[style*="text-align:center"]');
+    if (headerCenter && headerCenter.nextSibling) {
+      card.insertBefore(wrap, headerCenter.nextSibling);
+    } else {
+      card.insertBefore(wrap, card.firstChild);
+    }
+  }
+
+  function injectShameIntoIgCatalog() {
+    const modal = document.getElementById('igCatalogModal');
+    const u = window.activeIgUserData || (typeof currentUser !== 'undefined' ? currentUser : null);
+    if (!modal || modal.style.display === 'none' || !u) return;
+
+    modal.querySelectorAll('.addonQuestIgShame').forEach((el) => el.remove());
+    const shame = String(u.shameBanner || '').trim();
+    if (!shame) return;
+
+    const profileBlock = modal.querySelector('div[style*="max-width:480px"]');
+    if (!profileBlock) return;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'addonQuestIgShame';
+    wrap.innerHTML = buildShameBannerHtml(shame, false);
+    profileBlock.insertBefore(wrap, profileBlock.firstChild);
+  }
+
+  async function fetchCloudUsersMapCached() {
+    const now = Date.now();
+    if (_dqCloudUsersCache && now - _dqCloudCacheTs < 12000) {
+      return _dqCloudUsersCache;
+    }
+    if (typeof FIREBASE_DB_URL === 'undefined') return {};
+    try {
+      const res = await fetch(`${FIREBASE_DB_URL}/users.json`);
+      const data = await res.json();
+      if (data && typeof data === 'object') {
+        _dqCloudUsersCache = data;
+        _dqCloudCacheTs = now;
+        return data;
+      }
+    } catch (e) {}
+    return _dqCloudUsersCache || {};
+  }
+
+  async function injectShameIntoLeaderboard() {
+    const container = document.getElementById('cloudLeaderboardContainer');
+    if (!container || typeof currentUser === 'undefined' || !currentUser) return;
+
+    const cloudUsers = await fetchCloudUsersMapCached();
+    const allUsersList = Object.values(cloudUsers || {});
+    const cards = Array.from(container.children);
+
+    cards.forEach((card) => {
+      card.querySelectorAll('.addonQuestLbShame').forEach((el) => el.remove());
+      const txt = card.textContent || '';
+      let matchedShame = '';
+
+      if (txt.includes('คุณ') || txt.includes('(You)')) {
+        matchedShame = String(currentUser.shameBanner || '').trim();
+      } else {
+        const idMatch = txt.match(/ID:\s*([^\s•]+)/);
+        const targetId = idMatch ? idMatch[1].trim() : '';
+        if (targetId) {
+          const foundUser = allUsersList.find((u) => String(u?.id || '').trim() === targetId);
+          matchedShame = String(foundUser?.shameBanner || '').trim();
+        }
+      }
+
+      if (matchedShame) {
+        const wrap = document.createElement('div');
+        wrap.className = 'addonQuestLbShame';
+        wrap.innerHTML = buildShameBannerHtml(matchedShame, true);
+        card.appendChild(wrap);
+      }
+    });
+  }
+
+  /* --- Extend / Wrap ฟังก์ชันเดิมโดยไม่แก้ไขโค้ดเก่า --- */
+  const _prevBootApp22 = window.bootApp;
+  window.bootApp = function(user) {
+    const res = typeof _prevBootApp22 === 'function' ? _prevBootApp22.apply(this, arguments) : undefined;
+    setTimeout(() => {
+      ensureTodayDailyQuest();
+      window.injectTopRightQuestButton();
+      injectShameIntoDashboard();
+      window.openDailyQuestModal(false);
+    }, 280);
+    return res;
+  };
+
+  const _prevRenderDashboard22 = window.renderDashboard;
+  window.renderDashboard = function() {
+    const res = typeof _prevRenderDashboard22 === 'function' ? _prevRenderDashboard22.apply(this, arguments) : undefined;
+    injectShameIntoDashboard();
+    updateTopRightQuestBadge();
+    return res;
+  };
+
+  const _prevOpenBioModal22 = window.openBioModal;
+  window.openBioModal = function() {
+    const res = typeof _prevOpenBioModal22 === 'function' ? _prevOpenBioModal22.apply(this, arguments) : undefined;
+    injectShameIntoBioModal();
+    return res;
+  };
+
+  const _prevRenderIgCatalogBody22 = window.renderIgCatalogBody;
+  window.renderIgCatalogBody = function() {
+    const res = typeof _prevRenderIgCatalogBody22 === 'function' ? _prevRenderIgCatalogBody22.apply(this, arguments) : undefined;
+    injectShameIntoIgCatalog();
+    return res;
+  };
+
+  const _prevRenderFriendsModalContent22 = window.renderFriendsModalContent;
+  window.renderFriendsModalContent = async function() {
+    const res = typeof _prevRenderFriendsModalContent22 === 'function'
+      ? await _prevRenderFriendsModalContent22.apply(this, arguments)
+      : undefined;
+    await injectShameIntoLeaderboard();
+    return res;
+  };
+
+  const _prevSyncCloudSocialState22 = window.syncCloudSocialState;
+  window.syncCloudSocialState = async function() {
+    evaluateOvernightDailyQuestPenalty();
+    const res = typeof _prevSyncCloudSocialState22 === 'function'
+      ? await _prevSyncCloudSocialState22.apply(this, arguments)
+      : undefined;
+    _dqCloudCacheTs = 0;
+    updateTopRightQuestBadge();
+    return res;
+  };
+
+  const _prevSaveCurrentUser22 = window.saveCurrentUser;
+  window.saveCurrentUser = function() {
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      if (currentUser.dailyQuest === undefined) currentUser.dailyQuest = null;
+      if (currentUser.shameBanner === undefined) currentUser.shameBanner = '';
+    }
+    return typeof _prevSaveCurrentUser22 === 'function'
+      ? _prevSaveCurrentUser22.apply(this, arguments)
+      : undefined;
+  };
+
+  const _prevRenderAll22 = window.renderAll;
+  window.renderAll = function() {
+    const res = typeof _prevRenderAll22 === 'function' ? _prevRenderAll22.apply(this, arguments) : undefined;
+    window.injectTopRightQuestButton();
+    injectShameIntoDashboard();
+    injectShameIntoBioModal();
+    injectShameIntoIgCatalog();
+    return res;
+  };
+
+  /* --- รองรับการสลับภาษา TH / EN ร่วมกับ Section 16 --- */
+  const _prevToggleAddonForceLang22 = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function() {
+    const res = typeof _prevToggleAddonForceLang22 === 'function'
+      ? _prevToggleAddonForceLang22.apply(this, arguments)
+      : undefined;
+    const modal = document.getElementById('addonQuestModal');
+    if (modal && modal.style.display === 'flex') {
+      renderDailyQuestModalBody();
+    }
+    injectShameIntoDashboard();
+    injectShameIntoBioModal();
+    injectShameIntoIgCatalog();
+    injectShameIntoLeaderboard();
+    return res;
+  };
+
+  /* --- เริ่มทำงานเมื่อโหลดสคริปต์ (รองรับกรณี bootApp ทำงานไปแล้วก่อนโหลด Add-on) --- */
+  function startDailyQuestAddon() {
+    injectDqStyles();
+    window.injectTopRightQuestButton();
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      ensureTodayDailyQuest();
+      injectShameIntoDashboard();
+      updateTopRightQuestBadge();
+      setTimeout(() => window.openDailyQuestModal(false), 320);
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startDailyQuestAddon);
+  } else {
+    startDailyQuestAddon();
+  }
+})();
