@@ -1633,3 +1633,259 @@ window.renderFriendsModalContent = async function() {
 
 if (currentUser) renderAll();
              
+/* === 10. ระบบแจ้งเตือนแถบระบบ + หน้าตั้งค่าระดับคำพูด 3 โหมด (หยาบ / แรง / พูดดี) === */
+
+const VOICE_TONE_PRESETS = {
+  HARSH: {
+    label: '1. โหมดหยาบ (ด่าปลุกจัดเต็ม)',
+    desc: 'ใช้คำแรง กู/มึง ปลุกให้ตื่นตัวทันที',
+    preMsg: (name, diff, start) => `เฮ้ย! วิชา ${name} จะเริ่มในอีก ${diff} นาที (${start} น.) มึงไปเรียนได้ยัง ชักช้าเดี๋ยวสายนะเว้ย!`,
+    nowMsg: (name, start) => `ถึงเวลาเรียน ${name} (${start} น.) แล้วโว้ย! รีบเข้าห้องแล้วกดถ่ายรูปเช็กชื่อด่วน เดี๋ยวติดเอฟ!`,
+    samples: [
+      'เฮ้ย! มึงไปเรียนได้ยัง ชักช้าเดี๋ยวสายนะเว้ย ระวังติดเอฟ!',
+      'ตื่นได้แล้วโว้ย! ใกล้ถึงเวลาเรียนแล้ว อย่ามัวแต่นอนอืด!',
+      'จะสายแล้ว! รีบออกจากหอไปเรียนเดี๋ยวนี้ ไม่งั้นโดนหักแต้มแน่!'
+    ]
+  },
+  STRICT: {
+    label: '2. โหมดพูดแรง (จริงจัง ไม่หยาบ)',
+    desc: 'เตือนตรงๆ กดดันให้รีบไป แต่ไม่มีคำหยาบ',
+    preMsg: (name, diff, start) => `ใกล้ถึงเวลาเรียน ${name} ในอีก ${diff} นาที (${start} น.) แล้วนะ รีบเตรียมตัวออกจากหอได้แล้ว เดี๋ยวจะสาย!`,
+    nowMsg: (name, start) => `ถึงเวลาเรียนวิชา ${name} (${start} น.) แล้ว! อย่ามัวแต่ชักช้า รีบเข้าห้องเรียนและกดเช็กชื่อทันที!`,
+    samples: [
+      'จะสายแล้วนะ! ใกล้ถึงเวลาเรียนแล้ว รีบออกจากหอไปเรียนได้แล้ว อย่ามัวแต่ชักช้า!',
+      'หมดเวลาเล่นแล้ว! ถึงเวลาต้องไปเข้าเรียนและทำตามแผนที่วางไว้แล้วนะ!',
+      'อย่าผลัดวันประกันพรุ่ง รีบไปเข้าเรียนเดี๋ยวนี้ ก่อนโควตาขาดเรียนจะหมด!'
+    ]
+  },
+  POLITE: {
+    label: '3. โหมดพูดดี (สุภาพ ให้กำลังใจ)',
+    desc: 'เตือนแบบนุ่มนวล สุภาพ เป็นมิตร',
+    preMsg: (name, diff, start) => `อีก ${diff} นาที จะถึงเวลาเรียนวิชา ${name} (${start} น.) แล้วครับ เตรียมตัวออกเดินทางไปเรียนกันเถอะครับ`,
+    nowMsg: (name, start) => `ถึงเวลาเรียนวิชา ${name} (${start} น.) แล้วครับ ขอให้ตั้งใจเรียนและอย่าลืมกดเช็กชื่อนะครับ สู้ๆ ครับ!`,
+    samples: [
+      'ใกล้ถึงเวลาเข้าเรียนแล้วครับ เตรียมตัวออกเดินทางไปเรียนกันเถอะ สู้ๆ นะครับ!',
+      'ได้เวลาเรียนแล้วครับ ขอให้วันนี้เป็นการเรียนที่ราบรื่น อย่าลืมเช็กชื่อนะครับ',
+      'แวะมาเตือนเบาๆ ครับว่าใกล้ถึงเวลาเรียนแล้ว รีบเดินทางอย่างปลอดภัยนะครับ'
+    ]
+  }
+};
+
+function getCurrentVoiceToneKey() {
+  const t = currentUser?.roastTone;
+  return VOICE_TONE_PRESETS[t] ? t : 'HARSH';
+}
+
+// 10.1 สั่งพูดเสียงภาษาไทยตามโหมดที่เลือก + สั่นมือถือ
+window.speakRoastAlert = function(customMsg) {
+  const toneKey = getCurrentVoiceToneKey();
+  const preset = VOICE_TONE_PRESETS[toneKey];
+  const textToSpeak = customMsg || preset.samples[Math.floor(Math.random() * preset.samples.length)];
+
+  if (navigator.vibrate) {
+    navigator.vibrate(toneKey === 'POLITE' ? [200, 100, 200] : [400, 150, 400, 150, 600]);
+  }
+
+  try {
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(textToSpeak);
+      utter.lang = 'th-TH';
+      utter.rate = toneKey === 'POLITE' ? 1.0 : 1.08;
+      utter.pitch = toneKey === 'POLITE' ? 1.05 : 1.0;
+      utter.volume = 1.0;
+      window.speechSynthesis.speak(utter);
+    }
+  } catch (e) {}
+  return textToSpeak;
+};
+
+// 10.2 ส่งแจ้งเตือนขึ้นแถบ Notification ด้านบนของมือถือ
+window.pushSystemRoastNotification = async function(titleText, bodyText) {
+  const spokenText = speakRoastAlert(bodyText);
+
+  if (!('Notification' in window)) return;
+  if (Notification.permission === 'default') {
+    await Notification.requestPermission();
+  }
+  if (Notification.permission !== 'granted') return;
+
+  const options = {
+    body: spokenText,
+    icon: './logo.png',
+    badge: './logo.png',
+    vibrate: [400, 150, 400, 150, 600],
+    tag: 'lifeflow-class-roast-' + Date.now(),
+    renotify: true,
+    requireInteraction: true
+  };
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      if (reg && reg.showNotification) {
+        await reg.showNotification(titleText, options);
+        return;
+      }
+    }
+    new Notification(titleText, options);
+  } catch (e) {
+    try { new Notification(titleText, options); } catch (err) {}
+  }
+};
+
+// 10.3 หน้าต่างตั้งค่าแจ้งเตือน & ระดับคำพูด (Alert Settings Modal)
+window.openAlertSettingsModal = function() {
+  let modal = document.getElementById('alertSettingsModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'alertSettingsModal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.92);z-index:10002;display:flex;align-items:center;justify-content:center;padding:16px;';
+    document.body.appendChild(modal);
+  }
+
+  const currentTone = getCurrentVoiceToneKey();
+  const permGranted = ('Notification' in window) && Notification.permission === 'granted';
+
+  const optionsHtml = Object.entries(VOICE_TONE_PRESETS).map(([key, item]) => {
+    const isSelected = currentTone === key;
+    const borderCol = isSelected ? '#10b981' : '#1e293b';
+    const bgCol = isSelected ? 'rgba(16,185,129,0.12)' : '#020617';
+    return `
+      <label onclick="selectVoiceTone('${key}')" style="display:block;background:${bgCol};border:1.5px solid ${borderCol};border-radius:12px;padding:11px 12px;margin-bottom:8px;cursor:pointer;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <strong style="font-size:13px;color:${isSelected ? '#34d399' : '#fff'};">${item.label}</strong>
+          <input type="radio" name="roastToneRadio" ${isSelected ? 'checked' : ''} style="accent-color:#10b981;width:16px;height:16px;">
+        </div>
+        <div style="font-size:11px;color:#94a3b8;margin-top:3px;">${item.desc}</div>
+        <div style="font-size:11px;color:#cbd5e1;background:#0f172a;padding:6px 8px;border-radius:6px;margin-top:6px;border-left:3px solid ${isSelected ? '#10b981' : '#475569'};">
+          "${item.samples[0]}"
+        </div>
+      </label>
+    `;
+  }).join('');
+
+  modal.innerHTML = `
+    <div style="background:#0f172a;border:1px solid #334155;border-radius:16px;width:100%;max-width:400px;padding:18px;color:#fff;position:relative;max-height:90vh;overflow-y:auto;">
+      <button onclick="document.getElementById('alertSettingsModal').style.display='none'" style="position:absolute;top:14px;right:14px;background:#ef4444;color:#fff;border:none;border-radius:8px;padding:5px 10px;font-weight:bold;cursor:pointer;">ปิด</button>
+      <h3 style="margin:0 0 4px;font-size:16px;color:#38bdf8;">ตั้งค่าเสียงเตือน & ระดับคำพูด</h3>
+      <p style="margin:0 0 12px;font-size:11px;color:#94a3b8;">เลือกระดับความโหดของเสียงพูดและข้อความแจ้งเตือนเข้าเรียน</p>
+
+      ${optionsHtml}
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;">
+        <button type="button" onclick="testSelectedVoiceTone()" style="background:#10b981;color:#020617;font-weight:bold;border:none;padding:10px;border-radius:10px;cursor:pointer;font-size:12px;">
+          ทดสอบเสียง & แถบเตือน
+        </button>
+        <button type="button" onclick="document.getElementById('alertSettingsModal').style.display='none'" style="background:#1e293b;color:#fff;font-weight:bold;border:1px solid #334155;padding:10px;border-radius:10px;cursor:pointer;font-size:12px;">
+          บันทึกและปิด
+        </button>
+      </div>
+      ${!permGranted ? `<div style="font-size:11px;color:#fca5a5;margin-top:8px;text-align:center;">* กดปุ่ม "ทดสอบเสียง & แถบเตือน" เพื่อกดอนุญาตให้เด้งขึ้นแถบด้านบนมือถือ</div>` : ''}
+    </div>
+  `;
+  modal.style.display = 'flex';
+};
+
+window.selectVoiceTone = function(toneKey) {
+  if (!VOICE_TONE_PRESETS[toneKey]) return;
+  currentUser.roastTone = toneKey;
+  saveCurrentUser();
+  renderAll();
+  openAlertSettingsModal(); // รีเฟรชกรอบสีเขียวให้ตรงตัวเลือกใหม่
+};
+
+window.testSelectedVoiceTone = async function() {
+  if ('Notification' in window && Notification.permission !== 'granted') {
+    const p = await Notification.requestPermission();
+    if (p !== 'granted') {
+      alert('กรุณากด "อนุญาต (Allow)" การแจ้งเตือนในเบราว์เซอร์ก่อนครับ');
+    }
+  }
+  const toneKey = getCurrentVoiceToneKey();
+  const preset = VOICE_TONE_PRESETS[toneKey];
+  pushSystemRoastNotification(`LifeFlow • ${preset.label}`, preset.samples[0]);
+};
+
+// 10.4 เช็กเวลาเข้าเรียนอัตโนมัติทุก 30 วินาที ตามโหมดคำพูดที่เลือกไว้
+window.notifiedRoastKeys = JSON.parse(localStorage.getItem('lf_roast_notified') || '{}');
+
+function checkUpcomingClassRoast() {
+  if (!currentUser || !Array.isArray(currentUser.items)) return;
+  const now = new Date();
+  const today = todayStr();
+  const dow = now.getDay();
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+
+  const toneKey = getCurrentVoiceToneKey();
+  const preset = VOICE_TONE_PRESETS[toneKey];
+
+  currentUser.items.forEach(it => {
+    if (it.type !== 'class') return;
+    if (it.lastCheckedDate === today) return;
+
+    const isTodayClass = (it.date === today) || (it.days && it.days.includes(dow));
+    if (!isTodayClass) return;
+
+    const startMins = timeToMins(it.start);
+    const diff = startMins - nowMins;
+
+    // ก่อนเริ่มเรียน 15-20 นาที
+    const keyPre = `${today}_${it.id}_pre`;
+    if (diff <= 20 && diff >= 15 && !window.notifiedRoastKeys[keyPre]) {
+      window.notifiedRoastKeys[keyPre] = true;
+      localStorage.setItem('lf_roast_notified', JSON.stringify(window.notifiedRoastKeys));
+      pushSystemRoastNotification(`LifeFlow • ใกล้เข้าเรียน ${it.name}`, preset.preMsg(it.name, diff, it.start));
+    }
+
+    // ถึงเวลาเริ่มเรียน
+    const keyNow = `${today}_${it.id}_now`;
+    if (diff <= 0 && diff >= -5 && !window.notifiedRoastKeys[keyNow]) {
+      window.notifiedRoastKeys[keyNow] = true;
+      localStorage.setItem('lf_roast_notified', JSON.stringify(window.notifiedRoastKeys));
+      pushSystemRoastNotification(`LifeFlow • ถึงเวลาเรียน ${it.name}`, preset.nowMsg(it.name, it.start));
+    }
+  });
+}
+
+setInterval(checkUpcomingClassRoast, 30000);
+
+// 10.5 เพิ่มปุ่มตั้งค่าเสียงเตือนในหน้าหลัก และในเมนูบัญชีมุมขวาบน
+const _origRenderDashboardRoast = window.renderDashboard;
+window.renderDashboard = function() {
+  if (_origRenderDashboardRoast) _origRenderDashboardRoast();
+  const widgetBox = document.getElementById('addonWidgetBox');
+  if (!widgetBox || document.getElementById('roastSettingsQuickBtn')) return;
+
+  const toneKey = getCurrentVoiceToneKey();
+  const shortNames = { HARSH: 'โหมดหยาบ', STRICT: 'โหมดพูดแรง', POLITE: 'โหมดพูดดี' };
+
+  const btn = document.createElement('button');
+  btn.id = 'roastSettingsQuickBtn';
+  btn.className = 'btn btn-sm';
+  btn.style.cssText = 'width:100%;margin-top:8px;padding:9px;background:rgba(245,158,11,0.14);border:1px solid #f59e0b;color:#fcd34d;font-weight:bold;';
+  btn.textContent = `ตั้งค่าเสียงเตือน (${shortNames[toneKey]}) & ทดสอบ`;
+  btn.onclick = openAlertSettingsModal;
+
+  widgetBox.appendChild(btn);
+};
+
+(function injectAlertSettingsToUserMenu() {
+  const userMenu = document.getElementById('userMenu');
+  if (!userMenu || document.getElementById('userMenuAlertSettingsBtn')) return;
+
+  const btn = document.createElement('button');
+  btn.id = 'userMenuAlertSettingsBtn';
+  btn.className = 'dropdown-item';
+  btn.innerHTML = `
+    <svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+    <span>ตั้งค่าเสียงเตือน (หยาบ/แรง/พูดดี)</span>
+  `;
+  btn.onclick = function() {
+    userMenu.classList.add('hidden');
+    openAlertSettingsModal();
+  };
+  userMenu.insertBefore(btn, userMenu.firstChild);
+})();
+
+if (currentUser) renderAll();
