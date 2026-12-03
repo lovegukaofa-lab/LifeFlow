@@ -7316,3 +7316,312 @@ window.addEventListener('submit', function(e) {
     bootSection23();
   }
 })();
+/* === 23.1 OPT-IN QUEST ACCEPTANCE & NO UNACCEPTED PENALTY FIX === */
+(function initOptInQuestAcceptanceFix() {
+  const ACCEPT_STYLE_ID = 'lifeflowOptInQuestStyle231';
+  let _isRendering231 = false;
+  let _isMutatingAction231 = false;
+
+  function isEn231() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function t231(thStr, enStr) {
+    return isEn231() ? enStr : thStr;
+  }
+
+  function getCurrentCycleKey231() {
+    if (typeof window.getQuestCycleKey === 'function') {
+      return window.getQuestCycleKey(new Date());
+    }
+    const now = new Date();
+    const anchor = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 6, 0, 0, 0);
+    const target = now.getTime() < anchor.getTime()
+      ? new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 6, 0, 0, 0)
+      : anchor;
+    return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`;
+  }
+
+  function injectAcceptQuestStyles231() {
+    if (document.getElementById(ACCEPT_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = ACCEPT_STYLE_ID;
+    style.textContent = `
+      .q231-action-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      .q231-state-pill {
+        font-size: 11px;
+        font-weight: 700;
+        color: #cbd5e1;
+      }
+      .q231-btn {
+        border-radius: 9px;
+        padding: 7px 12px;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+        border: 1px solid transparent;
+        transition: transform 0.12s ease, opacity 0.15s ease;
+      }
+      .q231-btn:active { transform: scale(0.97); }
+      .q231-btn-accept {
+        background: linear-gradient(135deg, #f59e0b, #d97706);
+        color: #09090b;
+        border-color: #fbbf24;
+      }
+      .q231-btn-claim {
+        background: #10b981;
+        color: #020617;
+        border-color: #34d399;
+      }
+      .q231-btn-locked {
+        background: rgba(255,255,255,0.06);
+        color: #94a3b8;
+        border-color: rgba(255,255,255,0.12);
+        cursor: not-allowed;
+        opacity: 0.72;
+      }
+      .q231-btn-claimed {
+        background: rgba(16,185,129,0.16);
+        color: #6ee7b7;
+        border-color: rgba(16,185,129,0.4);
+        cursor: not-allowed;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* คืนแต้ม/HP และล้างฉายาประจานที่เคยถูกหักไปจากเควสที่ "ยังไม่ได้กดรับ" ในรอบก่อนหน้า */
+  function refundUnacceptedPenaltiesIfAny() {
+    if (typeof currentUser === 'undefined' || !currentUser) return false;
+    let refunded = false;
+
+    const dq = currentUser.dailyQuests;
+    if (dq && Array.isArray(dq.quests)) {
+      let refundPts = 0;
+      let refundHp = 0;
+      dq.quests.forEach((q) => {
+        if (q && !q.accepted && q.cyclePenalized && !q.unacceptedRefunded) {
+          q.unacceptedRefunded = true;
+          q.cyclePenalized = false;
+          refundPts += Math.abs(Number(q.penalty?.points) || 0);
+          refundHp += Math.abs(Number(q.penalty?.hp) || 0);
+          refunded = true;
+        }
+      });
+
+      if (refunded) {
+        currentUser.points = (Number(currentUser.points) || 0) + refundPts;
+        if (refundHp > 0) {
+          if (typeof window.changeHp === 'function') window.changeHp(refundHp);
+          else currentUser.hp = Math.min(100, (Number(currentUser.hp ?? 100)) + refundHp);
+        }
+        if (currentUser.shameTitle) {
+          currentUser.shameTitle = null;
+        }
+      }
+    }
+
+    return refunded;
+  }
+
+  /* กดรับเควสก่อนเริ่มทำ */
+  window.acceptDailyQuest231 = function(questId) {
+    if (_isMutatingAction231) return;
+    if (typeof currentUser === 'undefined' || !currentUser?.dailyQuests?.quests) return;
+
+    const quest = currentUser.dailyQuests.quests.find((q) => q.id === questId);
+    if (!quest || quest.accepted || quest.claimed) return;
+
+    _isMutatingAction231 = true;
+    try {
+      quest.accepted = true;
+      quest.acceptedAt = new Date().toISOString();
+
+      if (typeof window.saveCurrentUser === 'function') {
+        window.saveCurrentUser();
+      }
+      renderQuestCardsWithAcceptance231();
+      if (typeof window.showIosInAppBanner === 'function') {
+        window.showIosInAppBanner(
+          t231('รับเควสเรียบร้อยแล้ว!', 'Quest Accepted!'),
+          t231('เริ่มทำภารกิจให้สำเร็จภายในรอบนี้ หากรับแล้วไม่ทำจะถูกลงโทษ', 'Complete the quest within this cycle or face the penalty.')
+        );
+      }
+    } finally {
+      _isMutatingAction231 = false;
+    }
+  };
+
+  function evaluateQuestSafe231(quest, cycleKey) {
+    if (!quest.accepted) {
+      return { pct: 0, completed: false, unaccepted: true };
+    }
+    if (typeof window.evaluateCycleQuest === 'function') {
+      const res = window.evaluateCycleQuest(quest, cycleKey);
+      return {
+        pct: Number(res?.pct) || 0,
+        completed: !!res?.completed,
+        unaccepted: false
+      };
+    }
+    return { pct: 0, completed: false, unaccepted: false };
+  }
+
+  function renderQuestCardsWithAcceptance231() {
+    if (_isRendering231) return;
+    const modal = document.getElementById('rpgDailyQuestModal');
+    if (!modal || modal.style.display === 'none') return;
+    if (typeof currentUser === 'undefined' || !currentUser?.dailyQuests?.quests) return;
+
+    _isRendering231 = true;
+    try {
+      injectAcceptQuestStyles231();
+      const cycleKey = getCurrentCycleKey231();
+      const quests = currentUser.dailyQuests.quests;
+      const cards = Array.from(modal.querySelectorAll('.rpg-quest-card'));
+
+      cards.forEach((card, idx) => {
+        const q = quests[idx];
+        if (!q) return;
+
+        const prog = evaluateQuestSafe231(q, cycleKey);
+
+        // อัปเดตตัวเลขเปอร์เซ็นต์และแถบความคืบหน้า (ถ้ายังไม่กดรับให้คงไว้ที่ 0%)
+        const pctSpan = Array.from(card.querySelectorAll('span')).find((sp) => /^\d+%$/.test((sp.textContent || '').trim()));
+        if (pctSpan) pctSpan.textContent = `${prog.pct}%`;
+
+        const fillEl = card.querySelector('.rpg-progress-fill');
+        if (fillEl) fillEl.style.width = `${prog.pct}%`;
+
+        // สร้าง/อัปเดตแถบปุ่มด้านล่างของการ์ด
+        let bar = card.querySelector('.q231-action-bar');
+        if (!bar) {
+          const oldLast = card.lastElementChild;
+          if (oldLast && oldLast !== fillEl && !oldLast.className.includes('rpg-progress-track')) {
+            const hasPenaltyTxt = (oldLast.textContent || '').includes('บทลงโทษ') || (oldLast.textContent || '').includes('Failure Penalty');
+            if (!hasPenaltyTxt) oldLast.remove();
+          }
+          bar = document.createElement('div');
+          bar.className = 'q231-action-bar';
+          card.appendChild(bar);
+        }
+
+        let statusText = '';
+        let buttonHtml = '';
+
+        if (q.claimed) {
+          statusText = t231('สถานะ: รับรางวัลแล้ว', 'Status: Claimed');
+          buttonHtml = `<button type="button" disabled class="q231-btn q231-btn-claimed">✓ ${t231('รับรางวัลแล้ว', 'Claimed')}</button>`;
+        } else if (!q.accepted) {
+          statusText = t231('สถานะ: ยังไม่ได้กดรับ (ยังไม่นับโทษ)', 'Status: Not Accepted (No Penalty)');
+          buttonHtml = `<button type="button" onclick="window.acceptDailyQuest231('${q.id}')" class="q231-btn q231-btn-accept">${t231('รับเควส (Accept)', 'Accept Quest')}</button>`;
+        } else if (prog.completed) {
+          statusText = t231('สถานะ: ผ่านเงื่อนไขแล้ว!', 'Status: Completed!');
+          buttonHtml = `<button type="button" onclick="window.claimDailyQuestReward('${q.id}')" class="q231-btn q231-btn-claim">${t231('ตรวจสอบ & รับรางวัล', 'Claim Reward')}</button>`;
+        } else {
+          statusText = t231('สถานะ: รับเควสแล้ว · ยังไม่ครบเงื่อนไข', 'Status: Accepted · In Progress');
+          buttonHtml = `<button type="button" disabled class="q231-btn q231-btn-locked">${t231('ยังไม่ครบเงื่อนไข', 'In Progress')}</button>`;
+        }
+
+        bar.innerHTML = `<span class="q231-state-pill">${statusText}</span>${buttonHtml}`;
+      });
+    } finally {
+      _isRendering231 = false;
+    }
+  }
+
+  /* ห่อหุ้ม claimDailyQuestReward: ต้องกดรับเควสก่อนจึงจะรับรางวัลได้ */
+  const _prevClaim231 = window.claimDailyQuestReward;
+  if (typeof _prevClaim231 === 'function' && !_prevClaim231._q231Wrapped) {
+    const wrappedClaim231 = function(questId) {
+      if (typeof currentUser !== 'undefined' && currentUser?.dailyQuests?.quests) {
+        const q = currentUser.dailyQuests.quests.find((item) => item.id === questId);
+        if (q && !q.claimed && !q.accepted) {
+          alert(t231(
+            'กรุณากดปุ่ม "รับเควส (Accept)" ก่อนทำภารกิจและรับรางวัลครับ',
+            'Please tap "Accept Quest" first before completing and claiming.'
+          ));
+          renderQuestCardsWithAcceptance231();
+          return;
+        }
+      }
+      const res = _prevClaim231.apply(this, arguments);
+      setTimeout(renderQuestCardsWithAcceptance231, 40);
+      return res;
+    };
+    wrappedClaim231._q231Wrapped = true;
+    window.claimDailyQuestReward = wrappedClaim231;
+  }
+
+  /* ห่อหุ้ม openRpgQuestBoardModal ให้เรนเดอร์ปุ่มรับเควส/รับรางวัลตามสถานะจริง */
+  const _prevOpenBoard231 = window.openRpgQuestBoardModal;
+  if (typeof _prevOpenBoard231 === 'function' && !_prevOpenBoard231._q231Wrapped) {
+    const wrappedOpen231 = function() {
+      const refunded = refundUnacceptedPenaltiesIfAny();
+      if (refunded && typeof window.saveCurrentUser === 'function') {
+        window.saveCurrentUser();
+      }
+      const res = _prevOpenBoard231.apply(this, arguments);
+      setTimeout(renderQuestCardsWithAcceptance231, 25);
+      return res;
+    };
+    wrappedOpen231._q231Wrapped = true;
+    window.openRpgQuestBoardModal = wrappedOpen231;
+  }
+
+  /* ป้องกันการลงโทษเควสที่ "ยังไม่ได้กดรับ" เมื่อบันทึก/เรนเดอร์ */
+  const _prevSave231 = window.saveCurrentUser;
+  if (typeof _prevSave231 === 'function' && !_prevSave231._q231Wrapped) {
+    const wrappedSave231 = function() {
+      refundUnacceptedPenaltiesIfAny();
+      return _prevSave231.apply(this, arguments);
+    };
+    wrappedSave231._q231Wrapped = true;
+    window.saveCurrentUser = wrappedSave231;
+  }
+
+  let _obs231Timer = null;
+  const obs231 = new MutationObserver(() => {
+    if (_isRendering231 || _isMutatingAction231) return;
+    clearTimeout(_obs231Timer);
+    _obs231Timer = setTimeout(() => {
+      if (typeof currentUser !== 'undefined' && currentUser) {
+        if (refundUnacceptedPenaltiesIfAny() && typeof window.saveCurrentUser === 'function') {
+          window.saveCurrentUser();
+        }
+        renderQuestCardsWithAcceptance231();
+      }
+    }, 90);
+  });
+
+  function bootSection231() {
+    injectAcceptQuestStyles231();
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      if (refundUnacceptedPenaltiesIfAny() && typeof window.saveCurrentUser === 'function') {
+        window.saveCurrentUser();
+      }
+      renderQuestCardsWithAcceptance231();
+    }
+    if (document.body) {
+      obs231.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootSection231);
+  } else {
+    bootSection231();
+  }
+})();
