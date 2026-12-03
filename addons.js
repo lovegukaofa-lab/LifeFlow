@@ -3808,7 +3808,6 @@ window.addEventListener('submit', function(e) {
     return encodeURIComponent(String(str || '').trim().toLowerCase()).replace(/\./g, '%2E');
   }
 
-  // เปิดหน้าต่างตรวจสอบข้อเท็จจริงก่อนหักแต้มเพื่อน
   window.reportFriendFraudPhoto = async function(friendId, logIdx) {
     if (typeof currentUser === 'undefined' || !currentUser) return;
     if (String(friendId).toLowerCase() === String(currentUser.id).toLowerCase()) {
@@ -3934,4 +3933,79 @@ window.addEventListener('submit', function(e) {
       if (!targetLog.penalized) {
         targetLog.penalized = true;
         targetLog.penaltyReason = finalReason;
-        friendData.points = (Number(friendData.points) || 0) - 15
+        friendData.points = (Number(friendData.points) || 0) - 15;
+        friendData.hp = Math.max(0, (Number(friendData.hp ?? 100)) - 15);
+      }
+
+      const putRes = await fetch(`${dbUrl}/users/${targetKey}.json`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(friendData)
+      });
+      if (!putRes.ok) throw new Error('PUT failed');
+
+      if (typeof getUsers === 'function' && typeof saveUsers === 'function') {
+        const localUsers = getUsers();
+        if (localUsers && localUsers[friendData.id]) {
+          localUsers[friendData.id].points = friendData.points;
+          localUsers[friendData.id].hp = friendData.hp;
+          localUsers[friendData.id].proofLogs = friendData.proofLogs;
+          saveUsers(localUsers);
+        }
+      }
+
+      const fcModal = document.getElementById('factCheckPenaltyModal');
+      if (fcModal) fcModal.style.display = 'none';
+      const viewer = document.getElementById('singleProofViewer');
+      if (viewer) viewer.style.display = 'none';
+
+      window.activeIgUserData = friendData;
+      if (typeof window.renderIgCatalogBody === 'function') {
+        window.renderIgCatalogBody();
+      }
+      if (typeof window.renderFriendsModalContent === 'function' && document.getElementById('friendsSystemModal')?.style.display === 'flex') {
+        window.renderFriendsModalContent();
+      }
+
+      alert(`ตรวจสอบและหัก -15 แต้มจาก "${friendData.name || friendData.id}" เรียบร้อยแล้ว (แต้มปัจจุบันของเพื่อน: ${friendData.points} pts)`);
+    } catch (err) {
+      alert('บันทึกการหักแต้มไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ต');
+    } finally {
+      if (btn) {
+        btn.textContent = 'ยืนยันและหัก -15 แต้ม';
+        btn.disabled = false;
+      }
+    }
+  };
+
+  const _prevSyncCloud = window.syncCloudSocialState;
+  window.syncCloudSocialState = async function() {
+    if (typeof _prevSyncCloud === 'function') await _prevSyncCloud();
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.id) return;
+    try {
+      const res = await fetch(`${resolveDbUrl()}/users/${toCloudKey(currentUser.id)}.json`);
+      const cloudMe = await res.json();
+      if (!cloudMe) return;
+      if (Array.isArray(cloudMe.proofLogs)) {
+        currentUser.proofLogs = cloudMe.proofLogs;
+      }
+      if (typeof cloudMe.points === 'number' && !isNaN(cloudMe.points)) {
+        currentUser.points = cloudMe.points;
+      }
+      if (typeof cloudMe.hp === 'number' && !isNaN(cloudMe.hp)) {
+        currentUser.hp = cloudMe.hp;
+      }
+      if (typeof getUsers === 'function' && typeof saveUsers === 'function') {
+        const uMap = getUsers();
+        if (uMap && uMap[currentUser.id]) {
+          uMap[currentUser.id] = { ...uMap[currentUser.id], ...currentUser };
+          saveUsers(uMap);
+        }
+      }
+      if (typeof window.renderAll === 'function') {
+        window.renderAll();
+      }
+    } catch (e) {}
+  };
+})();
+                
