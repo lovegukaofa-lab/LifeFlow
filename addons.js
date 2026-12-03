@@ -2439,3 +2439,475 @@ window.addEventListener('submit', function(e) {
   }
   setTimeout(bindClassFormFallback, 800);
 })();
+/* === 12. CLASS ROOM & SEC + EDIT CLASS MODAL (ADD-ON EXTENSION) === */
+(function initClassRoomSecAndEditAddon() {
+  const DAY_NAMES_TH = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+  const DAY_MAP_TH = {
+    'อาทิตย์': 0, 'อา.': 0,
+    'จันทร์': 1, 'จ.': 1,
+    'อังคาร': 2, 'อ.': 2,
+    'พุธ': 3, 'พ.': 3,
+    'พฤหัสบดี': 4, 'พฤหัสฯ': 4, 'พฤหัส': 4, 'พฤ.': 4,
+    'ศุกร์': 5, 'ศ.': 5,
+    'เสาร์': 6, 'ส.': 6
+  };
+
+  function formatRoomSecText(item, style = 'parens') {
+    if (!item) return '';
+    const r = String(item.room ?? '').trim();
+    const s = String(item.sec ?? '').trim();
+    const parts = [];
+    if (r) parts.push(`ห้อง ${r}`);
+    if (s) parts.push(`Sec ${s}`);
+    if (!parts.length) return '';
+    const joined = parts.join(' • ');
+    return style === 'parens' ? ` (${joined})` : joined;
+  }
+
+  function safeTimeToMins(t) {
+    if (typeof window.timeToMins === 'function') return window.timeToMins(t);
+    const p = String(t || '0:0').split(':').map(Number);
+    return (p[0] || 0) * 60 + (p[1] || 0);
+  }
+
+  function safeTodayStr() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  /* --- 1. แทรกช่อง ห้องเรียน (Room) & กลุ่มเรียน (Sec) ในฟอร์มเพิ่มตารางเรียน --- */
+  function injectRoomSecInputsIntoClassForm() {
+    const forms = Array.from(document.querySelectorAll('form'));
+    forms.forEach(form => {
+      const txt = form.textContent || '';
+      if (!txt.includes('บันทึกตารางเรียน') && !txt.includes('รหัสวิชา')) return;
+
+      if (!form.querySelector('#addonClassRoomInput')) {
+        const submitBtn = form.querySelector('button[type="submit"], button');
+        const gridWrap = form.querySelector('.grid') || submitBtn?.parentElement || form;
+
+        const roomBox = document.createElement('div');
+        roomBox.style.cssText = 'min-width:0;';
+        roomBox.innerHTML = `
+          <label for="addonClassRoomInput" style="display:block;font-size:12px;color:var(--muted, #94a3b8);margin-bottom:4px;">ห้องเรียน (Room)</label>
+          <input id="addonClassRoomInput" type="text" placeholder="เช่น SC-402" style="width:100%;box-sizing:border-box;font-size:16px;" />
+        `;
+
+        const secBox = document.createElement('div');
+        secBox.style.cssText = 'min-width:0;';
+        secBox.innerHTML = `
+          <label for="addonClassSecInput" style="display:block;font-size:12px;color:var(--muted, #94a3b8);margin-bottom:4px;">กลุ่มเรียน (Sec)</label>
+          <input id="addonClassSecInput" type="text" placeholder="เช่น 01" style="width:100%;box-sizing:border-box;font-size:16px;" />
+        `;
+
+        if (submitBtn && submitBtn.parentElement === gridWrap) {
+          gridWrap.insertBefore(roomBox, submitBtn);
+          gridWrap.insertBefore(secBox, submitBtn);
+        } else if (gridWrap !== form) {
+          gridWrap.appendChild(roomBox);
+          gridWrap.appendChild(secBox);
+        } else if (submitBtn) {
+          form.insertBefore(roomBox, submitBtn);
+          form.insertBefore(secBox, submitBtn);
+        } else {
+          form.appendChild(roomBox);
+          form.appendChild(secBox);
+        }
+      }
+
+      if (form.dataset.roomSecSaveHooked === '1') return;
+      form.dataset.roomSecSaveHooked = '1';
+
+      form.addEventListener('submit', function(e) {
+        if (typeof currentUser === 'undefined' || !currentUser) return;
+        const roomVal = (document.getElementById('addonClassRoomInput')?.value || '').trim();
+        const secVal = (document.getElementById('addonClassSecInput')?.value || '').trim();
+        const beforeIds = new Set((currentUser.items || []).map(it => it.id));
+
+        // ตรวจสอบหลังโค้ดหลัก/โค้ดข้อ 11 ทำงานเสร็จ (รองรับทั้ง iOS Safari และ Android)
+        setTimeout(() => {
+          if (!Array.isArray(currentUser.items)) currentUser.items = [];
+          const newlyAdded = currentUser.items.find(it => it.type === 'class' && !beforeIds.has(it.id));
+
+          if (newlyAdded) {
+            newlyAdded.room = roomVal;
+            newlyAdded.sec = secVal;
+            if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+            if (typeof renderAll === 'function') renderAll();
+            setTimeout(enhanceClassSectionList, 60);
+            return;
+          }
+
+          // Fallback กรณีฟอร์มยังไม่ถูกบันทึกโดยตัวจัดการอื่น
+          const textInputs = Array.from(form.querySelectorAll('input[type="text"], input:not([type])'))
+            .filter(inp => inp.id !== 'addonClassRoomInput' && inp.id !== 'addonClassSecInput');
+          const numInputs = Array.from(form.querySelectorAll('input[type="number"]'));
+          const timeInputs = Array.from(form.querySelectorAll('input[type="time"]'));
+          const selectEl = form.querySelector('select');
+
+          const code = (textInputs[0]?.value || '').trim();
+          const name = (textInputs[1]?.value || textInputs[0]?.value || '').trim();
+          const maxAbs = Math.max(0, parseInt(numInputs[0]?.value || '3', 10));
+          const start = timeInputs[0]?.value || '';
+          const end = timeInputs[1]?.value || '';
+
+          let dayVal = 1;
+          if (selectEl) {
+            const rawVal = selectEl.value;
+            const rawTxt = selectEl.options[selectEl.selectedIndex]?.text?.trim() || '';
+            if (!isNaN(parseInt(rawVal, 10))) dayVal = parseInt(rawVal, 10);
+            else if (DAY_MAP_TH[rawTxt] !== undefined) dayVal = DAY_MAP_TH[rawTxt];
+          }
+
+          if (!name || !start || !end) return;
+          const minsDiff = safeTimeToMins(end) - safeTimeToMins(start);
+          if (minsDiff <= 0) return;
+
+          currentUser.items.push({
+            id: 'cls_' + Date.now(),
+            type: 'class',
+            code,
+            name,
+            room: roomVal,
+            sec: secVal,
+            day: dayVal,
+            start,
+            end,
+            hours: Number((minsDiff / 60).toFixed(1)),
+            maxAbs,
+            absentCount: 0,
+            done: false
+          });
+
+          if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+          if (typeof renderAll === 'function') renderAll();
+          form.reset();
+          setTimeout(enhanceClassSectionList, 60);
+        }, 140);
+      });
+    });
+  }
+
+  /* --- 2. หน้าต่าง Modal แก้ไขรายวิชาที่บันทึกไปแล้ว --- */
+  window.openEditClassModal = function(id) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    const cls = currentUser.items.find(i => i.id === id && i.type === 'class');
+    if (!cls) return alert('ไม่พบข้อมูลรายวิชานี้');
+
+    let modal = document.getElementById('editClassModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'editClassModal';
+      modal.className = 'ios-full-modal';
+      modal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.92);backdrop-filter:blur(4px);z-index:10005;display:flex;align-items:center;justify-content:center;padding:16px;';
+      document.body.appendChild(modal);
+    }
+
+    const dayOptionsHtml = DAY_NAMES_TH.map((dName, idx) =>
+      `<option value="${idx}" ${Number(cls.day) === idx ? 'selected' : ''}>${dName}</option>`
+    ).join('');
+
+    const esc = (v) => String(v ?? '').replace(/"/g, '&quot;');
+
+    modal.innerHTML = `
+      <div style="background:#0f172a;border:1px solid #334155;border-radius:16px;width:100%;max-width:420px;padding:18px;color:#fff;position:relative;max-height:88dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;box-shadow:0 18px 40px rgba(0,0,0,0.8);">
+        <button type="button" onclick="document.getElementById('editClassModal').style.display='none'" style="position:absolute;top:14px;right:14px;background:#ef4444;color:#fff;border:none;border-radius:8px;padding:5px 10px;font-weight:bold;cursor:pointer;">ปิด</button>
+        <h3 style="margin:0 0 4px;font-size:16px;color:#38bdf8;">แก้ไขข้อมูลรายวิชา</h3>
+        <p style="margin:0 0 12px;font-size:11px;color:#94a3b8;">ปรับปรุงรายละเอียดวิชา ห้องเรียน Sec หรือเวลาเรียน</p>
+
+        <div style="display:flex;flex-direction:column;gap:10px;font-size:13px;">
+          <div style="display:grid;grid-template-columns:1fr 1.6fr;gap:8px;">
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">รหัสวิชา</label>
+              <input id="editClsCode" type="text" value="${esc(cls.code)}" placeholder="เช่น 0902301" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;font-size:16px;">
+            </div>
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">ชื่อวิชา *</label>
+              <input id="editClsName" type="text" value="${esc(cls.name)}" placeholder="ชื่อวิชา" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;font-size:16px;">
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1.3fr 1fr;gap:8px;">
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">ห้องเรียน (Room)</label>
+              <input id="editClsRoom" type="text" value="${esc(cls.room)}" placeholder="เช่น SC-402" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;font-size:16px;">
+            </div>
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">กลุ่มเรียน (Sec)</label>
+              <input id="editClsSec" type="text" value="${esc(cls.sec)}" placeholder="เช่น 01" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;font-size:16px;">
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">วันในสัปดาห์</label>
+              <select id="editClsDay" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;font-size:16px;">
+                ${dayOptionsHtml}
+              </select>
+            </div>
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">โควตาขาดเรียนสูงสุด (ครั้ง)</label>
+              <input id="editClsMaxAbs" type="number" min="0" value="${Number(cls.maxAbs ?? 3)}" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;font-size:16px;">
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">เวลาเริ่ม *</label>
+              <input id="editClsStart" type="time" value="${esc(cls.start)}" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px;border-radius:8px;font-size:16px;-webkit-appearance:none;">
+            </div>
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">เวลาเลิกเรียน *</label>
+              <input id="editClsEnd" type="time" value="${esc(cls.end)}" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px;border-radius:8px;font-size:16px;-webkit-appearance:none;">
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px;">
+            <button type="button" onclick="document.getElementById('editClassModal').style.display='none'" style="background:#1e293b;color:#cbd5e1;font-weight:bold;border:1px solid #334155;padding:10px;border-radius:10px;cursor:pointer;">ยกเลิก</button>
+            <button type="button" onclick="saveEditedClass('${cls.id}')" style="background:#10b981;color:#020617;font-weight:bold;border:none;padding:10px;border-radius:10px;cursor:pointer;">บันทึกการแก้ไข</button>
+          </div>
+        </div>
+      </div>
+    `;
+    modal.style.display = 'flex';
+  };
+
+  window.saveEditedClass = function(id) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    const cls = currentUser.items.find(i => i.id === id && i.type === 'class');
+    if (!cls) return;
+
+    const code = (document.getElementById('editClsCode')?.value || '').trim();
+    const name = (document.getElementById('editClsName')?.value || '').trim();
+    const room = (document.getElementById('editClsRoom')?.value || '').trim();
+    const sec = (document.getElementById('editClsSec')?.value || '').trim();
+    const day = parseInt(document.getElementById('editClsDay')?.value ?? cls.day ?? 1, 10);
+    const maxAbs = Math.max(0, parseInt(document.getElementById('editClsMaxAbs')?.value || '0', 10));
+    const start = (document.getElementById('editClsStart')?.value || '').trim();
+    const end = (document.getElementById('editClsEnd')?.value || '').trim();
+
+    if (!name || !start || !end) {
+      return alert('กรุณากรอกชื่อวิชา เวลาเริ่ม และเวลาเลิกเรียนให้ครบครับ');
+    }
+
+    const minsDiff = safeTimeToMins(end) - safeTimeToMins(start);
+    if (minsDiff <= 0) {
+      return alert('เวลาเลิกเรียนต้องมากกว่าเวลาเริ่มเรียนครับ');
+    }
+
+    cls.code = code;
+    cls.name = name;
+    cls.room = room;
+    cls.sec = sec;
+    cls.day = day;
+    cls.maxAbs = maxAbs;
+    cls.start = start;
+    cls.end = end;
+    cls.hours = Number((minsDiff / 60).toFixed(1));
+
+    if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    if (typeof renderAll === 'function') renderAll();
+    setTimeout(enhanceClassSectionList, 60);
+
+    const modal = document.getElementById('editClassModal');
+    if (modal) modal.style.display = 'none';
+
+    const gridModal = document.getElementById('timetableGridModal');
+    if (gridModal && gridModal.style.display === 'flex' && typeof window.openTimetableGrid === 'function') {
+      window.openTimetableGrid();
+      if (typeof window.inspectGridClass === 'function') window.inspectGridClass(cls.id);
+    }
+
+    alert(`บันทึกการแก้ไขวิชา "${name}" เรียบร้อยแล้ว!`);
+  };
+
+  /* --- 3.1 อัปเดตหน้าหลัก (renderDashboard) ให้แสดง (ห้อง ... • Sec ...) แบบไม่มี undefined --- */
+  const _prevRenderDashboard = window.renderDashboard;
+  window.renderDashboard = function() {
+    if (typeof _prevRenderDashboard === 'function') _prevRenderDashboard();
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+
+    const listEl = document.getElementById('todayList');
+    if (!listEl) return;
+
+    const today = safeTodayStr();
+    const dow = new Date().getDay();
+    const todayClasses = currentUser.items.filter(i => i.type === 'class' && Number(i.day) === dow);
+    if (!todayClasses.length) return;
+
+    const rows = Array.from(listEl.querySelectorAll('.item-row'));
+    rows.forEach(row => {
+      if (row.querySelector('.addon-room-sec-dash')) return;
+      const strongEl = row.querySelector('strong');
+      if (!strongEl) return;
+
+      const matched = todayClasses.find(c => {
+        const prefix = c.code ? `[${c.code}] ${c.name}` : c.name;
+        return strongEl.textContent.trim() === prefix.trim() && (row.textContent || '').includes(`${c.start} - ${c.end}`);
+      });
+
+      if (!matched) return;
+      const roomSecLabel = formatRoomSecText(matched, 'parens');
+      if (!roomSecLabel) return;
+
+      const badgeSpan = document.createElement('span');
+      badgeSpan.className = 'addon-room-sec-dash';
+      badgeSpan.style.cssText = 'color:#38bdf8;font-size:12px;font-weight:600;';
+      badgeSpan.textContent = roomSecLabel;
+      strongEl.insertAdjacentElement('afterend', badgeSpan);
+    });
+
+    void today;
+  };
+
+  /* --- 3.2 & 3.3 อัปเดตตาราง Grid รายสัปดาห์ + กล่องรายละเอียด + ปุ่ม "แก้ไข" --- */
+  const _prevOpenTimetableGrid = window.openTimetableGrid;
+  window.openTimetableGrid = function() {
+    if (typeof _prevOpenTimetableGrid === 'function') _prevOpenTimetableGrid();
+    const modal = document.getElementById('timetableGridModal');
+    if (!modal || typeof currentUser === 'undefined' || !currentUser) return;
+
+    const classes = (currentUser.items || []).filter(i => i.type === 'class');
+    const cells = Array.from(modal.querySelectorAll('td[onclick*="inspectGridClass"]'));
+    cells.forEach(td => {
+      const m = (td.getAttribute('onclick') || '').match(/inspectGridClass\(['"]([^'"]+)['"]\)/);
+      if (!m) return;
+      const cls = classes.find(c => c.id === m[1]);
+      if (!cls) return;
+
+      const roomSecText = formatRoomSecText(cls, 'plain');
+      if (!roomSecText || td.querySelector('.addon-grid-room-sec')) return;
+
+      const tag = document.createElement('div');
+      tag.className = 'addon-grid-room-sec';
+      tag.style.cssText = 'font-size:10px;color:#7dd3fc;margin-top:2px;font-weight:600;';
+      tag.textContent = roomSecText;
+      td.appendChild(tag);
+    });
+  };
+
+  const _prevInspectGridClass = window.inspectGridClass;
+  window.inspectGridClass = function(id) {
+    if (typeof _prevInspectGridClass === 'function') _prevInspectGridClass(id);
+    const box = document.getElementById('gridClassDetail');
+    const cls = (typeof currentUser !== 'undefined' && currentUser?.items)
+      ? currentUser.items.find(i => i.id === id && i.type === 'class')
+      : null;
+    if (!box || !cls) return;
+
+    const wrap = box.firstElementChild || box;
+    const infoCol = wrap.firstElementChild;
+    const roomSecLabel = formatRoomSecText(cls, 'parens');
+
+    if (infoCol && roomSecLabel && !infoCol.querySelector('.addon-detail-room-sec')) {
+      const strongEl = infoCol.querySelector('strong');
+      const sp = document.createElement('span');
+      sp.className = 'addon-detail-room-sec';
+      sp.style.cssText = 'color:#38bdf8;font-size:12px;font-weight:bold;';
+      sp.textContent = roomSecLabel;
+      if (strongEl) strongEl.insertAdjacentElement('afterend', sp);
+      else infoCol.appendChild(sp);
+    }
+
+    let actionGroup = wrap.querySelector('.addon-grid-actions');
+    if (!actionGroup) {
+      actionGroup = document.createElement('div');
+      actionGroup.className = 'addon-grid-actions';
+      actionGroup.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;';
+      wrap.appendChild(actionGroup);
+    }
+
+    if (!actionGroup.querySelector('.addon-edit-cls-btn')) {
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn btn-sm addon-edit-cls-btn';
+      editBtn.style.cssText = 'background:#1e3a8a;border:1px solid #3b82f6;color:#93c5fd;font-weight:bold;';
+      editBtn.textContent = 'แก้ไข';
+      editBtn.onclick = () => window.openEditClassModal(cls.id);
+      actionGroup.insertBefore(editBtn, actionGroup.firstChild);
+    }
+  };
+
+  /* --- 3.4 แทรกป้าย ห้องเรียน / Sec และปุ่ม "แก้ไข" ในหน้ารายการ "1. การเข้าเรียน" --- */
+  function enhanceClassSectionList() {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    const classes = currentUser.items.filter(i => i.type === 'class');
+    if (!classes.length) return;
+
+    const rows = Array.from(document.querySelectorAll('.item-row'));
+    rows.forEach(row => {
+      if (row.closest('#todayList')) return;
+      const rowText = row.textContent || '';
+
+      const matched = classes.find(c => {
+        const hasName = c.name && rowText.includes(c.name);
+        const hasTime = c.start && c.end && rowText.includes(c.start) && rowText.includes(c.end);
+        const hasCode = !c.code || rowText.includes(c.code);
+        return hasName && hasTime && hasCode;
+      });
+      if (!matched) return;
+
+      const roomSecLabel = formatRoomSecText(matched, 'parens');
+      const strongEl = row.querySelector('strong');
+      let roomBadge = row.querySelector('.addon-list-room-sec');
+      if (roomSecLabel && strongEl) {
+        if (!roomBadge) {
+          roomBadge = document.createElement('span');
+          roomBadge.className = 'addon-list-room-sec';
+          roomBadge.style.cssText = 'color:#38bdf8;font-size:12px;font-weight:600;';
+          strongEl.insertAdjacentElement('afterend', roomBadge);
+        }
+        roomBadge.textContent = roomSecLabel;
+      } else if (roomBadge && !roomSecLabel) {
+        roomBadge.remove();
+      }
+
+      const actionWrap = row.children[1] || row;
+      let editBtn = row.querySelector('.addon-list-edit-btn');
+      if (!editBtn) {
+        editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'btn btn-sm addon-list-edit-btn';
+        editBtn.style.cssText = 'background:#1e3a8a;border:1px solid #3b82f6;color:#93c5fd;font-weight:bold;';
+        editBtn.textContent = 'แก้ไข';
+        actionWrap.insertBefore(editBtn, actionWrap.firstChild);
+      }
+      editBtn.onclick = () => window.openEditClassModal(matched.id);
+    });
+  }
+
+  /* --- Hook renderAll & MutationObserver --- */
+  const _prevRenderAll = window.renderAll;
+  window.renderAll = function() {
+    if (typeof _prevRenderAll === 'function') _prevRenderAll();
+    injectRoomSecInputsIntoClassForm();
+    enhanceClassSectionList();
+  };
+
+  let _obsTimer = null;
+  const observer = new MutationObserver(() => {
+    clearTimeout(_obsTimer);
+    _obsTimer = setTimeout(() => {
+      injectRoomSecInputsIntoClassForm();
+      enhanceClassSectionList();
+    }, 60);
+  });
+
+  function startAddonObservers() {
+    injectRoomSecInputsIntoClassForm();
+    enhanceClassSectionList();
+    if (document.body) {
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
+    if (typeof window.renderDashboard === 'function') {
+      window.renderDashboard();
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startAddonObservers);
+  } else {
+    startAddonObservers();
+  }
+})();
