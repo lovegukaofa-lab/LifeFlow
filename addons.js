@@ -6256,3 +6256,243 @@ window.addEventListener('submit', function(e) {
     bootSection22();
   }
 })();
+/* === 22.1 STRICT DAILY QUEST PROGRESS VERIFICATION FIX === */
+(function initStrictDailyQuestVerification() {
+  let _isRefreshingQuestUi221 = false;
+
+  function getToday221() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function isEn221() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function t221(thStr, enStr) {
+    return isEn221() ? enStr : thStr;
+  }
+
+  function isProofFromToday221(lg, todayKey) {
+    if (!lg) return false;
+    if (lg.dateStr) return String(lg.dateStr).slice(0, 10) === todayKey;
+    if (lg.id && /^pf_(\d+)/.test(String(lg.id))) {
+      const ts = Number(String(lg.id).match(/^pf_(\d+)/)[1]);
+      if (!Number.isNaN(ts)) {
+        const d = new Date(ts);
+        const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        if (k === todayKey) return true;
+      }
+    }
+    if (typeof window.parseLocalDateSafe === 'function' && lg.timeStr) {
+      const shortTh = window.parseLocalDateSafe(todayKey).toLocaleDateString('th-TH', { day: '2-digit', month: 'short' });
+      return String(lg.timeStr).includes(shortTh);
+    }
+    return false;
+  }
+
+  function computeStrictProgress221(quest, dateStr = getToday221()) {
+    if (!quest || typeof currentUser === 'undefined' || !currentUser) {
+      return { current: 0, target: 1, pct: 0, completed: false };
+    }
+
+    const items = Array.isArray(currentUser.items) ? currentUser.items : [];
+    const proofLogs = Array.isArray(currentUser.proofLogs) ? currentUser.proofLogs : [];
+    const todayProofs = proofLogs.filter((lg) => isProofFromToday221(lg, dateStr));
+    const dow = new Date().getDay();
+
+    const checkedClassesToday = items.filter((it) => it.type === 'class' && it.lastCheckedDate === dateStr);
+    const todayScheduledClasses = items.filter((it) => it.type === 'class' && Number(it.day) === dow);
+    const todayNonClassItems = items.filter((it) => it.type !== 'class' && it.date === dateStr);
+    const doneNonClassToday = todayNonClassItems.filter((it) => !!it.done);
+
+    if (quest.tier === 'easy') {
+      // ระดับง่าย: ต้องมีเช็กชื่อเข้าเรียน/หลักฐานเข้าเรียนวันนี้ หรือบันทึกโน้ตกันลืมของวันนี้จริง
+      const classProofToday = todayProofs.filter((lg) =>
+        String(lg.type || '').includes('เข้าเรียน') || String(lg.type || '').toLowerCase().includes('class')
+      ).length;
+      const hasClassCheck = Math.max(checkedClassesToday.length, classProofToday) >= 1;
+      const hasTodayMemo = typeof currentUser.memo === 'string' && currentUser.memo.trim().length > 0 && currentUser.lastMemoDate === dateStr;
+      const done = hasClassCheck || hasTodayMemo ? 1 : 0;
+      const target = 1;
+      return {
+        current: done,
+        target,
+        pct: done >= target ? 100 : 0,
+        completed: done >= target
+      };
+    }
+
+    if (quest.tier === 'medium') {
+      // ระดับปานกลาง: ต้องทำภารกิจอ่านหนังสือ/ทำงานสำเร็จวันนี้ >= 1 รายการ หรือเข้าเรียนครบทุกวิชาของวันนี้ (ต้องมีวิชาเรียนวันนี้ด้วย)
+      const taskProofToday = todayProofs.filter((lg) =>
+        !(String(lg.type || '').includes('เข้าเรียน') || String(lg.type || '').toLowerCase().includes('class'))
+      ).length;
+      const completedTasksToday = Math.max(doneNonClassToday.length, taskProofToday);
+      const attendedAllToday = todayScheduledClasses.length > 0 &&
+        todayScheduledClasses.every((c) => c.lastCheckedDate === dateStr);
+
+      const completed = completedTasksToday >= 1 || attendedAllToday;
+      const pct = completed ? 100 : Math.min(50, completedTasksToday * 50);
+      return {
+        current: completed ? 1 : completedTasksToday,
+        target: 1,
+        pct,
+        completed
+      };
+    }
+
+    // ระดับยาก: ต้องมีรายการของวันนี้และเคลียร์สำเร็จ 100% หรือสะสมชั่วโมงเรียน/โฟกัสวันนี้ครบ >= 2 ชม.
+    const totalToday = todayScheduledClasses.length + todayNonClassItems.length;
+    const doneToday = checkedClassesToday.length + doneNonClassToday.length;
+    const allCleared = totalToday > 0 && doneToday >= totalToday;
+
+    const focusHoursToday = [
+      ...checkedClassesToday,
+      ...doneNonClassToday
+    ].reduce((acc, it) => acc + (Number(it.hours) || 0), 0);
+    const targetHours = 2;
+    const hoursMet = focusHoursToday >= targetHours;
+
+    const completed = allCleared || hoursMet;
+    const itemRatioPct = totalToday > 0 ? Math.round((doneToday / totalToday) * 100) : 0;
+    const hourRatioPct = Math.min(100, Math.round((focusHoursToday / targetHours) * 100));
+    const pct = completed ? 100 : Math.min(99, Math.max(itemRatioPct, hourRatioPct));
+
+    return {
+      current: pct,
+      target: 100,
+      pct,
+      completed
+    };
+  }
+
+  // บันทึกวันที่อัปเดตโน้ตกันลืม เพื่อไม่ให้ใช้โน้ตค้างจากวันก่อนมาผ่านเควส Easy อัตโนมัติ
+  const _prevSaveMemo221 = window.saveMemo;
+  if (typeof _prevSaveMemo221 === 'function' && !_prevSaveMemo221._q221Wrapped) {
+    const wrappedMemo = function() {
+      const res = _prevSaveMemo221.apply(this, arguments);
+      if (typeof currentUser !== 'undefined' && currentUser && typeof currentUser.memo === 'string' && currentUser.memo.trim().length > 0) {
+        currentUser.lastMemoDate = getToday221();
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      }
+      return res;
+    };
+    wrappedMemo._q221Wrapped = true;
+    window.saveMemo = wrappedMemo;
+  }
+
+  function refreshQuestModalCardsStrict() {
+    if (_isRefreshingQuestUi221) return;
+    const modal = document.getElementById('rpgDailyQuestModal');
+    if (!modal || modal.style.display === 'none') return;
+    if (typeof currentUser === 'undefined' || !currentUser?.dailyQuests?.quests) return;
+
+    _isRefreshingQuestUi221 = true;
+    try {
+      const todayKey = getToday221();
+      const quests = currentUser.dailyQuests.quests;
+      const cards = Array.from(modal.querySelectorAll('.rpg-quest-card'));
+
+      cards.forEach((card, idx) => {
+        const q = quests[idx];
+        if (!q) return;
+        const prog = computeStrictProgress221(q, todayKey);
+
+        // อัปเดตเปอร์เซ็นต์และหลอดความคืบหน้า
+        const pctSpan = Array.from(card.querySelectorAll('span')).find((sp) => /^\d+%$/.test((sp.textContent || '').trim()));
+        if (pctSpan) pctSpan.textContent = `${prog.pct}%`;
+
+        const fillEl = card.querySelector('.rpg-progress-fill');
+        if (fillEl) fillEl.style.width = `${prog.pct}%`;
+
+        // อัปเดตปุ่ม Claim Reward ให้ตรงกับความจริง (ยังไม่ครบเงื่อนไข -> ล็อกปุ่ม)
+        const actionRow = card.lastElementChild;
+        const btn = actionRow ? actionRow.querySelector('button') : null;
+        if (btn && !q.claimed) {
+          if (prog.completed) {
+            btn.disabled = false;
+            btn.style.opacity = '1';
+            btn.style.cursor = 'pointer';
+            btn.style.background = '#10b981';
+            btn.style.borderColor = '#10b981';
+            btn.style.color = '#020617';
+            btn.style.fontWeight = '900';
+            btn.textContent = t221('ตรวจสอบ & รับรางวัล (Claim Reward)', 'Claim Reward');
+            btn.onclick = () => window.claimDailyQuestReward(q.id);
+          } else {
+            btn.disabled = true;
+            btn.style.opacity = '0.5';
+            btn.style.cursor = 'not-allowed';
+            btn.style.background = '';
+            btn.style.borderColor = '';
+            btn.style.color = '';
+            btn.textContent = t221('ยังไม่ครบเงื่อนไข', 'In Progress');
+            btn.onclick = null;
+          }
+        }
+      });
+    } finally {
+      _isRefreshingQuestUi221 = false;
+    }
+  }
+
+  // ดัก claimDailyQuestReward ให้ตรวจความคืบหน้าแบบเข้มงวดก่อนให้แต้ม/เปิดกล่องเสมอ
+  const _prevClaim221 = window.claimDailyQuestReward;
+  if (typeof _prevClaim221 === 'function' && !_prevClaim221._q221Wrapped) {
+    const wrappedClaim = function(questId) {
+      if (typeof currentUser !== 'undefined' && currentUser?.dailyQuests?.quests) {
+        const q = currentUser.dailyQuests.quests.find((item) => item.id === questId);
+        if (q && !q.claimed) {
+          const prog = computeStrictProgress221(q, getToday221());
+          if (!prog.completed) {
+            refreshQuestModalCardsStrict();
+            alert(t221(
+              `ยังไม่ผ่านเงื่อนไขเควส (${prog.pct}%) กรุณาทำภารกิจของวันนี้ให้ครบก่อนกดรับรางวัลครับ`,
+              `Quest condition not met (${prog.pct}%). Complete today's requirement before claiming.`
+            ));
+            return;
+          }
+        }
+      }
+      return _prevClaim221.apply(this, arguments);
+    };
+    wrappedClaim._q221Wrapped = true;
+    window.claimDailyQuestReward = wrappedClaim;
+  }
+
+  const _prevOpenBoard221 = window.openRpgQuestBoardModal;
+  if (typeof _prevOpenBoard221 === 'function' && !_prevOpenBoard221._q221Wrapped) {
+    const wrappedOpen = function() {
+      const res = _prevOpenBoard221.apply(this, arguments);
+      setTimeout(refreshQuestModalCardsStrict, 20);
+      return res;
+    };
+    wrappedOpen._q221Wrapped = true;
+    window.openRpgQuestBoardModal = wrappedOpen;
+  }
+
+  let _obs221Timer = null;
+  const obs221 = new MutationObserver(() => {
+    if (_isRefreshingQuestUi221) return;
+    clearTimeout(_obs221Timer);
+    _obs221Timer = setTimeout(refreshQuestModalCardsStrict, 80);
+  });
+
+  if (document.body) {
+    obs221.observe(document.body, { childList: true, subtree: true });
+    refreshQuestModalCardsStrict();
+  } else {
+    document.addEventListener('DOMContentLoaded', () => {
+      obs221.observe(document.body, { childList: true, subtree: true });
+      refreshQuestModalCardsStrict();
+    });
+  }
+})();
