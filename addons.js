@@ -4840,3 +4840,480 @@ window.addEventListener('submit', function(e) {
     });
   }
 })();
+/* === 21. PREVENT CLASS TIME OVERLAP, REVOKE POINTS ON DELETE & ANTI-DUPLICATE CHECK-IN === */
+(function initAntiCheatClassOverlapRevokeAndDedup() {
+  const DAYS_TH_21 = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+  const DAYS_EN_21 = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const DAY_MAP_21 = {
+    'อาทิตย์': 0, 'อา.': 0, 'sunday': 0, 'sun': 0,
+    'จันทร์': 1, 'จ.': 1, 'monday': 1, 'mon': 1,
+    'อังคาร': 2, 'อ.': 2, 'tuesday': 2, 'tue': 2,
+    'พุธ': 3, 'พ.': 3, 'wednesday': 3, 'wed': 3,
+    'พฤหัสบดี': 4, 'พฤหัสฯ': 4, 'พฤหัส': 4, 'พฤ.': 4, 'thursday': 4, 'thu': 4,
+    'ศุกร์': 5, 'ศ.': 5, 'friday': 5, 'fri': 5,
+    'เสาร์': 6, 'ส.': 6, 'saturday': 6, 'sat': 6
+  };
+
+  let _isAttendingClassLock = false;
+  let _isRevokingOnDelete = false;
+  let _lastKnownItemsSnapshot = [];
+
+  function isEnMode21() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function msg21(thStr, enStr) {
+    return isEnMode21() ? enStr : thStr;
+  }
+
+  function safeMins21(t) {
+    if (typeof window.timeToMins === 'function') return window.timeToMins(t);
+    const p = String(t || '0:0').split(':').map(Number);
+    return (p[0] || 0) * 60 + (p[1] || 0);
+  }
+
+  function safeToday21() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function normalizeKeyPart(val) {
+    return String(val ?? '').trim().toLowerCase().replace(/\s+/g, '');
+  }
+
+  function buildDailyClaimKey(today, item) {
+    const code = normalizeKeyPart(item?.code);
+    const name = normalizeKeyPart(item?.name);
+    const start = normalizeKeyPart(item?.start);
+    const end = normalizeKeyPart(item?.end);
+    return `${today}_${code}_${name}_${start}-${end}`;
+  }
+
+  function buildProofTitleForClass(item) {
+    return `${item?.code ? `[${item.code}] ` : ''}${item?.name || ''}`.trim();
+  }
+
+  function isTodayThaiShort(dateStr) {
+    const d = typeof window.parseLocalDateSafe === 'function' ? window.parseLocalDateSafe(dateStr) : new Date();
+    return d.toLocaleDateString('th-TH', { day: '2-digit', month: 'short' });
+  }
+
+  /* --- 1. Overlap Guard: ตรวจสอบเวลาซ้อนทับของรายวิชา --- */
+  function findClassTimeOverlap(dayVal, startStr, endStr, excludeId = null) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) {
+      return null;
+    }
+    const targetDay = Number(dayVal);
+    const newStartMins = safeMins21(startStr);
+    const newEndMins = safeMins21(endStr);
+    if (Number.isNaN(targetDay) || newEndMins <= newStartMins) return null;
+
+    return currentUser.items.find((item) => {
+      if (!item || item.type !== 'class') return false;
+      if (excludeId && String(item.id) === String(excludeId)) return false;
+      if (Number(item.day) !== targetDay) return false;
+
+      const itemStartMins = safeMins21(item.start);
+      const itemEndMins = safeMins21(item.end);
+      return newStartMins < itemEndMins && newEndMins > itemStartMins;
+    }) || null;
+  }
+
+  function formatOverlapAlert(conflictItem) {
+    const dIdx = Number(conflictItem.day);
+    const dayName = isEnMode21() ? (DAYS_EN_21[dIdx] || '') : (DAYS_TH_21[dIdx] || '');
+    const title = `${conflictItem.code ? `[${conflictItem.code}] ` : ''}${conflictItem.name}`;
+    return msg21(
+      `ไม่สามารถบันทึกได้! เวลาเรียนซ้อนทับกับวิชา "${title}" (วัน${dayName} เวลา ${conflictItem.start} - ${conflictItem.end})`,
+      `Cannot save! Class time overlaps with "${title}" (${dayName} ${conflictItem.start} - ${conflictItem.end})`
+    );
+  }
+
+  function parseClassFormFields(form) {
+    const textInputs = Array.from(form.querySelectorAll('input[type="text"], input:not([type])'))
+      .filter((inp) => inp.id !== 'addonClassRoomInput' && inp.id !== 'addonClassSecInput');
+    const timeInputs = Array.from(form.querySelectorAll('input[type="time"]'));
+    const selectEl = form.querySelector('select');
+
+    const code = (document.getElementById('c_code')?.value ?? textInputs[0]?.value ?? '').trim();
+    const name = (document.getElementById('c_name')?.value ?? textInputs[1]?.value ?? textInputs[0]?.value ?? '').trim();
+    const start = (document.getElementById('c_start')?.value ?? timeInputs[0]?.value ?? '').trim();
+    const end = (document.getElementById('c_end')?.value ?? timeInputs[1]?.value ?? '').trim();
+
+    let dayVal = 1;
+    const targetSel = document.getElementById('c_day') || selectEl;
+    if (targetSel) {
+      const rawVal = targetSel.value;
+      const rawTxt = (targetSel.options?.[targetSel.selectedIndex]?.text || '').trim().toLowerCase();
+      if (!Number.isNaN(parseInt(rawVal, 10))) dayVal = parseInt(rawVal, 10);
+      else if (DAY_MAP_21[rawTxt] !== undefined) dayVal = DAY_MAP_21[rawTxt];
+    }
+
+    return { code, name, day: dayVal, start, end };
+  }
+
+  // ดักจับทั้งตอนกด submit ฟอร์มหลัก และฟอร์ม fallback ในส่วนที่ 11/12
+  document.addEventListener('submit', function(e) {
+    const form = e.target;
+    if (!form || form.tagName !== 'FORM') return;
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+
+    const formTxt = form.textContent || '';
+    const isClassForm =
+      form.closest('#sec-class') ||
+      formTxt.includes('บันทึกตารางเรียน') ||
+      formTxt.includes('Save Class');
+    if (!isClassForm) return;
+
+    const draft = parseClassFormFields(form);
+    if (!draft.name || !draft.start || !draft.end) return;
+
+    const conflict = findClassTimeOverlap(draft.day, draft.start, draft.end, null);
+    const beforeIds = new Set((currentUser.items || []).map((it) => String(it.id)));
+
+    if (conflict) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      alert(formatOverlapAlert(conflict));
+
+      // กวาดลบเผื่อ handler ของส่วนที่ 11/12 ทำงานไปก่อนหน้า
+      [0, 60, 160].forEach((delay) => {
+        setTimeout(() => {
+          if (!Array.isArray(currentUser?.items)) return;
+          const hadExtra = currentUser.items.some((it) => it.type === 'class' && !beforeIds.has(String(it.id)));
+          if (hadExtra) {
+            currentUser.items = currentUser.items.filter((it) => !(it.type === 'class' && !beforeIds.has(String(it.id))));
+            if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+            if (typeof window.renderAll === 'function') window.renderAll();
+          }
+        }, delay);
+      });
+      return;
+    }
+
+    // กรณีบันทึกผ่าน แต่ตรวจซ้ำหลัง iOS fallback เผื่อมีรายการเวลาชนถูก push เข้ามาทีหลัง
+    [90, 180].forEach((delay) => {
+      setTimeout(() => {
+        if (!Array.isArray(currentUser?.items)) return;
+        const newlyPushed = currentUser.items.filter((it) => it.type === 'class' && !beforeIds.has(String(it.id)));
+        if (!newlyPushed.length) return;
+
+        let removedAny = false;
+        newlyPushed.forEach((addedItem) => {
+          const dupConflict = findClassTimeOverlap(addedItem.day, addedItem.start, addedItem.end, addedItem.id);
+          if (dupConflict) {
+            currentUser.items = currentUser.items.filter((it) => String(it.id) !== String(addedItem.id));
+            removedAny = true;
+          }
+        });
+
+        if (removedAny) {
+          if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+          if (typeof window.renderAll === 'function') window.renderAll();
+        }
+      }, delay);
+    });
+  }, true);
+
+  // ดักจับตอนบันทึกการแก้ไขรายวิชา (saveEditedClass ในส่วนที่ 12)
+  const _prevSaveEditedClass21 = window.saveEditedClass;
+  window.saveEditedClass = function(id) {
+    if (typeof currentUser !== 'undefined' && currentUser && Array.isArray(currentUser.items)) {
+      const cls = currentUser.items.find((i) => String(i.id) === String(id) && i.type === 'class');
+      if (cls) {
+        const day = parseInt(document.getElementById('editClsDay')?.value ?? cls.day ?? 1, 10);
+        const start = (document.getElementById('editClsStart')?.value || '').trim();
+        const end = (document.getElementById('editClsEnd')?.value || '').trim();
+
+        if (start && end && safeMins21(end) > safeMins21(start)) {
+          const conflict = findClassTimeOverlap(day, start, end, cls.id);
+          if (conflict) {
+            alert(formatOverlapAlert(conflict));
+            return;
+          }
+        }
+      }
+    }
+
+    if (typeof _prevSaveEditedClass21 === 'function') {
+      return _prevSaveEditedClass21.apply(this, arguments);
+    }
+  };
+
+  /* --- 2. ริบแต้มคืนอัตโนมัติเมื่อลบรายวิชาที่เช็กชื่อไปแล้ว (Revoke Points on Class Delete) --- */
+  function revokePointsAndProofForDeletedClass(deletedClassItem) {
+    if (!deletedClassItem || deletedClassItem.type !== 'class') return false;
+    if (typeof currentUser === 'undefined' || !currentUser) return false;
+
+    const today = safeToday21();
+    const todayShort = isTodayThaiShort(today);
+    const expectedTitle = buildProofTitleForClass(deletedClassItem);
+    const expectedTimeRange = `${deletedClassItem.start}-${deletedClassItem.end}`;
+
+    const checkedTodayFlag = deletedClassItem.lastCheckedDate === today;
+
+    let matchingProofIndices = [];
+    if (Array.isArray(currentUser.proofLogs)) {
+      currentUser.proofLogs.forEach((lg, idx) => {
+        if (!lg) return;
+        const isClassLog =
+          String(lg.type || '').includes('เข้าเรียน') ||
+          String(lg.type || '').toLowerCase().includes('class');
+        if (!isClassLog) return;
+
+        const sameTitle = String(lg.title || '').trim() === expectedTitle;
+        const sameTime = !expectedTimeRange || String(lg.note || '').includes(expectedTimeRange);
+        const isTodayLog = !lg.timeStr || String(lg.timeStr).includes(todayShort);
+
+        if (sameTitle && sameTime && isTodayLog) {
+          matchingProofIndices.push(idx);
+        }
+      });
+    }
+
+    if (!checkedTodayFlag && matchingProofIndices.length === 0) {
+      return false;
+    }
+
+    // คำนวณแต้มที่เคยได้รับจากวิชานี้ในวันนี้ (อย่างน้อย 5 แต้ม)
+    const earnedPts = matchingProofIndices.length > 0
+      ? matchingProofIndices.reduce((sum, idx) => sum + (Number(currentUser.proofLogs[idx]?.pts) || 5), 0)
+      : 5;
+    const revokeAmount = Math.max(5, earnedPts);
+
+    currentUser.points = (Number(currentUser.points) || 0) - revokeAmount;
+
+    if (matchingProofIndices.length > 0 && Array.isArray(currentUser.proofLogs)) {
+      const idxSet = new Set(matchingProofIndices);
+      currentUser.proofLogs = currentUser.proofLogs.filter((_, idx) => !idxSet.has(idx));
+    }
+
+    // หมายเหตุ: คงค่าใน currentUser.dailyClaimedClasses ไว้เสมอ เพื่อกันลบแล้วสร้างใหม่มาเช็กชื่อซ้ำในวันเดียวกัน
+    alert(msg21(
+      `ลบวิชา "${deletedClassItem.name}" ที่เช็กชื่อไปแล้วในวันนี้: ระบบริบคืน -${revokeAmount} แต้ม และลบหลักฐานของวิชานี้ออกแล้ว`,
+      `Deleted already checked-in class "${deletedClassItem.name}": Revoked -${revokeAmount} pts and removed today's proof.`
+    ));
+    return true;
+  }
+
+  function syncItemsSnapshotAndDetectRemovedClasses() {
+    if (_isRevokingOnDelete) return;
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) {
+      _lastKnownItemsSnapshot = [];
+      return;
+    }
+
+    const currentIds = new Set(currentUser.items.map((it) => String(it.id)));
+    const removedClasses = _lastKnownItemsSnapshot.filter(
+      (prevIt) => prevIt && prevIt.type === 'class' && !currentIds.has(String(prevIt.id))
+    );
+
+    _lastKnownItemsSnapshot = currentUser.items.map((it) => ({ ...it }));
+
+    if (removedClasses.length > 0) {
+      _isRevokingOnDelete = true;
+      try {
+        let anyRevoked = false;
+        removedClasses.forEach((cls) => {
+          if (revokePointsAndProofForDeletedClass(cls)) {
+            anyRevoked = true;
+          }
+        });
+        if (anyRevoked) {
+          if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+          if (typeof window.renderAll === 'function') window.renderAll();
+        }
+      } finally {
+        _isRevokingOnDelete = false;
+      }
+    }
+  }
+
+  // ห่อหุ้มฟังก์ชันลบของระบบหลัก (deleteItem / removeItem)
+  ['deleteItem', 'removeItem'].forEach((fnName) => {
+    if (typeof window[fnName] === 'function' && !window[fnName]._antiCheatDeleteWrapped) {
+      const origDeleteFn = window[fnName];
+      const wrappedDelete = function(id) {
+        const targetItem = (typeof currentUser !== 'undefined' && currentUser?.items)
+          ? currentUser.items.find((it) => String(it.id) === String(id))
+          : null;
+
+        const res = origDeleteFn.apply(this, arguments);
+
+        // ตรวจสอบว่าถูกลบออกจาก currentUser.items จริงแล้ว
+        const stillExists = (typeof currentUser !== 'undefined' && currentUser?.items)
+          ? currentUser.items.some((it) => String(it.id) === String(id))
+          : false;
+
+        if (targetItem && targetItem.type === 'class' && !stillExists && !_isRevokingOnDelete) {
+          _isRevokingOnDelete = true;
+          try {
+            const revoked = revokePointsAndProofForDeletedClass(targetItem);
+            _lastKnownItemsSnapshot = (currentUser?.items || []).map((it) => ({ ...it }));
+            if (revoked) {
+              if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+              if (typeof window.renderAll === 'function') window.renderAll();
+            }
+          } finally {
+            _isRevokingOnDelete = false;
+          }
+        }
+        return res;
+      };
+      wrappedDelete._antiCheatDeleteWrapped = true;
+      window[fnName] = wrappedDelete;
+    }
+  });
+
+  // ดักคลิกปุ่มลบในหน้าตารางเรียนเผื่อมีการลบผ่าน DOM หรือ handler อื่น
+  document.addEventListener('click', function(e) {
+    const btn = e.target?.closest('button');
+    if (!btn) return;
+    const txt = (btn.textContent || '').trim().toLowerCase();
+    const onClickAttr = (btn.getAttribute('onclick') || '').toLowerCase();
+    if (txt === 'ลบ' || txt === 'delete' || onClickAttr.includes('deleteitem') || onClickAttr.includes('removeitem')) {
+      setTimeout(syncItemsSnapshotAndDetectRemovedClasses, 40);
+    }
+  }, true);
+
+  /* --- 3. ล็อกกันกดถ่ายรูปเช็กชื่อเบิ้ลบน iOS Safari & กันลบแล้วสร้างใหม่ในวันเดียวกัน --- */
+  const _prevAttendClass21 = window.attendClass;
+  window.attendClass = async function(id, attended) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) {
+      return;
+    }
+
+    const it = currentUser.items.find((i) => String(i.id) === String(id));
+    if (!it) return;
+
+    const today = safeToday21();
+    if (!Array.isArray(currentUser.dailyClaimedClasses)) {
+      currentUser.dailyClaimedClasses = [];
+    }
+    // ล้างรายการของวันเก่าออกให้เหลือเฉพาะวันนี้เพื่อประหยัดพื้นที่ Cloud
+    currentUser.dailyClaimedClasses = currentUser.dailyClaimedClasses.filter((k) =>
+      String(k).startsWith(`${today}_`)
+    );
+
+    if (attended) {
+      // 3.1 ล็อกกันกดรัวบน iOS Safari (Cooldown / In-Flight Lock)
+      if (_isAttendingClassLock) {
+        return;
+      }
+
+      // 3.2 ตรวจสอบประวัติการเช็กชื่อรายวันแยกจาก items (กันลบวิชาแล้วสร้างใหม่ชื่อ/เวลาเดิมในวันเดียวกัน)
+      const claimKey = buildDailyClaimKey(today, it);
+      if (it.lastCheckedDate === today || currentUser.dailyClaimedClasses.includes(claimKey)) {
+        alert(msg21(
+          `วิชานี้ (${it.name} เวลา ${it.start}-${it.end}) ได้เช็กชื่อและรับแต้มของวันนี้ไปแล้ว ไม่สามารถเช็กชื่อซ้ำในวันเดียวกันได้`,
+          `This class (${it.name} ${it.start}-${it.end}) has already been checked in today. Duplicate check-ins on the same day are blocked.`
+        ));
+        return;
+      }
+
+      _isAttendingClassLock = true;
+      const allAttendBtns = Array.from(document.querySelectorAll(`button[onclick*="attendClass('${it.id}'"]`));
+      allAttendBtns.forEach((b) => { b.disabled = true; });
+
+      try {
+        const res = typeof _prevAttendClass21 === 'function'
+          ? await _prevAttendClass21.apply(this, arguments)
+          : undefined;
+
+        // หากเช็กชื่อสำเร็จ (it.lastCheckedDate === today) ให้บันทึก claimKey ลง currentUser.dailyClaimedClasses บน Cloud
+        if (it.lastCheckedDate === today) {
+          if (!currentUser.dailyClaimedClasses.includes(claimKey)) {
+            currentUser.dailyClaimedClasses.push(claimKey);
+          }
+          if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+        }
+        return res;
+      } finally {
+        _isAttendingClassLock = false;
+        allAttendBtns.forEach((b) => { b.disabled = false; });
+      }
+    } else {
+      if (typeof _prevAttendClass21 === 'function') {
+        return _prevAttendClass21.apply(this, arguments);
+      }
+    }
+  };
+
+  /* --- ซิงก์ currentUser.dailyClaimedClasses กับ Cloud --- */
+  const _prevSyncCloud21 = window.syncCloudSocialState;
+  window.syncCloudSocialState = async function() {
+    const res = typeof _prevSyncCloud21 === 'function'
+      ? await _prevSyncCloud21.apply(this, arguments)
+      : undefined;
+
+    if (typeof currentUser !== 'undefined' && currentUser?.id && typeof FIREBASE_DB_URL !== 'undefined') {
+      const keyFn = typeof safeCloudKey === 'function'
+        ? safeCloudKey
+        : (s) => encodeURIComponent(String(s).trim().toLowerCase()).replace(/\./g, '%2E');
+      try {
+        const r = await fetch(`${FIREBASE_DB_URL}/users/${keyFn(currentUser.id)}/dailyClaimedClasses.json`);
+        const cloudClaimed = await r.json();
+        if (Array.isArray(cloudClaimed)) {
+          const today = safeToday21();
+          const merged = new Set([
+            ...(Array.isArray(currentUser.dailyClaimedClasses) ? currentUser.dailyClaimedClasses : []),
+            ...cloudClaimed
+          ]);
+          currentUser.dailyClaimedClasses = Array.from(merged).filter((k) => String(k).startsWith(`${today}_`));
+        }
+      } catch (e) {}
+    }
+    return res;
+  };
+
+  /* --- Hook saveCurrentUser & renderAll เพื่ออัปเดต Snapshot และป้ายสถานะ --- */
+  const _prevSaveCurrentUser21 = window.saveCurrentUser;
+  window.saveCurrentUser = function() {
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      if (!Array.isArray(currentUser.dailyClaimedClasses)) {
+        currentUser.dailyClaimedClasses = [];
+      }
+      const today = safeToday21();
+      currentUser.dailyClaimedClasses = currentUser.dailyClaimedClasses.filter((k) =>
+        String(k).startsWith(`${today}_`)
+      );
+      syncItemsSnapshotAndDetectRemovedClasses();
+    }
+    if (typeof _prevSaveCurrentUser21 === 'function') {
+      return _prevSaveCurrentUser21.apply(this, arguments);
+    }
+  };
+
+  const _prevRenderAll21 = window.renderAll;
+  window.renderAll = function() {
+    if (typeof _prevRenderAll21 === 'function') {
+      _prevRenderAll21.apply(this, arguments);
+    }
+    syncItemsSnapshotAndDetectRemovedClasses();
+  };
+
+  let _obs21Timer = null;
+  const obs21 = new MutationObserver(() => {
+    clearTimeout(_obs21Timer);
+    _obs21Timer = setTimeout(syncItemsSnapshotAndDetectRemovedClasses, 60);
+  });
+
+  if (typeof currentUser !== 'undefined' && Array.isArray(currentUser?.items)) {
+    _lastKnownItemsSnapshot = currentUser.items.map((it) => ({ ...it }));
+  }
+
+  if (document.body) {
+    obs21.observe(document.body, { childList: true, subtree: true });
+  } else {
+    document.addEventListener('DOMContentLoaded', () => {
+      obs21.observe(document.body, { childList: true, subtree: true });
+    });
+  }
+})();
