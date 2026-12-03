@@ -3068,3 +3068,196 @@ window.addEventListener('submit', function(e) {
     }
   };
 })();
+/* === 14. BILINGUAL TH / EN AUTO-TRANSLATOR FOR ADDONS & UI === */
+(function initAddonBilingualSupport() {
+  const TH_TO_EN_MAP = {
+    'หน้าไบโอ': 'Bio Profile',
+    'เสียงฝนตกอ่านหนังสือ': 'Rain Sound (Focus)',
+    'ปิดเสียงฝนตก (เล่นอยู่)': 'Stop Rain Sound',
+    'ตารางเรียน (Grid)': 'Timetable (Grid)',
+    'ตั้งพิกัดสถานที่เรียน (GPS ปิดอยู่)': 'Campus GPS (Off)',
+    'คลังรูปหลักฐาน (IG)': 'Proof Gallery (IG)',
+    'วันนี้ยังไม่มีรายการที่ต้องทำ': 'No tasks or classes scheduled today.',
+    'เข้าเรียน (+5)': 'Attend (+5)',
+    'ขาดเรียน': 'Absent',
+    'เริ่มจับเวลา': 'Start Timer',
+    'ใช้ Skip Pass': 'Use Skip Pass',
+    'เช็คชื่อ / เสร็จแล้ว': 'Checked / Done',
+    'คำเตือน: หากไม่ทำรายการนี้ จะถูกหัก -15 แต้ม': 'Warning: Missing this deducts -15 pts',
+    'ตารางเรียนรายสัปดาห์': 'Weekly Timetable Grid',
+    'เลื่อนซ้าย-ขวาเพื่อดูช่วงเวลา • แตะที่วิชาเพื่อดูโควตาขาดเรียน': 'Swipe horizontally • Tap a class to view absence quota',
+    'วัน / เวลา': 'Day / Time',
+    'จันทร์': 'Mon',
+    'อังคาร': 'Tue',
+    'พุธ': 'Wed',
+    'พฤหัสฯ': 'Thu',
+    'ศุกร์': 'Fri',
+    'เสาร์': 'Sat',
+    'อาทิตย์': 'Sun',
+    '(วันนี้)': '(Today)',
+    'แตะที่ช่องรายวิชาในตารางเพื่อดูรายละเอียดและสถานะการเช็คชื่อ': 'Tap any class cell above to view details and attendance status.',
+    'ปิด': 'Close',
+    'ยกเลิก': 'Cancel',
+    'แก้ไข': 'Edit',
+    'บันทึกข้อมูลไบโอ': 'Save Bio Profile',
+    'คณะ / สาขา / ชั้นปี': 'Faculty / Major / Year',
+    'เป้าหมายเทอมนี้ (Goal)': 'Semester Goal',
+    'ไบโอ / คติเตือนใจ (Bio)': 'Bio / Motto',
+    'วิชาที่ลงเรียน': 'Enrolled Classes',
+    'ภารกิจที่สำเร็จ': 'Completed Tasks',
+    'เปลี่ยนรูป': 'Change',
+    'เพลง': 'Music',
+    'เครื่องเล่นเพลงในเครื่อง': 'Local Audio Player',
+    'เลือกเพลง': 'Pick Audio',
+    'ย่อ': 'Min',
+    'ก่อนหน้า': 'Prev',
+    'เล่น': 'Play',
+    'หยุด': 'Pause',
+    'ถัดไป': 'Next',
+    'วนซ้ำ': 'Loop',
+    'ระบบเพื่อน (Friends)': 'Friends System',
+    'เพิ่มเพื่อน & คำขอ': 'Add & Requests',
+    'ค้นหา': 'Search',
+    'รีเฟรช': 'Refresh',
+    'ยอมรับ': 'Accept',
+    'ปฏิเสธ': 'Decline',
+    'ลบเพื่อน': 'Remove',
+    'ตารางอันดับวินัย (Leaderboard)': 'Discipline Leaderboard',
+    '7. ตารางอันดับวินัย (Leaderboard)': '7. Discipline Leaderboard',
+    '8. คลังหลักฐาน (IG Grid)': '8. Proof Gallery (IG Grid)',
+    'ตั้งค่าเสียงเตือน (หยาบ/แรง/พูดดี)': 'Alert Voice Tone Settings',
+    'ตั้งค่าสถานที่เรียน (GPS)': 'Campus GPS Settings',
+    'บันทึกพิกัดสถานที่เรียน': 'Save Campus GPS',
+    'แก้ไขข้อมูลรายวิชา': 'Edit Class Details',
+    'บันทึกการแก้ไข': 'Save Changes',
+    'ห้องเรียน (Room)': 'Room',
+    'กลุ่มเรียน (Sec)': 'Section (Sec)'
+  };
+
+  function getActiveLang() {
+    const userLang = (typeof currentUser !== 'undefined' && currentUser?.settings?.lang)
+      ? String(currentUser.settings.lang).toLowerCase()
+      : '';
+    if (userLang === 'en' || userLang === 'th') return userLang;
+    const htmlLang = (document.documentElement.lang || '').toLowerCase();
+    return htmlLang.startsWith('en') ? 'en' : 'th';
+  }
+
+  function translateTextString(str, lang) {
+    if (lang !== 'en' || !str) return str;
+    const trimmed = str.trim();
+    if (TH_TO_EN_MAP[trimmed]) {
+      return str.replace(trimmed, TH_TO_EN_MAP[trimmed]);
+    }
+    return str
+      .replace(/^พิกัดเรียน:\s*(.+?)\s*\(เปิดตรวจ GPS\)$/, 'Campus GPS: $1 (Active)')
+      .replace(/^ตั้งค่าเสียงเตือน\s*\((.+?)\)\s*&\s*ทดสอบ$/, 'Alert Tone ($1) & Test')
+      .replace(/^ทำสำเร็จ\s*(\d+)\s*\/\s*(\d+)\s*รายการ$/, 'Completed $1 / $2 items')
+      .replace(/^รายชื่อเพื่อน\s*\((\d+)\)$/, 'Friends ($1)')
+      .replace(/^คำขอเป็นเพื่อนที่เข้ามา\s*\((\d+)\)$/, 'Incoming Requests ($1)')
+      .replace(/^ทั้งหมด\s*\((\d+)\)$/, 'All ($1)')
+      .replace(/^เข้าเรียน$/, 'Classes')
+      .replace(/^ภารกิจ\/อ่าน$/, 'Tasks / Study')
+      .replace(/ห้อง\s+([^•)]+)/g, 'Room $1');
+  }
+
+  function applyAddonLanguage(root = document.body) {
+    if (!root) return;
+    const lang = getActiveLang();
+
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const tag = node.parentElement?.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA') return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+
+    const nodes = [];
+    let current;
+    while ((current = walker.nextNode())) nodes.push(current);
+
+    nodes.forEach(node => {
+      if (node._origThText === undefined) {
+        node._origThText = node.nodeValue;
+      }
+      if (lang === 'th') {
+        if (node.nodeValue !== node._origThText) node.nodeValue = node._origThText;
+      } else {
+        const translated = translateTextString(node._origThText, 'en');
+        if (node.nodeValue !== translated) node.nodeValue = translated;
+      }
+    });
+
+    const roomInp = document.getElementById('addonClassRoomInput');
+    const secInp = document.getElementById('addonClassSecInput');
+    if (roomInp) roomInp.placeholder = lang === 'en' ? 'e.g. SC-402' : 'เช่น SC-402';
+    if (secInp) secInp.placeholder = lang === 'en' ? 'e.g. 01' : 'เช่น 01';
+  }
+
+  // ดักฟังก์ชันสลับภาษาของไฟล์หลัก (ถ้ามี)
+  ['setLang', 'toggleLang', 'switchLang', 'changeLang'].forEach(fnName => {
+    if (typeof window[fnName] === 'function' && !window[fnName]._langWrapped) {
+      const orig = window[fnName];
+      const wrapped = function(...args) {
+        const res = orig.apply(this, args);
+        setTimeout(() => applyAddonLanguage(document.body), 40);
+        return res;
+      };
+      wrapped._langWrapped = true;
+      window[fnName] = wrapped;
+    }
+  });
+
+  // ดักการคลิกปุ่มสลับภาษา TH / EN หรือการเปลี่ยนค่า <select> ภาษา
+  document.addEventListener('click', (e) => {
+    const btn = e.target?.closest('button, a, [role="button"]');
+    if (!btn) return;
+    const label = (btn.textContent || '').trim().toUpperCase();
+    if (label === 'EN' || label === 'TH' || label === 'TH / EN' || label === 'ENGLISH' || label === 'ไทย') {
+      if (typeof currentUser !== 'undefined' && currentUser) {
+        if (!currentUser.settings) currentUser.settings = {};
+        if (label === 'EN' || label === 'ENGLISH') currentUser.settings.lang = 'en';
+        else if (label === 'TH' || label === 'ไทย') currentUser.settings.lang = 'th';
+        else currentUser.settings.lang = getActiveLang() === 'en' ? 'th' : 'en';
+      }
+      setTimeout(() => applyAddonLanguage(document.body), 50);
+    }
+  }, true);
+
+  document.addEventListener('change', (e) => {
+    const el = e.target;
+    if (!el || el.tagName !== 'SELECT') return;
+    const val = String(el.value || '').toLowerCase();
+    if (val === 'en' || val === 'th') {
+      if (typeof currentUser !== 'undefined' && currentUser) {
+        if (!currentUser.settings) currentUser.settings = {};
+        currentUser.settings.lang = val;
+      }
+      setTimeout(() => applyAddonLanguage(document.body), 50);
+    }
+  }, true);
+
+  const _prevRenderAllLang = window.renderAll;
+  window.renderAll = function() {
+    if (typeof _prevRenderAllLang === 'function') _prevRenderAllLang();
+    setTimeout(() => applyAddonLanguage(document.body), 30);
+  };
+
+  let _langObsTimer = null;
+  const langObserver = new MutationObserver(() => {
+    clearTimeout(_langObsTimer);
+    _langObsTimer = setTimeout(() => applyAddonLanguage(document.body), 60);
+  });
+
+  if (document.body) {
+    langObserver.observe(document.body, { childList: true, subtree: true });
+    applyAddonLanguage(document.body);
+  } else {
+    document.addEventListener('DOMContentLoaded', () => {
+      langObserver.observe(document.body, { childList: true, subtree: true });
+      applyAddonLanguage(document.body);
+    });
+  }
+})();
