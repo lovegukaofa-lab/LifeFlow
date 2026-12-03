@@ -7625,3 +7625,86 @@ window.addEventListener('submit', function(e) {
     bootSection231();
   }
 })();
+/* === 23.2 STOP ALERT LOOP & DEBOUNCE HP/QUEST SYNC === */
+(function initStopAlertLoopAndDebounce232() {
+  let _lastHpZeroAlertTs = 0;
+  let _refundedCycles232 = new Set();
+  let _syncTimer232 = null;
+
+  /* 1. ดักจับ alert ซ้ำกรณี HP เหลือ 0% ให้เด้งได้ไม่ถี่กว่า 4 วินาที */
+  const _origAlert232 = window.alert;
+  if (typeof _origAlert232 === 'function' && !_origAlert232._a232Wrapped) {
+    const wrappedAlert = function(msg) {
+      const txt = String(msg || '');
+      const isHpZeroMsg = txt.includes('HP เหลือ 0%') || txt.toLowerCase().includes('hp at 0%');
+      if (isHpZeroMsg) {
+        const now = Date.now();
+        if (now - _lastHpZeroAlertTs < 4000) {
+          return;
+        }
+        _lastHpZeroAlertTs = now;
+      }
+      return _origAlert232.apply(this, arguments);
+    };
+    wrappedAlert._a232Wrapped = true;
+    window.alert = wrappedAlert;
+  }
+
+  /* 2. ป้องกันการคืน/หักซ้ำในรอบเดียวกัน และไม่ให้ MutationObserver ทำงานถี่เกินไป */
+  function safeOnceRefundCheck() {
+    if (typeof currentUser === 'undefined' || !currentUser) return false;
+    const ck = (typeof window.getQuestCycleKey === 'function')
+      ? window.getQuestCycleKey(new Date())
+      : 'default_cycle';
+    const key = `${currentUser.id || 'user'}_${ck}`;
+    if (_refundedCycles232.has(key)) return false;
+    _refundedCycles232.add(key);
+
+    if (currentUser.dailyQuests && Array.isArray(currentUser.dailyQuests.quests)) {
+      let refundPts = 0;
+      let refundHp = 0;
+      let changed = false;
+
+      currentUser.dailyQuests.quests.forEach((q) => {
+        if (q && !q.accepted && q.cyclePenalized && !q.unacceptedRefunded) {
+          q.unacceptedRefunded = true;
+          q.cyclePenalized = false;
+          refundPts += Math.abs(Number(q.penalty?.points) || 0);
+          refundHp += Math.abs(Number(q.penalty?.hp) || 0);
+          changed = true;
+        }
+      });
+
+      if (changed) {
+        currentUser.points = (Number(currentUser.points) || 0) + refundPts;
+        if (refundHp > 0) {
+          currentUser.hp = Math.max(50, Math.min(100, (Number(currentUser.hp ?? 50)) + refundHp));
+        }
+        if (currentUser.shameTitle) {
+          currentUser.shameTitle = null;
+        }
+        if (typeof window.saveCurrentUser === 'function') {
+          window.saveCurrentUser();
+        }
+      }
+      return changed;
+    }
+    return false;
+  }
+
+  /* 3. ชะลอการซิงก์หลัง DOM เปลี่ยน เพื่อไม่ให้เด้งซ้อนตอนเปิด Modal */
+  const _prevRenderAll232 = window.renderAll;
+  if (typeof _prevRenderAll232 === 'function' && !_prevRenderAll232._a232Wrapped) {
+    const wrappedRenderAll = function() {
+      safeOnceRefundCheck();
+      return _prevRenderAll232.apply(this, arguments);
+    };
+    wrappedRenderAll._a232Wrapped = true;
+    window.renderAll = wrappedRenderAll;
+  }
+
+  clearTimeout(_syncTimer232);
+  _syncTimer232 = setTimeout(() => {
+    safeOnceRefundCheck();
+  }, 150);
+})();
