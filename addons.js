@@ -6346,3 +6346,1270 @@ window.addEventListener('submit', function(e) {
     startDailyQuestAddon();
   }
 })();
+/* === 23. PVP FRIEND BATTLE & ATTACK SHOP SYSTEM (IOS SAFARI & ANDROID) === */
+(function initPvpFriendBattleSystem() {
+  const PVP_STYLE_ID = 'addonPvpBattleStyles';
+  const PVP_DB_URL = typeof FIREBASE_DB_URL !== 'undefined'
+    ? FIREBASE_DB_URL
+    : 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+
+  const PVP_ITEMS = [
+    {
+      id: 'point_bomb',
+      icon: '💣',
+      thName: 'ระเบิดตัดแต้ม (Point Bomb)',
+      enName: 'Point Bomb',
+      cost: 30,
+      thDesc: 'โจมตีเพื่อนให้เสีย -20 แต้ม ทันที',
+      enDesc: 'Blast a friend to deduct -20 points immediately.',
+      ptsDmg: 20,
+      hpPctDmg: 0,
+      leechPts: 0,
+      isShield: false,
+      isMeteor: false
+    },
+    {
+      id: 'hp_shock',
+      icon: '⚡',
+      thName: 'สายฟ้ากระชากเลือด (HP Shock)',
+      enName: 'HP Shock',
+      cost: 40,
+      thDesc: 'ช็อตเพื่อนให้หลอดเลือด -25% HP ทันที',
+      enDesc: 'Shock a friend to drain -25% HP immediately.',
+      ptsDmg: 0,
+      hpPctDmg: 25,
+      leechPts: 0,
+      isShield: false,
+      isMeteor: false
+    },
+    {
+      id: 'point_leech',
+      icon: '🧲',
+      thName: 'มือขโมยแต้ม (Point Leech)',
+      enName: 'Point Leech',
+      cost: 60,
+      thDesc: 'ขโมยแต้มจากเพื่อน -25 แต้ม มาบวกเข้าตัวคุณ +25 แต้ม',
+      enDesc: 'Steal -25 points from a friend and add +25 points to yourself.',
+      ptsDmg: 25,
+      hpPctDmg: 0,
+      leechPts: 25,
+      isShield: false,
+      isMeteor: false
+    },
+    {
+      id: 'meteor_strike',
+      icon: '☄️',
+      thName: 'อุกกาบาตทำลายล้าง (Meteor Strike)',
+      enName: 'Meteor Strike',
+      cost: 90,
+      thDesc: 'โจมตีรุนแรง -40 แต้ม และ -35% HP พร้อมติดข้อความเยาะเย้ยบนหน้าจอเพื่อน',
+      enDesc: 'Devastating strike: -40 pts, -35% HP, plus a taunt banner on friend’s screen.',
+      ptsDmg: 40,
+      hpPctDmg: 35,
+      leechPts: 0,
+      isShield: false,
+      isMeteor: true
+    },
+    {
+      id: 'mirror_shield',
+      icon: '🛡️',
+      thName: 'โล่สะท้อนการโจมตี (Mirror Shield)',
+      enName: 'Mirror Shield',
+      cost: 50,
+      thDesc: 'ป้องกันอัตโนมัติ 1 ครั้ง เมื่อถูกโจมตีจะกันดาเมจทั้งหมดและสะท้อน -15 แต้ม ใส่ผู้โจมตี',
+      enDesc: 'Auto-blocks 1 incoming attack and reflects -15 points back to the attacker.',
+      ptsDmg: 0,
+      hpPctDmg: 0,
+      leechPts: 0,
+      isShield: true,
+      isMeteor: false
+    }
+  ];
+
+  const PVP_METEOR_TAUNTS = {
+    th: [
+      '☄️ อุกกาบาตถล่มหัว! โดนเพื่อนซัดร่วง -40 แต้ม / -35% HP อย่ามัวแต่อู้ รีบเก็บแต้มมาเอาคืน!',
+      '☄️ ตูมมม! โดนเพื่อนถล่มด้วยอุกกาบาตทำลายล้าง แต้มหาย -40 เลือดลด -35% นอนจมกองไฟไปซะ!',
+      '☄️ โดนเพื่อนลอบโจมตีด้วยอุกกาบาต! อย่ามัวแต่นั่งเฉย รีบทำเควสแล้วไปล้างแค้นด่วน!'
+    ],
+    en: [
+      '☄️ METEOR IMPACT! Blasted by a friend (-40 pts / -35% HP). Stop slacking and strike back!',
+      '☄️ KABOOM! Hit by a Meteor Strike! -40 pts & -35% HP wiped out!',
+      '☄️ DEVASTATING AMBUSH! Finish your daily quest and get your revenge!'
+    ]
+  };
+
+  let _pvpActiveTab = 'shop'; // 'shop' | 'arena'
+  let _pvpSelectedTargetId = '';
+  let _pvpCloudUsersCache = null;
+  let _pvpCloudCacheTs = 0;
+  let _pvpProcessingQueue = false;
+  let _pvpSendingAttack = false;
+
+  function isPvpEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function pvpTxt(th, en) {
+    return isPvpEn() ? en : th;
+  }
+
+  function pvpToday() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function pvpSafeKey(id) {
+    if (typeof safeCloudKey === 'function') return safeCloudKey(id);
+    return encodeURIComponent(String(id || '').trim().toLowerCase()).replace(/\./g, '%2E');
+  }
+
+  function pvpEsc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function ensureUserPvpFields() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    if (!currentUser.pvpArsenal || typeof currentUser.pvpArsenal !== 'object') {
+      currentUser.pvpArsenal = {};
+    }
+    PVP_ITEMS.forEach((it) => {
+      if (typeof currentUser.pvpArsenal[it.id] !== 'number' || currentUser.pvpArsenal[it.id] < 0) {
+        currentUser.pvpArsenal[it.id] = 0;
+      }
+    });
+    if (!Array.isArray(currentUser.incomingPvpAttacks)) {
+      currentUser.incomingPvpAttacks = [];
+    }
+    if (!Array.isArray(currentUser.pvpBattleLogs)) {
+      currentUser.pvpBattleLogs = [];
+    }
+  }
+
+  function checkPvpUnlockConditions() {
+    if (typeof currentUser === 'undefined' || !currentUser) {
+      return { questDone: false, hasMinPoints: false, unlocked: false, currentPoints: 0 };
+    }
+    const today = pvpToday();
+    const dq = currentUser.dailyQuest;
+    const questDone = !!(dq && dq.date === today && dq.completed === true);
+    const currentPoints = Number(currentUser.points) || 0;
+    const hasMinPoints = currentPoints >= 100;
+    return {
+      questDone,
+      hasMinPoints,
+      unlocked: questDone && hasMinPoints,
+      currentPoints
+    };
+  }
+
+  function getTotalArsenalCount() {
+    ensureUserPvpFields();
+    if (!currentUser?.pvpArsenal) return 0;
+    return Object.values(currentUser.pvpArsenal).reduce((sum, n) => sum + (Number(n) || 0), 0);
+  }
+
+  /* --- 0. สไตล์ CSS ขึ้นต้นด้วย pvp- / addonPvp --- */
+  function injectPvpStyles() {
+    if (document.getElementById(PVP_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = PVP_STYLE_ID;
+    style.textContent = `
+      @keyframes pvpAlertPulse {
+        0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.5); }
+        50% { box-shadow: 0 0 14px 3px rgba(239, 68, 68, 0.85); }
+      }
+      .pvp-top-btn {
+        position: relative;
+        padding: 8px 10px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: linear-gradient(135deg, #3b0712 0%, #7f1d1d 100%);
+        border: 1px solid #f43f5e;
+        color: #fecdd3;
+        border-radius: 8px;
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .pvp-top-btn.pvp-under-attack {
+        animation: pvpAlertPulse 1.8s infinite;
+      }
+      .pvp-top-badge {
+        position: absolute;
+        top: -6px;
+        right: -6px;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 4px;
+        border-radius: 999px;
+        background: #ef4444;
+        color: #fff;
+        font-size: 10px;
+        font-weight: 900;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 2px solid #09090b;
+        box-shadow: 0 2px 6px rgba(239, 68, 68, 0.75);
+      }
+      .pvp-modal-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 10025;
+        background: rgba(2, 6, 23, 0.9);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+        min-height: 100dvh;
+        height: 100dvh;
+      }
+      .pvp-modal-box {
+        width: 100%;
+        max-width: 460px;
+        max-height: 88dvh;
+        display: flex;
+        flex-direction: column;
+        background: #0f172a;
+        border: 1.5px solid #be123c;
+        border-radius: 18px;
+        padding: 16px;
+        color: #f8fafc;
+        box-shadow: 0 22px 50px rgba(0, 0, 0, 0.85);
+      }
+      .pvp-scroll-body {
+        flex: 1;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        padding-right: 2px;
+      }
+      .pvp-taunt-banner {
+        background: linear-gradient(135deg, #4c0519 0%, #881337 50%, #4c0519 100%);
+        border: 1.5px solid #fb7185;
+        color: #ffe4e6;
+        border-radius: 12px;
+        padding: 10px 12px;
+        font-size: 12px;
+        font-weight: 800;
+        margin-bottom: 10px;
+        line-height: 1.45;
+        box-shadow: 0 6px 18px rgba(225, 29, 72, 0.4);
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function playPvpAttackSound(isBlocked = false) {
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.sound === false) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      if (isBlocked) {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(520, ctx.currentTime);
+        osc.frequency.setValueAtTime(780, ctx.currentTime + 0.14);
+        osc.frequency.setValueAtTime(1040, ctx.currentTime + 0.28);
+      } else {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(240, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(75, ctx.currentTime + 0.42);
+      }
+      gain.gain.setValueAtTime(0.18, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.46);
+      setTimeout(() => { ctx.close().catch(() => {}); }, 600);
+    } catch (e) {}
+  }
+
+  /* --- 2. จุดที่ 1: ปุ่มดาบไขว้ (#topRightPvpBtn) มุมขวาบนข้าง #topRightQuestBtn & #topRightFriendsBtn --- */
+  window.injectTopRightPvpButton = function() {
+    injectPvpStyles();
+    if (typeof window.injectTopRightQuestButton === 'function') {
+      window.injectTopRightQuestButton();
+    } else if (typeof window.injectTopRightFriendButton === 'function') {
+      window.injectTopRightFriendButton();
+    }
+
+    const questBtn = document.getElementById('topRightQuestBtn');
+    const friendBtn = document.getElementById('topRightFriendsBtn');
+    const userMenu = document.getElementById('userMenu');
+    const wrapper = questBtn?.parentElement || friendBtn?.parentElement || userMenu?.parentElement?.parentElement;
+    if (!wrapper) return;
+
+    let pvpBtn = document.getElementById('topRightPvpBtn');
+    if (!pvpBtn) {
+      pvpBtn = document.createElement('button');
+      pvpBtn.id = 'topRightPvpBtn';
+      pvpBtn.type = 'button';
+      pvpBtn.className = 'btn pvp-top-btn';
+      pvpBtn.title = pvpTxt('ลานประลอง & ร้านค้าไอเทมโจมตี (PvP)', 'PvP Arena & Attack Shop');
+      pvpBtn.innerHTML = `
+        <svg viewBox="0 0 24 24" style="width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;">
+          <polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/>
+          <line x1="13" y1="19" x2="19" y2="13"/>
+          <line x1="16" y1="16" x2="20" y2="20"/>
+          <line x1="19" y1="21" x2="21" y2="19"/>
+          <polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5"/>
+          <line x1="5" y1="14" x2="9" y2="18"/>
+          <line x1="7" y1="17" x2="4" y2="20"/>
+          <line x1="3" y1="19" x2="5" y2="21"/>
+        </svg>
+        <span id="topRightPvpBadge" class="pvp-top-badge hidden">0</span>
+      `;
+      pvpBtn.onclick = () => window.openPvpBattleModal('shop');
+
+      const anchor = questBtn || friendBtn;
+      if (anchor && anchor.parentElement === wrapper) {
+        wrapper.insertBefore(pvpBtn, anchor);
+      } else {
+        wrapper.insertBefore(pvpBtn, wrapper.firstChild);
+      }
+    }
+
+    updateTopRightPvpBadge();
+  };
+
+  window.updateTopRightPvpBadge = function() {
+    const btn = document.getElementById('topRightPvpBtn');
+    const badge = document.getElementById('topRightPvpBadge');
+    if (!btn || !badge || typeof currentUser === 'undefined' || !currentUser) return;
+
+    ensureUserPvpFields();
+    const unseenCount = (currentUser.incomingPvpAttacks || []).filter((a) => a && !a.seenByVictim).length;
+    if (unseenCount > 0) {
+      badge.textContent = unseenCount > 9 ? '9+' : String(unseenCount);
+      badge.classList.remove('hidden');
+      btn.classList.add('pvp-under-attack');
+    } else {
+      badge.classList.add('hidden');
+      btn.classList.remove('pvp-under-attack');
+    }
+  };
+
+  /* --- 4. ระบบประมวลผลคิวโจมตี Safe Cloud Queue เมื่อเจ้าตัวเข้าแอปหรือซิงก์ --- */
+  async function sendReflectAttackToAttacker(attackerId, originalItemNameTh, originalItemNameEn) {
+    if (!attackerId || typeof currentUser === 'undefined' || !currentUser) return;
+    try {
+      const targetKey = pvpSafeKey(attackerId);
+      const res = await fetch(`${PVP_DB_URL}/users/${targetKey}.json`);
+      const attackerDoc = await res.json();
+      if (!attackerDoc) return;
+
+      if (!Array.isArray(attackerDoc.incomingPvpAttacks)) {
+        attackerDoc.incomingPvpAttacks = [];
+      }
+      attackerDoc.incomingPvpAttacks.push({
+        id: 'pvp_ref_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        fromId: currentUser.id,
+        fromName: currentUser.name || currentUser.id,
+        itemId: 'mirror_reflect',
+        itemIcon: '🛡️',
+        itemThName: `โล่สะท้อนกลับ (จาก ${originalItemNameTh})`,
+        itemEnName: `Mirror Shield Reflect (from ${originalItemNameEn})`,
+        ptsDmg: 15,
+        hpPctDmg: 0,
+        isReflect: true,
+        tauntText: '',
+        createdAt: new Date().toISOString(),
+        processed: false,
+        seenByVictim: false
+      });
+      if (attackerDoc.incomingPvpAttacks.length > 25) {
+        attackerDoc.incomingPvpAttacks = attackerDoc.incomingPvpAttacks.slice(-25);
+      }
+
+      await fetch(`${PVP_DB_URL}/users/${targetKey}.json`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(attackerDoc)
+      });
+    } catch (e) {}
+  }
+
+  async function processIncomingPvpQueue() {
+    if (_pvpProcessingQueue) return;
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    ensureUserPvpFields();
+
+    const unprocessed = currentUser.incomingPvpAttacks.filter((atk) => atk && atk.processed !== true);
+    if (!unprocessed.length) {
+      updateTopRightPvpBadge();
+      return;
+    }
+
+    _pvpProcessingQueue = true;
+    try {
+      let anyBlocked = false;
+      let anyDamaged = false;
+      const alertLines = [];
+
+      for (const atk of unprocessed) {
+        atk.processed = true;
+        atk.processedAt = new Date().toISOString();
+
+        const hasShield = !atk.isReflect && (Number(currentUser.pvpArsenal?.mirror_shield) || 0) > 0;
+        const itemLabel = isPvpEn() ? (atk.itemEnName || atk.itemThName) : (atk.itemThName || atk.itemEnName);
+        const attackerName = atk.fromName || atk.fromId || pvpTxt('เพื่อน', 'A friend');
+
+        if (hasShield) {
+          currentUser.pvpArsenal.mirror_shield = Math.max(0, (Number(currentUser.pvpArsenal.mirror_shield) || 0) - 1);
+          atk.blockedByShield = true;
+          anyBlocked = true;
+
+          currentUser.pvpBattleLogs.unshift({
+            id: 'log_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+            direction: 'defend',
+            thText: `🛡️ โล่สะท้อนทำงาน! ป้องกัน "${atk.itemThName}" จาก ${attackerName} และสะท้อน -15 แต้มกลับไป!`,
+            enText: `🛡️ Mirror Shield blocked "${atk.itemEnName}" from ${attackerName} and reflected -15 pts back!`,
+            timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+          });
+
+          alertLines.push(pvpTxt(
+            `🛡️ โล่สะท้อนทำงาน! กัน "${itemLabel}" จาก ${attackerName} และสะท้อน -15 แต้มกลับไป!`,
+            `🛡️ Mirror Shield blocked "${itemLabel}" from ${attackerName} & reflected -15 pts!`
+          ));
+
+          await sendReflectAttackToAttacker(
+            atk.fromId,
+            atk.itemThName || 'การโจมตี',
+            atk.itemEnName || 'Attack'
+          );
+        } else {
+          const ptsLoss = Math.max(0, Number(atk.ptsDmg) || 0);
+          const hpLoss = Math.max(0, Number(atk.hpPctDmg) || 0);
+
+          if (ptsLoss > 0) {
+            currentUser.points = (Number(currentUser.points) || 0) - ptsLoss;
+          }
+          if (hpLoss > 0) {
+            if (typeof window.changeHp === 'function') {
+              window.changeHp(-hpLoss);
+            } else {
+              currentUser.hp = Math.max(0, Math.min(100, (Number(currentUser.hp ?? 100)) - hpLoss));
+            }
+          }
+
+          if (atk.tauntText) {
+            currentUser.pvpMeteorTaunt = {
+              text: atk.tauntText,
+              fromName: attackerName,
+              expiresAt: Date.now() + 24 * 60 * 60 * 1000
+            };
+          }
+
+          anyDamaged = true;
+          const dmgSummaryTh = [
+            ptsLoss > 0 ? `-${ptsLoss} แต้ม` : '',
+            hpLoss > 0 ? `-${hpLoss}% HP` : ''
+          ].filter(Boolean).join(' และ ');
+          const dmgSummaryEn = [
+            ptsLoss > 0 ? `-${ptsLoss} pts` : '',
+            hpLoss > 0 ? `-${hpLoss}% HP` : ''
+          ].filter(Boolean).join(' & ');
+
+          currentUser.pvpBattleLogs.unshift({
+            id: 'log_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+            direction: 'incoming',
+            thText: `${atk.itemIcon || '⚔️'} ถูก ${attackerName} โจมตีด้วย "${atk.itemThName}" (${dmgSummaryTh})`,
+            enText: `${atk.itemIcon || '⚔️'} Attacked by ${attackerName} with "${atk.itemEnName}" (${dmgSummaryEn})`,
+            timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+          });
+
+          alertLines.push(pvpTxt(
+            `${atk.itemIcon || '⚔️'} ถูก ${attackerName} โจมตีด้วย "${itemLabel}" (${dmgSummaryTh})`,
+            `${atk.itemIcon || '⚔️'} Hit by ${attackerName} using "${itemLabel}" (${dmgSummaryEn})`
+          ));
+        }
+      }
+
+      if (currentUser.pvpBattleLogs.length > 30) {
+        currentUser.pvpBattleLogs = currentUser.pvpBattleLogs.slice(0, 30);
+      }
+
+      if (navigator.vibrate && anyDamaged) {
+        try { navigator.vibrate([300, 120, 300]); } catch (e) {}
+      }
+      playPvpAttackSound(anyBlocked && !anyDamaged);
+
+      if (typeof window.showIosInAppBanner === 'function' && alertLines.length) {
+        window.showIosInAppBanner(
+          anyDamaged
+            ? pvpTxt('⚔️ แจ้งเตือนการโจมตี PvP!', '⚔️ PvP Attack Alert!')
+            : pvpTxt('🛡️ โล่สะท้อนทำงาน!', '🛡️ Mirror Shield Activated!'),
+          alertLines.join(' | ')
+        );
+      }
+
+      updateTopRightPvpBadge();
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+    } finally {
+      _pvpProcessingQueue = false;
+    }
+  }
+
+  /* --- แสดงข้อความเยาะเย้ยจาก Meteor Strike บน Dashboard (ถ้ามีและยังไม่หมดอายุ) --- */
+  function injectMeteorTauntOnDashboard() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    const headerBox = document.getElementById('bioMiniHeader');
+    if (!headerBox || !headerBox.parentNode) return;
+
+    const existing = document.getElementById('addonPvpMeteorTauntBox');
+    const taunt = currentUser.pvpMeteorTaunt;
+    if (!taunt || !taunt.text || (taunt.expiresAt && Date.now() > taunt.expiresAt)) {
+      if (existing) existing.remove();
+      return;
+    }
+
+    let box = existing;
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'addonPvpMeteorTauntBox';
+      box.style.cssText = 'width:100%;grid-column:1/-1;box-sizing:border-box;';
+    }
+    box.innerHTML = `
+      <div class="pvp-taunt-banner" style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+        <div>
+          <div style="font-size:10px;color:#fda4af;margin-bottom:2px;">
+            ${pvpTxt(`ข้อความเยาะเย้ยจาก ${pvpEsc(taunt.fromName || 'เพื่อน')}:`, `Taunt from ${pvpEsc(taunt.fromName || 'Friend')}:`)}
+          </div>
+          <div>${pvpEsc(taunt.text)}</div>
+        </div>
+        <button type="button" onclick="dismissPvpMeteorTaunt()" style="background:#1e293b;border:1px solid #475569;color:#fff;font-size:10px;padding:4px 8px;border-radius:6px;cursor:pointer;flex-shrink:0;">
+          ${pvpTxt('รับทราบ', 'OK')}
+        </button>
+      </div>
+    `;
+
+    if (box.parentNode !== headerBox.parentNode || box.nextSibling !== headerBox) {
+      headerBox.parentNode.insertBefore(box, headerBox);
+    }
+  }
+
+  window.dismissPvpMeteorTaunt = function() {
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      currentUser.pvpMeteorTaunt = null;
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    }
+    const el = document.getElementById('addonPvpMeteorTauntBox');
+    if (el) el.remove();
+  };
+
+  /* --- 3. Modal ร้านค้า & ลานประลอง (#pvpBattleModal) --- */
+  window.openPvpBattleModal = async function(defaultTab = 'shop', targetFriendId = '') {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    injectPvpStyles();
+    ensureUserPvpFields();
+
+    if (defaultTab === 'arena' || defaultTab === 'shop') {
+      _pvpActiveTab = defaultTab;
+    }
+    if (targetFriendId) {
+      _pvpSelectedTargetId = String(targetFriendId);
+    }
+
+    // เคลียร์สถานะแจ้งเตือน Badge เมื่อเปิดหน้า PvP
+    let markedSeen = false;
+    (currentUser.incomingPvpAttacks || []).forEach((a) => {
+      if (a && !a.seenByVictim) {
+        a.seenByVictim = true;
+        markedSeen = true;
+      }
+    });
+    if (markedSeen) {
+      updateTopRightPvpBadge();
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    }
+
+    let modal = document.getElementById('pvpBattleModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'pvpBattleModal';
+      modal.className = 'pvp-modal-overlay';
+      document.body.appendChild(modal);
+    }
+    modal.style.display = 'flex';
+    await renderPvpBattleModalBody();
+  };
+
+  window.closePvpBattleModal = function() {
+    const modal = document.getElementById('pvpBattleModal');
+    if (modal) modal.style.display = 'none';
+  };
+
+  window.switchPvpModalTab = function(tabName) {
+    _pvpActiveTab = tabName === 'arena' ? 'arena' : 'shop';
+    renderPvpBattleModalBody();
+  };
+
+  window.selectPvpTargetFriend = function(fid) {
+    _pvpSelectedTargetId = String(fid || '');
+    renderPvpBattleModalBody();
+  };
+
+  window.goToDailyQuestFromPvp = function() {
+    closePvpBattleModal();
+    if (typeof window.openDailyQuestModal === 'function') {
+      window.openDailyQuestModal(true);
+    }
+  };
+
+  async function fetchPvpFriendsCloudMap(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && _pvpCloudUsersCache && now - _pvpCloudCacheTs < 10000) {
+      return _pvpCloudUsersCache;
+    }
+    try {
+      const res = await fetch(`${PVP_DB_URL}/users.json`);
+      const data = await res.json();
+      if (data && typeof data === 'object') {
+        _pvpCloudUsersCache = data;
+        _pvpCloudCacheTs = now;
+        return data;
+      }
+    } catch (e) {}
+    return _pvpCloudUsersCache || {};
+  }
+
+  window.buyPvpShopItem = function(itemId) {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    ensureUserPvpFields();
+
+    const item = PVP_ITEMS.find((i) => i.id === itemId);
+    if (!item) return;
+
+    const unlock = checkPvpUnlockConditions();
+    if (!unlock.questDone) {
+      alert(pvpTxt(
+        '🔒 ยังไม่สามารถซื้อได้! คุณต้องทำเควสประจำวันของวันนี้ให้สำเร็จก่อน',
+        '🔒 Locked! You must complete today’s Daily Quest first.'
+      ));
+      return;
+    }
+    if (!unlock.hasMinPoints) {
+      alert(pvpTxt(
+        `🔒 แต้มสะสมไม่ถึงเกณฑ์ขั้นต่ำ 100 แต้ม (ปัจจุบันมี ${unlock.currentPoints} / 100 แต้ม)`,
+        `🔒 Minimum 100 points required to unlock shop (Current: ${unlock.currentPoints} / 100 pts).`
+      ));
+      return;
+    }
+    if (unlock.currentPoints < item.cost) {
+      alert(pvpTxt(
+        `แต้มสะสมไม่พอซื้อ "${item.thName}" (ต้องใช้ ${item.cost} แต้ม)`,
+        `Not enough points to buy "${item.enName}" (${item.cost} pts required).`
+      ));
+      return;
+    }
+
+    currentUser.points = unlock.currentPoints - item.cost;
+    currentUser.pvpArsenal[item.id] = (Number(currentUser.pvpArsenal[item.id]) || 0) + 1;
+
+    if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    if (typeof window.renderAll === 'function') window.renderAll();
+    renderPvpBattleModalBody();
+
+    const itemName = isPvpEn() ? item.enName : item.thName;
+    if (typeof window.showIosInAppBanner === 'function') {
+      window.showIosInAppBanner(
+        pvpTxt('🛒 ซื้อไอเทมสำเร็จ!', '🛒 Item Purchased!'),
+        pvpTxt(
+          `ได้รับ ${item.icon} ${itemName} เข้าคลังอาวุธแล้ว (คงเหลือ ${currentUser.points} แต้ม)`,
+          `Added ${item.icon} ${itemName} to your arsenal (${currentUser.points} pts left)`
+        )
+      );
+    }
+  };
+
+  /* --- 4. ส่งการโจมตีแบบ Safe Cloud Queue --- */
+  window.launchPvpAttackOnFriend = async function(itemId) {
+    if (_pvpSendingAttack) return;
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    ensureUserPvpFields();
+
+    const item = PVP_ITEMS.find((i) => i.id === itemId && !i.isShield);
+    if (!item) return;
+
+    const unlock = checkPvpUnlockConditions();
+    if (!unlock.hasMinPoints) {
+      alert(pvpTxt(
+        `🔒 ต้องมีแต้มสะสมขั้นต่ำ 100 แต้มจึงจะเปิดฉากโจมตีเพื่อนได้ (ปัจจุบัน ${unlock.currentPoints} / 100 แต้ม)`,
+        `🔒 You need at least 100 points to attack friends (Current: ${unlock.currentPoints} / 100 pts).`
+      ));
+      return;
+    }
+
+    const ownedQty = Number(currentUser.pvpArsenal[item.id]) || 0;
+    if (ownedQty <= 0) {
+      alert(pvpTxt('คุณไม่มีไอเทมชิ้นนี้ในคลัง กรุณาซื้อจากร้านค้าก่อน', 'You do not own this item. Buy it from the shop first.'));
+      return;
+    }
+
+    const targetId = String(_pvpSelectedTargetId || '').trim();
+    if (!targetId) {
+      alert(pvpTxt('กรุณาเลือกเพื่อนเป้าหมายที่ต้องการโจมตีก่อนครับ', 'Please select a target friend first.'));
+      return;
+    }
+
+    _pvpSendingAttack = true;
+    renderPvpBattleModalBody();
+
+    try {
+      const targetKey = pvpSafeKey(targetId);
+      const res = await fetch(`${PVP_DB_URL}/users/${targetKey}.json`);
+      const targetUser = await res.json();
+
+      if (!targetUser) {
+        alert(pvpTxt('ไม่พบข้อมูลเพื่อนเป้าหมายบนเซิร์ฟเวอร์', 'Target friend not found on server.'));
+        return;
+      }
+
+      const targetPts = Number(targetUser.points) || 0;
+      const targetHp = Number(targetUser.hp ?? 100);
+
+      // เงื่อนไขป้องกันการซ้ำเติมเป้าหมายที่ปางตาย
+      if (targetPts <= 0 || targetHp <= 1) {
+        alert(pvpTxt(
+          'เป้าหมายอยู่ในสภาพปางตาย ไม่สามารถซ้ำเติมได้',
+          'Target is near death (points <= 0 or HP <= 1) and cannot be attacked!'
+        ));
+        return;
+      }
+
+      // เตรียมข้อมูลคิวโจมตี Safe Cloud Queue (ไม่แก้ตัวเลข points / hp ของเพื่อนทับตรงๆ)
+      if (!Array.isArray(targetUser.incomingPvpAttacks)) {
+        targetUser.incomingPvpAttacks = [];
+      }
+
+      let tauntText = '';
+      if (item.isMeteor) {
+        const pool = isPvpEn() ? PVP_METEOR_TAUNTS.en : PVP_METEOR_TAUNTS.th;
+        tauntText = pool[Math.floor(Math.random() * pool.length)];
+      }
+
+      const attackPayload = {
+        id: 'pvp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        fromId: currentUser.id,
+        fromName: currentUser.name || currentUser.id,
+        itemId: item.id,
+        itemIcon: item.icon,
+        itemThName: item.thName,
+        itemEnName: item.enName,
+        ptsDmg: item.ptsDmg,
+        hpPctDmg: item.hpPctDmg,
+        isMeteor: item.isMeteor,
+        tauntText,
+        createdAt: new Date().toISOString(),
+        processed: false,
+        seenByVictim: false
+      };
+
+      targetUser.incomingPvpAttacks.push(attackPayload);
+      if (targetUser.incomingPvpAttacks.length > 25) {
+        targetUser.incomingPvpAttacks = targetUser.incomingPvpAttacks.slice(-25);
+      }
+
+      // อัปเดตเฉพาะคิวโจมตีบน Firebase ของเพื่อน
+      await fetch(`${PVP_DB_URL}/users/${targetKey}.json`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(targetUser)
+      });
+
+      // หักไอเทมออกจากคลังของผู้โจมตี
+      currentUser.pvpArsenal[item.id] = Math.max(0, ownedQty - 1);
+
+      // ถ้าเป็นมือขโมยแต้ม (Point Leech) บวก +25 แต้มเข้าตัวผู้โจมตีทันที
+      if (item.leechPts > 0) {
+        currentUser.points = (Number(currentUser.points) || 0) + item.leechPts;
+      }
+
+      const targetDisplayName = targetUser.name || targetUser.id;
+      currentUser.pvpBattleLogs.unshift({
+        id: 'log_' + Date.now(),
+        direction: 'outgoing',
+        thText: `${item.icon} โจมตี ${targetDisplayName} ด้วย "${item.thName}"${item.leechPts > 0 ? ` (+${item.leechPts} แต้มเข้าตัว)` : ''}`,
+        enText: `${item.icon} Attacked ${targetDisplayName} with "${item.enName}"${item.leechPts > 0 ? ` (+${item.leechPts} pts gained)` : ''}`,
+        timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+      });
+      if (currentUser.pvpBattleLogs.length > 30) {
+        currentUser.pvpBattleLogs = currentUser.pvpBattleLogs.slice(0, 30);
+      }
+
+      _pvpCloudCacheTs = 0;
+      if (typeof window.fireConfetti === 'function') window.fireConfetti();
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+
+      alert(pvpTxt(
+        `⚔️ ส่งการโจมตี "${item.thName}" ใส่ ${targetDisplayName} สำเร็จ!${item.leechPts > 0 ? `\n🧲 ดูดแต้มเข้าตัวคุณทันที +${item.leechPts} แต้ม!` : ''}`,
+        `⚔️ Launched "${item.enName}" at ${targetDisplayName}!${item.leechPts > 0 ? `\n🧲 Leeched +${item.leechPts} pts immediately!` : ''}`
+      ));
+    } catch (err) {
+      alert(pvpTxt(
+        'ไม่สามารถส่งการโจมตีได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่',
+        'Failed to launch attack. Please check your connection and try again.'
+      ));
+    } finally {
+      _pvpSendingAttack = false;
+      renderPvpBattleModalBody();
+    }
+  };
+
+  window.renderPvpBattleModalBody = async function() {
+    const modal = document.getElementById('pvpBattleModal');
+    if (!modal || typeof currentUser === 'undefined' || !currentUser) return;
+    ensureUserPvpFields();
+
+    const en = isPvpEn();
+    const unlock = checkPvpUnlockConditions();
+    const ptsProgressPct = Math.min(100, Math.max(0, Math.round((unlock.currentPoints / 100) * 100)));
+    const arsenalTotal = getTotalArsenalCount();
+    const shieldCount = Number(currentUser.pvpArsenal.mirror_shield) || 0;
+
+    // กล่องตรวจสอบ 2 เงื่อนไขปลดล็อก
+    const cond1Badge = unlock.questDone
+      ? `<div style="display:flex;align-items:center;justify-content:space-between;background:rgba(16,185,129,0.14);border:1px solid #10b981;color:#6ee7b7;padding:8px 10px;border-radius:10px;font-size:12px;font-weight:700;">
+           <span>✅ ${pvpTxt('เงื่อนไข 1: สำเร็จเควสประจำวันแล้ว', 'Condition 1: Daily Quest Completed')}</span>
+         </div>`
+      : `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(239,68,68,0.16);border:1px solid #ef4444;color:#fca5a5;padding:8px 10px;border-radius:10px;font-size:12px;font-weight:700;">
+           <span>🔒 ${pvpTxt('เงื่อนไข 1: ต้องทำเควสประจำวันนี้ให้สำเร็จก่อน', 'Condition 1: Complete today’s Daily Quest first')}</span>
+           <button type="button" onclick="goToDailyQuestFromPvp()" style="background:#f59e0b;color:#020617;border:none;border-radius:7px;padding:4px 9px;font-size:11px;font-weight:800;cursor:pointer;flex-shrink:0;">
+             ${pvpTxt('ไปทำเควส', 'Do Quest')}
+           </button>
+         </div>`;
+
+    const cond2Badge = unlock.hasMinPoints
+      ? `<div style="background:rgba(16,185,129,0.14);border:1px solid #10b981;color:#6ee7b7;padding:8px 10px;border-radius:10px;font-size:12px;font-weight:700;">
+           ✅ ${pvpTxt(`เงื่อนไข 2: แต้มสะสมพร้อมรบ (${unlock.currentPoints} / 100 แต้ม)`, `Condition 2: Points Ready (${unlock.currentPoints} / 100 pts)`)}
+         </div>`
+      : `<div style="background:rgba(245,158,11,0.14);border:1px solid #f59e0b;color:#fde68a;padding:8px 10px;border-radius:10px;font-size:12px;">
+           <div style="display:flex;justify-content:space-between;font-weight:700;margin-bottom:5px;">
+             <span>🔒 ${pvpTxt('เงื่อนไข 2: แต้มสะสมขั้นต่ำ 100 แต้ม', 'Condition 2: Min 100 Points Required')}</span>
+             <span>${unlock.currentPoints} / 100</span>
+           </div>
+           <div style="width:100%;height:7px;background:#020617;border-radius:999px;overflow:hidden;border:1px solid #334155;">
+             <div style="width:${ptsProgressPct}%;height:100%;background:linear-gradient(90deg,#f59e0b,#ef4444);transition:width 0.3s ease;"></div>
+           </div>
+         </div>`;
+
+    let tabContentHtml = '';
+
+    if (_pvpActiveTab === 'shop') {
+      const itemsHtml = PVP_ITEMS.map((item) => {
+        const owned = Number(currentUser.pvpArsenal[item.id]) || 0;
+        const canAfford = unlock.currentPoints >= item.cost;
+        const canBuy = unlock.unlocked && canAfford;
+
+        let lockReason = '';
+        if (!unlock.questDone) lockReason = pvpTxt('ล็อก: ทำเควสวันนี้ก่อน', 'Locked: Finish Quest');
+        else if (!unlock.hasMinPoints) lockReason = pvpTxt('ล็อก: ต้องมี >= 100 แต้ม', 'Locked: Need >= 100 pts');
+        else if (!canAfford) lockReason = pvpTxt('แต้มไม่พอ', 'Insufficient pts');
+
+        return `
+          <div style="background:#020617;border:1px solid ${item.isShield ? '#38bdf8' : '#334155'};border-radius:12px;padding:11px 12px;margin-bottom:9px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+              <div style="min-width:0;">
+                <div style="font-size:14px;font-weight:800;color:#fff;">
+                  ${item.icon} ${pvpEsc(en ? item.enName : item.thName)}
+                </div>
+                <div style="font-size:11.5px;color:#cbd5e1;margin-top:3px;line-height:1.4;">
+                  ${pvpEsc(en ? item.enDesc : item.thDesc)}
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+                  <span style="font-size:11px;font-weight:800;color:#fbbf24;background:rgba(245,158,11,0.15);border:1px solid rgba(245,158,11,0.4);padding:2px 8px;border-radius:999px;">
+                    ${pvpTxt(`ราคา ${item.cost} แต้ม`, `Cost: ${item.cost} pts`)}
+                  </span>
+                  <span style="font-size:11px;color:#34d399;font-weight:700;">
+                    ${pvpTxt(`ในคลัง: ${owned} ชิ้น`, `Owned: ${owned}`)}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onclick="buyPvpShopItem('${item.id}')"
+                ${canBuy ? '' : 'disabled'}
+                style="flex-shrink:0;padding:8px 11px;border-radius:9px;border:none;font-size:11.5px;font-weight:800;cursor:${canBuy ? 'pointer' : 'not-allowed'};background:${canBuy ? '#10b981' : '#1e293b'};color:${canBuy ? '#020617' : '#64748b'};opacity:${canBuy ? '1' : '0.75'};"
+              >
+                ${canBuy ? pvpTxt('ซื้อไอเทม', 'Buy') : lockReason}
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      tabContentHtml = `
+        <div style="display:flex;flex-direction:column;gap:7px;margin-bottom:12px;">
+          ${cond1Badge}
+          ${cond2Badge}
+        </div>
+        ${itemsHtml}
+      `;
+    } else {
+      // แท็บ 2: ลานประลอง & โจมตีเพื่อน (PvP Arena)
+      const friendIds = Array.isArray(currentUser.cloudFriends) ? currentUser.cloudFriends : [];
+      const cloudMap = await fetchPvpFriendsCloudMap(false);
+      const friendsList = friendIds
+        .map((fid) => cloudMap[pvpSafeKey(fid)] || Object.values(cloudMap).find((u) => String(u?.id) === String(fid)))
+        .filter(Boolean);
+
+      if (friendsList.length && !friendsList.some((f) => String(f.id) === _pvpSelectedTargetId)) {
+        _pvpSelectedTargetId = String(friendsList[0].id);
+      }
+
+      const selectedFriend = friendsList.find((f) => String(f.id) === _pvpSelectedTargetId) || null;
+      const targetPts = Number(selectedFriend?.points) || 0;
+      const targetHp = Number(selectedFriend?.hp ?? 100);
+      const isTargetNearDeath = selectedFriend ? (targetPts <= 0 || targetHp <= 1) : false;
+
+      const friendSelectorHtml = friendsList.length
+        ? `
+          <div style="margin-bottom:12px;">
+            <label style="display:block;font-size:11.5px;color:#94a3b8;font-weight:700;margin-bottom:5px;">
+              ${pvpTxt('🎯 เลือกเป้าหมายโจมตี (จากรายชื่อเพื่อน):', '🎯 Select Target Friend:')}
+            </label>
+            <select onchange="selectPvpTargetFriend(this.value)" style="width:100%;box-sizing:border-box;background:#020617;border:1.5px solid #f43f5e;color:#fff;padding:9px 10px;border-radius:10px;font-size:16px;font-weight:700;">
+              ${friendsList.map((f) => {
+                const fPts = Number(f.points) || 0;
+                const fHp = Number(f.hp ?? 100);
+                const deadTag = (fPts <= 0 || fHp <= 1) ? pvpTxt(' [ปางตาย]', ' [Near Death]') : '';
+                return `<option value="${pvpEsc(f.id)}" ${String(f.id) === _pvpSelectedTargetId ? 'selected' : ''}>${pvpEsc(f.name || f.id)} (${fPts} pts | HP ${fHp}%)${deadTag}</option>`;
+              }).join('')}
+            </select>
+            ${isTargetNearDeath ? `
+              <div style="margin-top:6px;background:rgba(239,68,68,0.18);border:1px solid #ef4444;color:#fca5a5;font-size:11.5px;font-weight:800;padding:7px 10px;border-radius:8px;">
+                ⚠️ ${pvpTxt('เป้าหมายอยู่ในสภาพปางตาย ไม่สามารถซ้ำเติมได้', 'Target is near death and cannot be attacked!')}
+              </div>
+            ` : ''}
+          </div>
+        `
+        : `
+          <div style="text-align:center;padding:18px;background:#020617;border:1px dashed #334155;border-radius:12px;margin-bottom:12px;">
+            <div style="font-size:13px;font-weight:700;color:#fff;margin-bottom:4px;">
+              ${pvpTxt('ยังไม่มีเพื่อนให้โจมตี', 'No Friends to Attack Yet')}
+            </div>
+            <div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">
+              ${pvpTxt('เพิ่มเพื่อนก่อนจึงจะสามารถเลือกเป้าหมายในลานประลองได้', 'Add friends first to select a target in the arena.')}
+            </div>
+            <button type="button" onclick="closePvpBattleModal(); openGameFriendManagerModal('add');" class="btn btn-primary btn-sm">
+              ${pvpTxt('+ ไปหน้าเพิ่มเพื่อน', '+ Add Friends')}
+            </button>
+          </div>
+        `;
+
+      const attackWeapons = PVP_ITEMS.filter((it) => !it.isShield);
+      const arsenalHtml = attackWeapons.map((item) => {
+        const qty = Number(currentUser.pvpArsenal[item.id]) || 0;
+        const canAttack =
+          !_pvpSendingAttack &&
+          friendsList.length > 0 &&
+          selectedFriend &&
+          !isTargetNearDeath &&
+          unlock.hasMinPoints &&
+          qty > 0;
+
+        let btnLabel = pvpTxt('⚔️ โจมตีเลย!', '⚔️ Attack!');
+        if (_pvpSendingAttack) btnLabel = pvpTxt('กำลังยิง...', 'Firing...');
+        else if (!unlock.hasMinPoints) btnLabel = pvpTxt('ต้องมี >= 100 แต้ม', 'Need >= 100 pts');
+        else if (qty <= 0) btnLabel = pvpTxt('ไม่มีไอเทม', 'Out of stock');
+        else if (isTargetNearDeath) btnLabel = pvpTxt('ปางตาย', 'Protected');
+
+        return `
+          <div style="background:#020617;border:1px solid ${qty > 0 ? '#be123c' : '#1e293b'};border-radius:11px;padding:10px 12px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <div style="min-width:0;">
+              <div style="font-size:13px;font-weight:800;color:#fff;">
+                ${item.icon} ${pvpEsc(en ? item.enName : item.thName)}
+                <span style="font-size:11px;color:#34d399;margin-left:4px;">(x${qty})</span>
+              </div>
+              <div style="font-size:11px;color:#94a3b8;margin-top:2px;">
+                ${pvpEsc(en ? item.enDesc : item.thDesc)}
+              </div>
+            </div>
+            <button
+              type="button"
+              onclick="launchPvpAttackOnFriend('${item.id}')"
+              ${canAttack ? '' : 'disabled'}
+              style="flex-shrink:0;padding:8px 11px;border-radius:9px;border:none;font-size:11.5px;font-weight:800;cursor:${canAttack ? 'pointer' : 'not-allowed'};background:${canAttack ? '#e11d48' : '#1e293b'};color:${canAttack ? '#fff' : '#64748b'};"
+            >
+              ${btnLabel}
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      const recentLogs = (currentUser.pvpBattleLogs || []).slice(0, 8);
+      const logsHtml = recentLogs.length
+        ? recentLogs.map((lg) => `
+            <div style="font-size:11px;color:#cbd5e1;padding:6px 8px;background:#020617;border-left:3px solid ${lg.direction === 'outgoing' ? '#f43f5e' : (lg.direction === 'defend' ? '#38bdf8' : '#f59e0b')};border-radius:6px;margin-bottom:5px;">
+              <div>${pvpEsc(en ? lg.enText : lg.thText)}</div>
+              <div style="font-size:9.5px;color:#64748b;margin-top:2px;">${pvpEsc(lg.timeStr || '')}</div>
+            </div>
+          `).join('')
+        : `<div style="font-size:11px;color:#64748b;text-align:center;padding:10px;">${pvpTxt('ยังไม่มีประวัติการต่อสู้', 'No battle logs yet')}</div>`;
+
+      tabContentHtml = `
+        ${!unlock.hasMinPoints ? `<div style="margin-bottom:10px;">${cond2Badge}</div>` : ''}
+        <div style="background:rgba(56,189,248,0.12);border:1px solid #38bdf8;border-radius:10px;padding:8px 10px;font-size:12px;color:#bae6fd;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;">
+          <span>🛡️ ${pvpTxt('โล่สะท้อนการโจมตี (ทำงานอัตโนมัติ):', 'Mirror Shield (Auto-Defense):')}</span>
+          <strong style="color:#38bdf8;">${shieldCount} ${pvpTxt('ชิ้น', 'active')}</strong>
+        </div>
+        ${friendSelectorHtml}
+        <div style="font-size:12px;font-weight:800;color:#fda4af;margin-bottom:7px;">
+          ${pvpTxt('🎒 คลังอาวุธโจมตีของคุณ:', '🎒 Your Attack Arsenal:')}
+        </div>
+        ${arsenalHtml}
+        <div style="margin-top:12px;">
+          <div style="font-size:12px;font-weight:800;color:#94a3b8;margin-bottom:6px;">
+            ${pvpTxt('📜 บันทึกการปะทะล่าสุด:', '📜 Recent Battle Logs:')}
+          </div>
+          ${logsHtml}
+        </div>
+      `;
+    }
+
+    modal.innerHTML = `
+      <div class="pvp-modal-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <div>
+            <strong style="font-size:16px;color:#fb7185;">
+              ⚔️ ${pvpTxt('ลานประลอง & ร้านค้าโจมตี (PvP)', 'PvP Arena & Attack Shop')}
+            </strong>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">
+              ${pvpTxt(`แต้มของคุณ: ${unlock.currentPoints} pts | ไอเทมในคลัง: ${arsenalTotal} ชิ้น`, `Your Points: ${unlock.currentPoints} pts | Arsenal: ${arsenalTotal} items`)}
+            </div>
+          </div>
+          <button type="button" onclick="closePvpBattleModal()" class="btn btn-danger btn-sm">
+            ${pvpTxt('ปิด', 'Close')}
+          </button>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;background:#020617;padding:5px;border-radius:10px;border:1px solid #334155;margin-bottom:12px;">
+          <button type="button" onclick="switchPvpModalTab('shop')" style="padding:8px;border-radius:7px;border:none;font-size:12px;font-weight:800;cursor:pointer;background:${_pvpActiveTab === 'shop' ? '#e11d48' : 'transparent'};color:${_pvpActiveTab === 'shop' ? '#fff' : '#94a3b8'};">
+            🛒 ${pvpTxt('ร้านค้าอาวุธโจมตี', 'Attack Shop')}
+          </button>
+          <button type="button" onclick="switchPvpModalTab('arena')" style="padding:8px;border-radius:7px;border:none;font-size:12px;font-weight:800;cursor:pointer;background:${_pvpActiveTab === 'arena' ? '#e11d48' : 'transparent'};color:${_pvpActiveTab === 'arena' ? '#fff' : '#94a3b8'};">
+            ⚔️ ${pvpTxt(`ลานประลอง (${arsenalTotal})`, `PvP Arena (${arsenalTotal})`)}
+          </button>
+        </div>
+
+        <div class="pvp-scroll-body">
+          ${tabContentHtml}
+        </div>
+      </div>
+    `;
+  };
+
+  /* --- 2. จุดที่ 2: แทรกปุ่ม "⚔️ โจมตีเพื่อน (PvP)" ในการ์ดรายชื่อเพื่อน และหน้า Leaderboard --- */
+  function injectPvpAttackButtonsIntoFriendManager() {
+    const bodyEl = document.getElementById('gameFriendTabBody');
+    if (!bodyEl || window.activeFriendTab !== 'friends') return;
+
+    const cards = Array.from(bodyEl.children);
+    cards.forEach((card) => {
+      if (card.querySelector('.addonPvpFriendCardBtn')) return;
+      const txt = card.textContent || '';
+      const idMatch = txt.match(/ID:\s*([^\s•]+)/);
+      const targetId = idMatch ? idMatch[1].trim() : '';
+      if (!targetId) return;
+
+      const actionRow = card.querySelector('div[style*="justify-content:flex-end"]');
+      if (!actionRow) return;
+
+      const atkBtn = document.createElement('button');
+      atkBtn.type = 'button';
+      atkBtn.className = 'btn btn-sm addonPvpFriendCardBtn';
+      atkBtn.style.cssText = 'background:#881337;border:1px solid #f43f5e;color:#ffe4e6;font-weight:800;';
+      atkBtn.textContent = pvpTxt('⚔️ โจมตีเพื่อน (PvP)', '⚔️ Attack (PvP)');
+      atkBtn.onclick = () => {
+        const fm = document.getElementById('gameFriendManagerModal');
+        if (fm) fm.style.display = 'none';
+        window.openPvpBattleModal('arena', targetId);
+      };
+      actionRow.insertBefore(atkBtn, actionRow.firstChild);
+    });
+  }
+
+  function injectPvpAttackButtonsIntoLeaderboard() {
+    const container = document.getElementById('cloudLeaderboardContainer');
+    if (!container) return;
+
+    const cards = Array.from(container.children);
+    cards.forEach((card) => {
+      if (card.querySelector('.addonPvpLbCardBtn')) return;
+      const txt = card.textContent || '';
+      if (txt.includes('คุณ') || txt.includes('(You)')) return;
+
+      const idMatch = txt.match(/ID:\s*([^\s•]+)/);
+      const targetId = idMatch ? idMatch[1].trim() : '';
+      if (!targetId) return;
+
+      const bottomRow = card.querySelector('div[style*="justify-content:space-between"][style*="margin-top:6px"]');
+      if (!bottomRow) return;
+
+      let btnGroup = bottomRow.querySelector('.addonPvpLbActionGroup');
+      if (!btnGroup) {
+        btnGroup = document.createElement('div');
+        btnGroup.className = 'addonPvpLbActionGroup';
+        btnGroup.style.cssText = 'display:flex;align-items:center;gap:5px;flex-wrap:wrap;';
+        const existingIgBtn = bottomRow.querySelector('button');
+        bottomRow.appendChild(btnGroup);
+        if (existingIgBtn) btnGroup.appendChild(existingIgBtn);
+      }
+
+      const atkBtn = document.createElement('button');
+      atkBtn.type = 'button';
+      atkBtn.className = 'btn btn-sm addonPvpLbCardBtn';
+      atkBtn.style.cssText = 'background:#881337;border:1px solid #f43f5e;color:#ffe4e6;padding:2px 8px;font-size:10px;font-weight:800;';
+      atkBtn.textContent = pvpTxt('⚔️ โจมตีเพื่อน (PvP)', '⚔️ Attack (PvP)');
+      atkBtn.onclick = () => {
+        const lbModal = document.getElementById('friendsSystemModal');
+        if (lbModal) lbModal.style.display = 'none';
+        window.openPvpBattleModal('arena', targetId);
+      };
+      btnGroup.insertBefore(atkBtn, btnGroup.firstChild);
+    });
+  }
+
+  /* --- Extend / Wrap ฟังก์ชันเดิมโดยไม่แก้ไขโค้ดเก่า --- */
+  const _prevBootApp23 = window.bootApp;
+  window.bootApp = function(user) {
+    const res = typeof _prevBootApp23 === 'function' ? _prevBootApp23.apply(this, arguments) : undefined;
+    setTimeout(() => {
+      ensureUserPvpFields();
+      window.injectTopRightPvpButton();
+      injectMeteorTauntOnDashboard();
+      processIncomingPvpQueue();
+    }, 340);
+    return res;
+  };
+
+  const _prevRenderDashboard23 = window.renderDashboard;
+  window.renderDashboard = function() {
+    const res = typeof _prevRenderDashboard23 === 'function' ? _prevRenderDashboard23.apply(this, arguments) : undefined;
+    injectMeteorTauntOnDashboard();
+    updateTopRightPvpBadge();
+    return res;
+  };
+
+  const _prevRenderGameFriendManagerModal23 = window.renderGameFriendManagerModal;
+  window.renderGameFriendManagerModal = async function() {
+    const res = typeof _prevRenderGameFriendManagerModal23 === 'function'
+      ? await _prevRenderGameFriendManagerModal23.apply(this, arguments)
+      : undefined;
+    injectPvpAttackButtonsIntoFriendManager();
+    return res;
+  };
+
+  const _prevRenderFriendsModalContent23 = window.renderFriendsModalContent;
+  window.renderFriendsModalContent = async function() {
+    const res = typeof _prevRenderFriendsModalContent23 === 'function'
+      ? await _prevRenderFriendsModalContent23.apply(this, arguments)
+      : undefined;
+    injectPvpAttackButtonsIntoLeaderboard();
+    return res;
+  };
+
+  const _prevSyncCloudSocialState23 = window.syncCloudSocialState;
+  window.syncCloudSocialState = async function() {
+    const res = typeof _prevSyncCloudSocialState23 === 'function'
+      ? await _prevSyncCloudSocialState23.apply(this, arguments)
+      : undefined;
+
+    if (typeof currentUser !== 'undefined' && currentUser?.id) {
+      try {
+        const r = await fetch(`${PVP_DB_URL}/users/${pvpSafeKey(currentUser.id)}/incomingPvpAttacks.json`);
+        const cloudQueue = await r.json();
+        if (Array.isArray(cloudQueue)) {
+          ensureUserPvpFields();
+          const localMap = new Map(currentUser.incomingPvpAttacks.map((a) => [a.id, a]));
+          cloudQueue.forEach((cAtk) => {
+            if (!cAtk || !cAtk.id) return;
+            const localItem = localMap.get(cAtk.id);
+            if (localItem) {
+              localMap.set(cAtk.id, {
+                ...cAtk,
+                processed: localItem.processed || cAtk.processed,
+                seenByVictim: localItem.seenByVictim || cAtk.seenByVictim,
+                blockedByShield: localItem.blockedByShield || cAtk.blockedByShield
+              });
+            } else {
+              localMap.set(cAtk.id, cAtk);
+            }
+          });
+          currentUser.incomingPvpAttacks = Array.from(localMap.values()).slice(-25);
+        }
+      } catch (e) {}
+      await processIncomingPvpQueue();
+    }
+    return res;
+  };
+
+  const _prevSaveCurrentUser23 = window.saveCurrentUser;
+  window.saveCurrentUser = function() {
+    ensureUserPvpFields();
+    return typeof _prevSaveCurrentUser23 === 'function'
+      ? _prevSaveCurrentUser23.apply(this, arguments)
+      : undefined;
+  };
+
+  const _prevRenderAll23 = window.renderAll;
+  window.renderAll = function() {
+    const res = typeof _prevRenderAll23 === 'function' ? _prevRenderAll23.apply(this, arguments) : undefined;
+    window.injectTopRightPvpButton();
+    injectMeteorTauntOnDashboard();
+    injectPvpAttackButtonsIntoFriendManager();
+    injectPvpAttackButtonsIntoLeaderboard();
+    return res;
+  };
+
+  const _prevToggleAddonForceLang23 = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function() {
+    const res = typeof _prevToggleAddonForceLang23 === 'function'
+      ? _prevToggleAddonForceLang23.apply(this, arguments)
+      : undefined;
+    const modal = document.getElementById('pvpBattleModal');
+    if (modal && modal.style.display === 'flex') {
+      renderPvpBattleModalBody();
+    }
+    injectMeteorTauntOnDashboard();
+    injectPvpAttackButtonsIntoFriendManager();
+    injectPvpAttackButtonsIntoLeaderboard();
+    return res;
+  };
+
+  function startPvpBattleAddon() {
+    injectPvpStyles();
+    window.injectTopRightPvpButton();
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      ensureUserPvpFields();
+      injectMeteorTauntOnDashboard();
+      updateTopRightPvpBadge();
+      setTimeout(() => processIncomingPvpQueue(), 450);
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startPvpBattleAddon);
+  } else {
+    startPvpBattleAddon();
+  }
+})();
