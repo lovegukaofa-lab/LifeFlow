@@ -4397,3 +4397,446 @@ window.addEventListener('submit', function(e) {
     processPendingFraudPenaltiesOnOwner();
   }
 })();
+/* === 20. ZERO/NEGATIVE POINTS PENALTY BADGE & LOCKED THEME === */
+(function initZeroNegativePointsPenaltyAndLockedTheme() {
+  const DANGER_STYLE_ID = 'lifeflowDangerCrimsonThemeStyle';
+  const PENALTY_PHRASES = [
+    ['F อยู่ใกล้ ⬇', 'F is near ⬇'],
+    ['ไม่สามารถเปลี่ยนรูปหรือคำเตือนใจได้ จนกว่าแต้มจะกลับมามากกว่า 0', 'Cannot change avatar or bio motto until points are greater than 0.'],
+    ['🔒 ล็อกธีมสีวิกฤต: ต้องสะสมแต้มให้มากกว่า 0 จึงจะเปลี่ยนสีพื้นหลังได้', '🔒 Critical Theme Locked: Earn more than 0 points to change background theme.']
+  ];
+
+  function isDangerPoints(pts) {
+    return (Number(pts) || 0) <= 0;
+  }
+
+  function isEnActive() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function pText(thStr, enStr) {
+    return isEnActive() ? enStr : thStr;
+  }
+
+  function getFBadgeHtml() {
+    const label = pText('F อยู่ใกล้ ⬇', 'F is near ⬇');
+    return `<span class="addon-f-near-badge" style="position:absolute;top:-11px;left:50%;transform:translateX(-50%);z-index:8;background:#dc2626;color:#ffffff;border:1.5px solid #fca5a5;border-radius:999px;padding:1px 7px;font-size:9px;font-weight:900;line-height:1.25;white-space:nowrap;box-shadow:0 3px 10px rgba(220,38,38,0.75);pointer-events:none;">${label}</span>`;
+  }
+
+  function attachBadgeToAvatarContainer(container, pts) {
+    if (!container) return;
+    container.querySelectorAll('.addon-f-near-badge').forEach((el) => el.remove());
+
+    if (!isDangerPoints(pts)) return;
+
+    const computedPos = window.getComputedStyle(container).position;
+    if (!computedPos || computedPos === 'static') {
+      container.style.position = 'relative';
+    }
+    container.style.overflow = 'visible';
+
+    const wrap = document.createElement('div');
+    wrap.innerHTML = getFBadgeHtml();
+    const badge = wrap.firstElementChild;
+    if (badge) container.appendChild(badge);
+  }
+
+  function decorateAvatarNode(el, pts) {
+    if (!el || !el.parentElement) return;
+    const parent = el.parentElement;
+
+    if (parent.classList && parent.classList.contains('addon-f-avatar-shell')) {
+      attachBadgeToAvatarContainer(parent, pts);
+      return;
+    }
+
+    if (!isDangerPoints(pts)) return;
+
+    const shell = document.createElement('div');
+    shell.className = 'addon-f-avatar-shell';
+    const rectW = el.offsetWidth || parseInt(el.style.width, 10) || 42;
+    const rectH = el.offsetHeight || parseInt(el.style.height, 10) || 42;
+    shell.style.cssText = `position:relative;display:inline-flex;align-items:center;justify-content:center;width:${rectW}px;height:${rectH}px;flex-shrink:0;overflow:visible;`;
+
+    parent.insertBefore(shell, el);
+    shell.appendChild(el);
+    attachBadgeToAvatarContainer(shell, pts);
+  }
+
+  /* --- 2. บังคับเปลี่ยนธีมสีแดงเข้มวิกฤตเมื่อ points <= 0 และล็อกตัวเลือกในหน้า Settings --- */
+  function syncDangerThemeAndSettingsLock() {
+    const hasUser = typeof currentUser !== 'undefined' && currentUser;
+    const danger = hasUser ? isDangerPoints(currentUser.points) : false;
+
+    let styleEl = document.getElementById(DANGER_STYLE_ID);
+    if (danger) {
+      if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = DANGER_STYLE_ID;
+        document.head.appendChild(styleEl);
+      }
+      styleEl.textContent = `
+        :root,
+        [data-theme],
+        [data-theme="red"],
+        [data-theme="blue"],
+        [data-theme="emerald"] {
+          --bg: #1a0407 !important;
+          --card: #2b060c !important;
+          --card-2: #3b0912 !important;
+          --border: #7f1d1d !important;
+          --accent: #ef4444 !important;
+          --accent-hover: #dc2626 !important;
+          --accent-soft: rgba(239, 68, 68, 0.24) !important;
+        }
+        body {
+          background: radial-gradient(circle at top, #38070f 0%, #1a0407 65%, #110204 100%) !important;
+        }
+      `;
+    } else if (styleEl) {
+      styleEl.remove();
+      if (hasUser && typeof window.applyThemeAndSettings === 'function') {
+        try { window.applyThemeAndSettings(); } catch (e) {}
+      } else if (hasUser && currentUser.settings?.theme) {
+        document.documentElement.setAttribute('data-theme', currentUser.settings.theme);
+      }
+    }
+
+    lockSettingsThemeControls(danger);
+  }
+
+  function lockSettingsThemeControls(danger) {
+    const secSettings = document.getElementById('sec-settings');
+    const setThemeSelect = document.getElementById('set_theme');
+
+    const candidates = [];
+    if (setThemeSelect) candidates.push(setThemeSelect);
+
+    if (secSettings) {
+      secSettings.querySelectorAll('select').forEach((sel) => {
+        const idOrName = `${sel.id || ''} ${sel.name || ''}`.toLowerCase();
+        const labelTxt = (sel.parentElement?.textContent || '').toLowerCase();
+        if (idOrName.includes('theme') || labelTxt.includes('ธีม') || labelTxt.includes('theme')) {
+          if (!candidates.includes(sel)) candidates.push(sel);
+        }
+      });
+
+      secSettings.querySelectorAll('button').forEach((btn) => {
+        const txt = (btn.textContent || '').toLowerCase();
+        const dataAttr = `${btn.getAttribute('data-theme') || ''} ${btn.title || ''}`.toLowerCase();
+        if (
+          dataAttr.includes('theme') ||
+          txt.includes('ธีม') ||
+          txt.includes('dark red') ||
+          txt.includes('deep blue') ||
+          txt.includes('emerald')
+        ) {
+          if (!candidates.includes(btn)) candidates.push(btn);
+        }
+      });
+    }
+
+    candidates.forEach((ctrl) => {
+      ctrl.disabled = !!danger;
+      ctrl.style.opacity = danger ? '0.55' : '';
+      ctrl.style.cursor = danger ? 'not-allowed' : '';
+      ctrl.style.pointerEvents = danger ? 'none' : '';
+
+      const parent = ctrl.parentElement;
+      if (!parent) return;
+      let warnNote = parent.querySelector('.addon-danger-theme-lock-msg');
+
+      if (danger) {
+        if (!warnNote) {
+          warnNote = document.createElement('div');
+          warnNote.className = 'addon-danger-theme-lock-msg';
+          warnNote.style.cssText = 'margin-top:6px;font-size:11px;font-weight:700;color:#fca5a5;background:rgba(220,38,38,0.18);border:1px solid #ef4444;padding:6px 8px;border-radius:8px;';
+          parent.appendChild(warnNote);
+        }
+        warnNote.textContent = pText(
+          '🔒 ล็อกธีมสีวิกฤต: ต้องสะสมแต้มให้มากกว่า 0 จึงจะเปลี่ยนสีพื้นหลังได้',
+          '🔒 Critical Theme Locked: Earn more than 0 points to change background theme.'
+        );
+      } else if (warnNote) {
+        warnNote.remove();
+      }
+    });
+  }
+
+  /* --- 1. ป้ายประจาน "F อยู่ใกล้ ⬇" & ล็อกแก้ไขไบโอ / รูปโปรไฟล์เมื่อ points <= 0 --- */
+  function applyDangerBioLock(danger) {
+    const modal = document.getElementById('bioProfileModal');
+    if (!modal) return;
+
+    const quoteInp = document.getElementById('bioQuoteInput');
+    const avatarInp = document.getElementById('avatarUploadInput');
+    const avatarLabel = modal.querySelector('label[for="avatarUploadInput"]');
+    const saveBtn = Array.from(modal.querySelectorAll('button')).find((b) =>
+      (b.textContent || '').includes('บันทึกข้อมูลไบโอ') || (b.textContent || '').includes('Save Bio Profile')
+    );
+
+    if (quoteInp) {
+      quoteInp.readOnly = !!danger;
+      quoteInp.disabled = !!danger;
+      quoteInp.style.opacity = danger ? '0.6' : '';
+      quoteInp.style.cursor = danger ? 'not-allowed' : '';
+    }
+
+    if (avatarInp) {
+      avatarInp.disabled = !!danger;
+    }
+
+    if (avatarLabel) {
+      avatarLabel.style.pointerEvents = danger ? 'none' : '';
+      avatarLabel.style.opacity = danger ? '0.45' : '';
+      avatarLabel.style.cursor = danger ? 'not-allowed' : 'pointer';
+      avatarLabel.onclick = danger
+        ? (e) => {
+            e.preventDefault();
+            alert(pText(
+              'ไม่สามารถเปลี่ยนรูปหรือคำเตือนใจได้ จนกว่าแต้มจะกลับมามากกว่า 0',
+              'Cannot change avatar or bio motto until points are greater than 0.'
+            ));
+          }
+        : null;
+    }
+
+    let lockBanner = modal.querySelector('.addon-bio-penalty-lock-msg');
+    if (danger) {
+      if (!lockBanner) {
+        lockBanner = document.createElement('div');
+        lockBanner.className = 'addon-bio-penalty-lock-msg';
+        lockBanner.style.cssText = 'background:rgba(220,38,38,0.22);border:1px solid #ef4444;color:#fca5a5;font-size:12px;font-weight:700;padding:9px 11px;border-radius:10px;margin-bottom:10px;line-height:1.4;';
+        const formBox = quoteInp?.closest('div[style*="flex-direction:column"]') || quoteInp?.parentElement;
+        if (formBox) {
+          formBox.insertBefore(lockBanner, formBox.firstChild);
+        } else {
+          modal.firstElementChild?.appendChild(lockBanner);
+        }
+      }
+      lockBanner.textContent = pText(
+        'ไม่สามารถเปลี่ยนรูปหรือคำเตือนใจได้ จนกว่าแต้มจะกลับมามากกว่า 0',
+        'Cannot change avatar or bio motto until points are greater than 0.'
+      );
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.style.opacity = '0.5';
+        saveBtn.style.cursor = 'not-allowed';
+      }
+    } else {
+      if (lockBanner) lockBanner.remove();
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.style.opacity = '';
+        saveBtn.style.cursor = 'pointer';
+      }
+    }
+  }
+
+  function decorateAllProfileViews() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    const myPts = Number(currentUser.points) || 0;
+    const myDanger = isDangerPoints(myPts);
+
+    // 1) Dashboard bioMiniHeader
+    const bioMini = document.getElementById('bioMiniHeader');
+    if (bioMini) {
+      const miniAvatar = bioMini.querySelector('img') || bioMini.querySelector('div[style*="border-radius:50%"]');
+      decorateAvatarNode(miniAvatar, myPts);
+    }
+
+    // 2) openBioModal
+    const bioModal = document.getElementById('bioProfileModal');
+    if (bioModal) {
+      const preview = document.getElementById('bioAvatarPreview');
+      decorateAvatarNode(preview, myPts);
+      applyDangerBioLock(myDanger);
+    }
+
+    // 3) renderIgCatalogBody
+    const igModal = document.getElementById('igCatalogModal');
+    const igUser = window.activeIgUserData || currentUser;
+    if (igModal && igUser) {
+      const igPts = igUser.id === currentUser.id ? myPts : (Number(igUser.points) || 0);
+      const headerSection = igModal.querySelector('div[style*="max-width:480px"]');
+      const flexRow = headerSection?.querySelector('div[style*="display:flex;align-items:center;gap:18px"]');
+      const igAvatar = flexRow?.firstElementChild;
+      if (igAvatar && igAvatar !== flexRow.children[1]) {
+        decorateAvatarNode(igAvatar, igPts);
+      }
+    }
+
+    // 4) renderFriendsModalContent (Leaderboard)
+    const lbContainer = document.getElementById('cloudLeaderboardContainer');
+    if (lbContainer) {
+      const cards = Array.from(lbContainer.children);
+      cards.forEach((card) => {
+        const txt = card.textContent || '';
+        const ptsMatch = txt.match(/(-?\d+)\s*pts/i);
+        const rowPts = txt.includes('คุณ')
+          ? myPts
+          : (ptsMatch ? Number(ptsMatch[1]) : 0);
+        const av = card.querySelector('img') || card.querySelector('div[style*="border-radius:50%"]');
+        decorateAvatarNode(av, rowPts);
+      });
+    }
+
+    // 5) renderGameFriendManagerModal (Friends & Search)
+    const friendTabBody = document.getElementById('gameFriendTabBody');
+    if (friendTabBody) {
+      const rows = Array.from(friendTabBody.children);
+      rows.forEach((row) => {
+        const txt = row.textContent || '';
+        const ptsMatch = txt.match(/(-?\d+)\s*pts/i);
+        if (!ptsMatch) return;
+        const rowPts = Number(ptsMatch[1]);
+        const av = row.querySelector('img') || row.querySelector('div[style*="border-radius:50%"]');
+        decorateAvatarNode(av, rowPts);
+      });
+    }
+  }
+
+  /* --- 3. บันทึก isDangerZone ลง saveCurrentUser() & ดึง points ล่าสุดของเพื่อนบน Cloud --- */
+  const _prevSaveCurrentUser20 = window.saveCurrentUser;
+  window.saveCurrentUser = function() {
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      currentUser.isDangerZone = isDangerPoints(currentUser.points);
+    }
+    syncDangerThemeAndSettingsLock();
+    const res = typeof _prevSaveCurrentUser20 === 'function'
+      ? _prevSaveCurrentUser20.apply(this, arguments)
+      : undefined;
+    setTimeout(decorateAllProfileViews, 20);
+    return res;
+  };
+
+  const _prevOpenBioModal20 = window.openBioModal;
+  window.openBioModal = function() {
+    if (typeof _prevOpenBioModal20 === 'function') {
+      _prevOpenBioModal20.apply(this, arguments);
+    }
+    const danger = typeof currentUser !== 'undefined' && currentUser ? isDangerPoints(currentUser.points) : false;
+    if (danger) {
+      setTimeout(() => {
+        alert(pText(
+          'ไม่สามารถเปลี่ยนรูปหรือคำเตือนใจได้ จนกว่าแต้มจะกลับมามากกว่า 0',
+          'Cannot change avatar or bio motto until points are greater than 0.'
+        ));
+      }, 60);
+    }
+    syncDangerThemeAndSettingsLock();
+    decorateAllProfileViews();
+  };
+
+  const _prevSaveBioProfile20 = window.saveBioProfile;
+  window.saveBioProfile = function() {
+    if (typeof currentUser !== 'undefined' && currentUser && isDangerPoints(currentUser.points)) {
+      return alert(pText(
+        'ไม่สามารถเปลี่ยนรูปหรือคำเตือนใจได้ จนกว่าแต้มจะกลับมามากกว่า 0',
+        'Cannot change avatar or bio motto until points are greater than 0.'
+      ));
+    }
+    if (typeof _prevSaveBioProfile20 === 'function') {
+      return _prevSaveBioProfile20.apply(this, arguments);
+    }
+  };
+
+  const _prevRenderFriendsModalContent20 = window.renderFriendsModalContent;
+  window.renderFriendsModalContent = async function() {
+    if (typeof _prevRenderFriendsModalContent20 === 'function') {
+      await _prevRenderFriendsModalContent20.apply(this, arguments);
+    }
+    decorateAllProfileViews();
+  };
+
+  const _prevRenderGameFriendManagerModal20 = window.renderGameFriendManagerModal;
+  window.renderGameFriendManagerModal = async function() {
+    if (typeof _prevRenderGameFriendManagerModal20 === 'function') {
+      await _prevRenderGameFriendManagerModal20.apply(this, arguments);
+    }
+    decorateAllProfileViews();
+  };
+
+  const _prevRenderIgCatalogBody20 = window.renderIgCatalogBody;
+  window.renderIgCatalogBody = function() {
+    if (typeof _prevRenderIgCatalogBody20 === 'function') {
+      _prevRenderIgCatalogBody20.apply(this, arguments);
+    }
+    decorateAllProfileViews();
+  };
+
+  const _prevRenderAll20 = window.renderAll;
+  window.renderAll = function() {
+    if (typeof _prevRenderAll20 === 'function') {
+      _prevRenderAll20.apply(this, arguments);
+    }
+    syncDangerThemeAndSettingsLock();
+    decorateAllProfileViews();
+  };
+
+  /* --- 4. รองรับ 2 ภาษา (TH / EN) ร่วมกับระบบสลับภาษาในส่วนที่ 16 --- */
+  function translatePenaltyTextNodes() {
+    if (!document.body) return;
+    const enMode = isEnActive();
+
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const p = node.parentElement;
+        if (!p || ['SCRIPT', 'STYLE', 'INPUT', 'TEXTAREA'].includes(p.tagName)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+
+    const textNodes = [];
+    let cur;
+    while ((cur = walker.nextNode())) textNodes.push(cur);
+
+    textNodes.forEach((node) => {
+      if (node._p20Orig === undefined) node._p20Orig = node.nodeValue;
+      if (!enMode) {
+        if (node.nodeValue !== node._p20Orig) node.nodeValue = node._p20Orig;
+      } else {
+        let out = node._p20Orig;
+        for (const [thStr, enStr] of PENALTY_PHRASES) {
+          if (out.includes(thStr)) {
+            out = out.split(thStr).join(enStr);
+          }
+        }
+        if (node.nodeValue !== out) node.nodeValue = out;
+      }
+    });
+  }
+
+  let _p20Timer = null;
+  const p20Observer = new MutationObserver(() => {
+    clearTimeout(_p20Timer);
+    _p20Timer = setTimeout(() => {
+      syncDangerThemeAndSettingsLock();
+      decorateAllProfileViews();
+      translatePenaltyTextNodes();
+    }, 50);
+  });
+
+  if (document.body) {
+    p20Observer.observe(document.body, { childList: true, subtree: true });
+    syncDangerThemeAndSettingsLock();
+    decorateAllProfileViews();
+    translatePenaltyTextNodes();
+  } else {
+    document.addEventListener('DOMContentLoaded', () => {
+      p20Observer.observe(document.body, { childList: true, subtree: true });
+      syncDangerThemeAndSettingsLock();
+      decorateAllProfileViews();
+      translatePenaltyTextNodes();
+    });
+  }
+})();
