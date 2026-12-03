@@ -8357,3 +8357,36 @@ window.addEventListener('submit', function(e) {
   setTimeout(applyEnhancedInjuryVisuals, 480);
 })();
                              
+/* === 24.3 SET CUSTOM SPRITE AS DEFAULT (NON-DESTRUCTIVE APPEND) === */
+(function applyCustomSpriteUrl() {
+  const CUSTOM_SPRITE_URL = 'https://i.ibb.co/ชื่อไฟล์รูปของคุณ.png'; // วางลิงก์รูปโดยตรง (Direct Link)
+
+  function syncCustomSprite() {
+    if (!CUSTOM_SPRITE_URL || CUSTOM_SPRITE_URL.indexOf('https://') !== 0) return;
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      currentUser.rpgSprite = CUSTOM_SPRITE_URL;
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    }
+    const img = document.querySelector('#addonRpgCompanionBox .rpg-sprite-img');
+    if (img) img.src = CUSTOM_SPRITE_URL;
+  }
+
+  const _prevResetSprite24_3 = window.resetRpgCompanionSprite;
+  window.resetRpgCompanionSprite = function() {
+    const res = typeof _prevResetSprite24_3 === 'function' ? _prevResetSprite24_3.apply(this, arguments) : undefined;
+    syncCustomSprite();
+    return res;
+  };
+
+  const _prevRenderRpgBox24_3 = window.renderRpgCompanionBox;
+  window.renderRpgCompanionBox = function() {
+    const res = typeof _prevRenderRpgBox24_3 === 'function' ? _prevRenderRpgBox24_3.apply(this, arguments) : undefined;
+    const img = document.querySelector('#addonRpgCompanionBox .rpg-sprite-img');
+    if (img && CUSTOM_SPRITE_URL && CUSTOM_SPRITE_URL.indexOf('https://') === 0) {
+      img.src = CUSTOM_SPRITE_URL;
+    }
+    return res;
+  };
+
+  setTimeout(syncCustomSprite, 500);
+})();
