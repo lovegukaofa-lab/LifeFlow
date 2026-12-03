@@ -1890,3 +1890,32 @@ window.renderDashboard = function() {
 
 if (currentUser) renderAll();
       
+/* === PATCH: แก้เปิดกล้องถ่ายรูปบนมือถือ (แปะไว้ท้ายสุดไฟล์) === */
+window.captureLivePhotoWithStamp = function(labelText) {
+  return new Promise((resolve, reject) => {
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = 'image/*'; inp.setAttribute('capture', 'environment');
+    inp.style.display = 'none'; document.body.appendChild(inp);
+    inp.onchange = e => {
+      const f = e.target.files?.[0]; inp.remove();
+      if (!f) return reject('ไม่ได้ถ่ายรูปยืนยัน');
+      const r = new FileReader();
+      r.onload = ev => {
+        const img = new Image();
+        img.onload = () => {
+          const c = document.createElement('canvas'), s = Math.min(1, 540 / img.width);
+          c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+          const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, c.width, c.height);
+          const t = new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+          ctx.fillStyle = 'rgba(2,6,23,0.8)'; ctx.fillRect(0, c.height - 34, c.width, 34);
+          ctx.fillStyle = '#34d399'; ctx.font = 'bold 12px sans-serif';
+          ctx.fillText(`✓ ${labelText} | ${t}`, 10, c.height - 12);
+          resolve(c.toDataURL('image/jpeg', 0.65));
+        };
+        img.src = ev.target.result;
+      };
+      r.readAsDataURL(f);
+    };
+    inp.click();
+  });
+};
