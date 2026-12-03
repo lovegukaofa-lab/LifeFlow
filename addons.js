@@ -6496,3 +6496,823 @@ window.addEventListener('submit', function(e) {
     });
   }
 })();
+/* === 23. 6 AM DAILY QUEST CYCLE, AUTO-POPUP, 7-DAY POOL & FRIEND SHAME TITLES === */
+(function initQuestCycle6AmAndSocialShameAddon() {
+  const CYCLE_STYLE_ID = 'lifeflowQuestCycle6AmAndMobileFixStyle';
+  const POPUP_STORAGE_PREFIX = 'lf_quest6am_shown_';
+
+  const QUEST_POOL_23 = {
+    easy: [
+      { id: 'e1', kind: 'class_or_memo', target: 1, pts: 10, hp: 5, level: 'light', th: 'เข้าเรียนตรงเวลา 1 วิชา หรือบันทึกโน้ตกันลืม', en: 'Attend 1 class on time or save a quick memo' },
+      { id: 'e2', kind: 'memo_only', target: 1, pts: 10, hp: 5, level: 'light', th: 'บันทึกโน้ตกันลืม (Memo) ของรอบวันนี้ 1 รายการ', en: 'Save 1 quick memo in today\'s cycle' },
+      { id: 'e3', kind: 'morning_class', target: 1, pts: 10, hp: 5, level: 'light', th: 'เช็กชื่อเข้าเรียนช่วงเช้าก่อน 10:00 น. สำเร็จ 1 วิชา', en: 'Check in to a morning class before 10:00 AM' },
+      { id: 'e4', kind: 'focus_round', target: 1, pts: 10, hp: 5, level: 'light', th: 'ทำภารกิจอ่านหนังสือ/โฟกัสสำเร็จอย่างน้อย 1 รอบ', en: 'Complete at least 1 reading/focus session' },
+      { id: 'e5', kind: 'workout_one', target: 1, pts: 10, hp: 5, level: 'light', th: 'ทำรายการออกกำลังกายสำเร็จ 1 รายการ', en: 'Complete 1 workout item' },
+      { id: 'e6', kind: 'task_one', target: 1, pts: 10, hp: 5, level: 'light', th: 'เคลียร์งาน Assignment / งานค้างสำเร็จ 1 ชิ้น', en: 'Complete 1 assignment/task item' },
+      { id: 'e7', kind: 'any_proof', target: 1, pts: 10, hp: 5, level: 'light', th: 'ส่งรูปหลักฐานยืนยันความคืบหน้าอย่างน้อย 1 โพสต์', en: 'Submit at least 1 verified proof post' },
+      { id: 'e8', kind: 'class_one', target: 1, pts: 10, hp: 5, level: 'light', th: 'เช็กชื่อเข้าเรียนให้สำเร็จอย่างน้อย 1 วิชาในรอบนี้', en: 'Complete at least 1 class check-in in this cycle' }
+    ],
+    medium: [
+      { id: 'm1', kind: 'all_classes', target: 1, pts: 25, hp: 10, lootTier: 'medium', level: 'medium', th: 'เข้าเรียนครบทุกวิชาที่กำหนดของรอบนี้', en: 'Attend all scheduled classes in this cycle' },
+      { id: 'm2', kind: 'study_hours_1_5', target: 1.5, pts: 25, hp: 10, lootTier: 'medium', level: 'medium', th: 'สะสมเวลาอ่านหนังสือ/โฟกัสสำเร็จรวม 1.5 ชม.', en: 'Accumulate 1.5 hrs of reading/focus' },
+      { id: 'm3', kind: 'done_two_items', target: 2, pts: 25, hp: 10, lootTier: 'medium', level: 'medium', th: 'ทำภารกิจ/รายการสำเร็จรวม 2 รายการ', en: 'Complete 2 items/tasks in total' },
+      { id: 'm4', kind: 'workout_and_read', target: 2, pts: 25, hp: 10, lootTier: 'medium', level: 'medium', th: 'ออกกำลังกายสำเร็จ + อ่านหนังสือ/โฟกัสในรอบเดียวกัน', en: 'Complete both workout and reading/focus in this cycle' },
+      { id: 'm5', kind: 'two_proofs', target: 2, pts: 25, hp: 10, lootTier: 'medium', level: 'medium', th: 'เช็กชื่อและส่งหลักฐานรูปถ่ายรวม 2 โพสต์', en: 'Submit 2 verified photo proofs (class/task)' },
+      { id: 'm6', kind: 'two_tasks_or_class', target: 2, pts: 25, hp: 10, lootTier: 'medium', level: 'medium', th: 'เคลียร์งาน/รายการเรียนให้เสร็จครบ 2 รายการ', en: 'Complete 2 study/task/class items' },
+      { id: 'm7', kind: 'study_hours_1_plus_task', target: 1, pts: 25, hp: 10, lootTier: 'medium', level: 'medium', th: 'อ่านหนังสือ/โฟกัสอย่างน้อย 1 ชม. พร้อมเคลียร์งาน 1 รายการ', en: 'Complete 1+ hr reading/focus and 1 task' },
+      { id: 'm8', kind: 'class_plus_workout', target: 2, pts: 25, hp: 10, lootTier: 'medium', level: 'medium', th: 'เข้าเรียนอย่างน้อย 1 วิชา และออกกำลังกาย 1 รายการ', en: 'Attend 1+ class and complete 1 workout' }
+    ],
+    hard: [
+      { id: 'h1', kind: 'clear_all_100', target: 100, pts: 50, hp: 20, lootTier: 'rare', level: 'heavy', th: 'เคลียร์รายการของรอบนี้สำเร็จครบ 100%', en: 'Clear 100% of items in this cycle' },
+      { id: 'h2', kind: 'study_hours_3', target: 3, pts: 50, hp: 20, lootTier: 'rare', level: 'heavy', th: 'สะสมเวลาอ่านหนังสือ/โฟกัสสำเร็จรวม 3 ชม.', en: 'Accumulate 3 hrs of reading/focus' },
+      { id: 'h3', kind: 'all_class_plus_read_1h', target: 2, pts: 50, hp: 20, lootTier: 'rare', level: 'heavy', th: 'เข้าเรียนครบทุกคาบ + อ่านหนังสือ/โฟกัสสะสม 1 ชม.', en: 'Attend all classes + 1 hr reading/focus' },
+      { id: 'h4', kind: 'done_three_plus', target: 3, pts: 50, hp: 20, lootTier: 'rare', level: 'heavy', th: 'ทำภารกิจสำเร็จรวม 3 รายการขึ้นไปในรอบเดียว', en: 'Complete 3 or more items in this cycle' },
+      { id: 'h5', kind: 'study_hours_2_5', target: 2.5, pts: 50, hp: 20, lootTier: 'rare', level: 'heavy', th: 'ทำเวลาอ่านหนังสือ/โฟกัสให้ถึง 2.5 ชม.', en: 'Reach 2.5 hrs of reading/focus time' },
+      { id: 'h6', kind: 'three_proofs', target: 3, pts: 50, hp: 20, lootTier: 'rare', level: 'heavy', th: 'ส่งรูปหลักฐานยืนยันภารกิจ/เข้าเรียนครบ 3 โพสต์', en: 'Submit 3 verified photo proofs' },
+      { id: 'h7', kind: 'all_non_class_100', target: 100, pts: 50, hp: 20, lootTier: 'rare', level: 'heavy', th: 'เคลียร์งานอ่านหนังสือ/ออกกำลังกาย/งานค้างครบ 100%', en: 'Clear 100% of reading, workout, and assignment items' },
+      { id: 'h8', kind: 'focus_and_two_items', target: 2, pts: 50, hp: 20, lootTier: 'rare', level: 'heavy', th: 'สะสมเวลาโฟกัส/เรียน 2 ชม. และเคลียร์รายการได้ 2 ชิ้น', en: 'Log 2 hrs focus/class and complete 2 items' }
+    ]
+  };
+
+  const SHAME_TITLES_23 = {
+    light: [
+      { th: 'ไอ้ขี้เกียจสันหลังยาว (หนีเควส)', en: 'Lazy Backbone (Quest Dodger)' },
+      { th: 'ตัวตึงสายอู้ประจำวัน (เควสเบาไม่ทำ)', en: 'Daily Slacker Star (Skipped Easy Quest)' }
+    ],
+    medium: [
+      { th: 'ตัวถ่วงประจำคณะ (เควสไม่ทำ รอวัน F)', en: 'Faculty Deadweight (No Quests, F Incoming)' },
+      { th: 'เศษซากวินัย (ขี้แพ้ประจำวัน)', en: 'Discipline Scrap (Daily Loser)' }
+    ],
+    heavy: [
+      { th: 'ไอ้กระจอกติดเตียง (ล้มเหลวซ้ำซาก)', en: 'Bedridden Scrub (Repeated Failure)' },
+      { th: 'จอมพ่ายแพ้สายเปื่อย (เควสยากแตกพ่าย)', en: 'Soggy Defeat Lord (Hard Quest Ruined)' }
+    ]
+  };
+
+  let _isMutating23 = false;
+  let _lastCycleKey23 = null;
+  let _countdownInterval23 = null;
+  let _popupDebounceTimer23 = null;
+
+  function isEn23() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function t23(thStr, enStr) {
+    return isEn23() ? enStr : thStr;
+  }
+
+  function formatLocalYmd(dateObj) {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const d = String(dateObj.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  /* --- 1. คำนวณรอบวันเควส 06:00 น. (6 AM Daily Cycle) แบบปลอดภัยต่อ iOS Timezone --- */
+  function getCycleAnchorDate6Am(nowDate = new Date()) {
+    const yr = nowDate.getFullYear();
+    const mo = nowDate.getMonth();
+    const dy = nowDate.getDate();
+    const today6Am = new Date(yr, mo, dy, 6, 0, 0, 0);
+    if (nowDate.getTime() < today6Am.getTime()) {
+      return new Date(yr, mo, dy - 1, 6, 0, 0, 0);
+    }
+    return today6Am;
+  }
+
+  window.getQuestCycleKey = function(nowDate = new Date()) {
+    const anchor = getCycleAnchorDate6Am(nowDate);
+    return formatLocalYmd(anchor);
+  };
+
+  function getNext6AmDeadline(nowDate = new Date()) {
+    const anchor = getCycleAnchorDate6Am(nowDate);
+    return new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + 1, 6, 0, 0, 0);
+  }
+
+  function formatCountdownToNext6Am(nowDate = new Date()) {
+    const next6 = getNext6AmDeadline(nowDate);
+    const diffSec = Math.max(0, Math.floor((next6.getTime() - nowDate.getTime()) / 1000));
+    const hrs = String(Math.floor(diffSec / 3600)).padStart(2, '0');
+    const mins = String(Math.floor((diffSec % 3600) / 60)).padStart(2, '0');
+    const secs = String(diffSec % 60).padStart(2, '0');
+    return `${hrs}:${mins}:${secs}`;
+  }
+
+  function start6AmCountdownLoop() {
+    clearInterval(_countdownInterval23);
+    const updateNow = () => {
+      const cdEl = document.getElementById('rpgMidnightCountdown');
+      if (cdEl) cdEl.textContent = formatCountdownToNext6Am(new Date());
+    };
+    updateNow();
+    _countdownInterval23 = setInterval(() => {
+      const modal = document.getElementById('rpgDailyQuestModal');
+      if (!modal || modal.style.display === 'none') {
+        clearInterval(_countdownInterval23);
+        return;
+      }
+      updateNow();
+    }, 1000);
+  }
+
+  /* --- 4. ปรับ CSS Modal บน iOS Safari / Android ให้ Scroll ลื่นและไม่ถูกแถบลอยบัง --- */
+  function injectMobileSafeQuestStyles() {
+    if (document.getElementById(CYCLE_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = CYCLE_STYLE_ID;
+    style.textContent = `
+      #rpgDailyQuestModal.ios-full-modal {
+        min-height: 100dvh !important;
+        height: 100dvh !important;
+        padding-top: max(16px, env(safe-area-inset-top)) !important;
+        padding-bottom: max(28px, env(safe-area-inset-bottom)) !important;
+        box-sizing: border-box !important;
+      }
+      #rpgDailyQuestModal .rpg-quest-scroll-body {
+        overflow-y: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+        overscroll-behavior: contain;
+        padding-bottom: 52px !important;
+      }
+      .addon-shame-title-tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        background: linear-gradient(90deg, #450a0a 0%, #991b1b 50%, #450a0a 100%);
+        border: 1.5px solid #ef4444;
+        color: #fecaca;
+        font-size: 10px;
+        font-weight: 900;
+        padding: 2px 8px;
+        border-radius: 999px;
+        max-width: 100%;
+        box-shadow: 0 0 12px rgba(239, 68, 68, 0.75);
+      }
+      .addon-shame-title-tag.compact {
+        font-size: 9px;
+        padding: 1px 6px;
+        margin-bottom: 3px;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- 2. สุ่มโจทย์ 7-Day Non-Repeating Pool แบบ Deterministic ตาม questCycleKey --- */
+  function hashSeed(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function pickNonRepeatingTemplate(tier, cycleKey, historyList) {
+    const pool = QUEST_POOL_23[tier] || QUEST_POOL_23.easy;
+    const recentIds = new Set(Array.isArray(historyList) ? historyList.slice(-6) : []);
+    const baseSeed = hashSeed(`${cycleKey}_${tier}`);
+
+    // จัดลำดับตัวเลือกตาม seed และกรองไม่ให้ซ้ำกับ 6 รอบก่อนหน้า
+    const candidates = pool.map((tpl, idx) => ({
+      tpl,
+      score: hashSeed(`${baseSeed}_${idx}_${tpl.id}`)
+    })).sort((a, b) => a.score - b.score);
+
+    const fresh = candidates.find((c) => !recentIds.has(c.tpl.id));
+    return fresh ? fresh.tpl : candidates[0].tpl;
+  }
+
+  function buildCycleQuestSet(cycleKey) {
+    if (!Array.isArray(currentUser.questHistory7d)) {
+      currentUser.questHistory7d = [];
+    }
+
+    const easyTpl = pickNonRepeatingTemplate('easy', cycleKey, currentUser.questHistory7d);
+    const medTpl = pickNonRepeatingTemplate('medium', cycleKey, currentUser.questHistory7d);
+    const hardTpl = pickNonRepeatingTemplate('hard', cycleKey, currentUser.questHistory7d);
+
+    currentUser.questHistory7d.push(easyTpl.id, medTpl.id, hardTpl.id);
+    if (currentUser.questHistory7d.length > 24) {
+      currentUser.questHistory7d = currentUser.questHistory7d.slice(-24);
+    }
+
+    return {
+      date: cycleKey,
+      cycleKey,
+      quests: [
+        {
+          id: `${cycleKey}_easy_${easyTpl.id}`,
+          kind: easyTpl.kind,
+          tier: 'easy',
+          titleTh: easyTpl.th,
+          titleEn: easyTpl.en,
+          target: easyTpl.target,
+          reward: { points: easyTpl.pts, hp: easyTpl.hp, lootTier: null },
+          penalty: { points: 10, hp: 10, level: easyTpl.level || 'light' },
+          claimed: false,
+          claimedAt: null
+        },
+        {
+          id: `${cycleKey}_medium_${medTpl.id}`,
+          kind: medTpl.kind,
+          tier: 'medium',
+          titleTh: medTpl.th,
+          titleEn: medTpl.en,
+          target: medTpl.target,
+          reward: { points: medTpl.pts, hp: medTpl.hp, lootTier: 'medium' },
+          penalty: { points: 20, hp: 15, level: medTpl.level || 'medium' },
+          claimed: false,
+          claimedAt: null
+        },
+        {
+          id: `${cycleKey}_hard_${hardTpl.id}`,
+          kind: hardTpl.kind,
+          tier: 'hard',
+          titleTh: hardTpl.th,
+          titleEn: hardTpl.en,
+          target: hardTpl.target,
+          reward: { points: hardTpl.pts, hp: hardTpl.hp, lootTier: 'rare' },
+          penalty: { points: 35, hp: 25, level: hardTpl.level || 'heavy' },
+          claimed: false,
+          claimedAt: null
+        }
+      ]
+    };
+  }
+
+  function isLogInCycle(lg, cycleKey) {
+    if (!lg) return false;
+    const anchor = new Date(
+      Number(cycleKey.slice(0, 4)),
+      Number(cycleKey.slice(5, 7)) - 1,
+      Number(cycleKey.slice(8, 10)),
+      6, 0, 0, 0
+    );
+    const startTs = anchor.getTime();
+    const endTs = startTs + 24 * 60 * 60 * 1000;
+
+    if (lg.id && /^pf_(\d+)/.test(String(lg.id))) {
+      const ts = Number(String(lg.id).match(/^pf_(\d+)/)[1]);
+      if (!Number.isNaN(ts)) return ts >= startTs && ts < endTs;
+    }
+    return lg.dateStr === cycleKey;
+  }
+
+  function evaluateCycleQuest(quest, cycleKey) {
+    if (!quest || typeof currentUser === 'undefined' || !currentUser) {
+      return { pct: 0, completed: false };
+    }
+
+    const items = Array.isArray(currentUser.items) ? currentUser.items : [];
+    const proofs = (Array.isArray(currentUser.proofLogs) ? currentUser.proofLogs : []).filter((lg) => isLogInCycle(lg, cycleKey));
+    const now = new Date();
+    const dow = now.getDay();
+
+    const checkedClasses = items.filter((i) => i.type === 'class' && i.lastCheckedDate === cycleKey);
+    const scheduledClasses = items.filter((i) => i.type === 'class' && Number(i.day) === dow);
+    const doneTasks = items.filter((i) => i.type !== 'class' && !!i.done && (!i.date || i.date === cycleKey));
+    const todayAllItems = [...scheduledClasses, ...items.filter((i) => i.type !== 'class' && i.date === cycleKey)];
+    const todayDoneItems = [...checkedClasses, ...doneTasks];
+
+    const classProofs = proofs.filter((p) => String(p.type || '').includes('เข้าเรียน') || String(p.type || '').toLowerCase().includes('class'));
+    const taskProofs = proofs.filter((p) => !(String(p.type || '').includes('เข้าเรียน') || String(p.type || '').toLowerCase().includes('class')));
+
+    const studyItems = items.filter((i) => i.type === 'reading' && !!i.done && (!i.date || i.date === cycleKey));
+    const workoutItems = items.filter((i) => i.type === 'workout' && !!i.done && (!i.date || i.date === cycleKey));
+    const assignmentItems = items.filter((i) => i.type === 'task' && !!i.done && (!i.date || i.date === cycleKey));
+
+    const focusHours = [...checkedClasses, ...studyItems, ...doneTasks]
+      .reduce((sum, it) => sum + (Number(it.hours) || 0), 0);
+
+    const hasMemoInCycle = typeof currentUser.memo === 'string' &&
+      currentUser.memo.trim().length > 0 &&
+      currentUser.lastMemoCycle === cycleKey;
+
+    const hasMorningClassCheck = checkedClasses.some((c) => {
+      if (!c.lastCheckedTime) return false;
+      const [h, m] = String(c.lastCheckedTime).split(':').map(Number);
+      return ((h || 0) * 60 + (m || 0)) < 600;
+    }) || classProofs.some((p) => {
+      if (!p.id || !/^pf_(\d+)/.test(String(p.id))) return false;
+      const d = new Date(Number(String(p.id).match(/^pf_(\d+)/)[1]));
+      return (d.getHours() * 60 + d.getMinutes()) < 600;
+    });
+
+    let completed = false;
+    let pct = 0;
+
+    switch (quest.kind) {
+      case 'memo_only':
+        completed = hasMemoInCycle;
+        pct = completed ? 100 : 0;
+        break;
+      case 'morning_class':
+        completed = hasMorningClassCheck;
+        pct = completed ? 100 : 0;
+        break;
+      case 'focus_round':
+        completed = studyItems.length >= 1 || taskProofs.length >= 1;
+        pct = completed ? 100 : 0;
+        break;
+      case 'workout_one':
+        completed = workoutItems.length >= 1;
+        pct = completed ? 100 : 0;
+        break;
+      case 'task_one':
+        completed = assignmentItems.length >= 1 || doneTasks.length >= 1;
+        pct = completed ? 100 : 0;
+        break;
+      case 'any_proof':
+        completed = proofs.length >= 1;
+        pct = completed ? 100 : 0;
+        break;
+      case 'class_one':
+        completed = checkedClasses.length >= 1 || classProofs.length >= 1;
+        pct = completed ? 100 : 0;
+        break;
+      case 'all_classes':
+        completed = scheduledClasses.length > 0 && scheduledClasses.every((c) => c.lastCheckedDate === cycleKey);
+        pct = scheduledClasses.length > 0 ? Math.min(100, Math.round((checkedClasses.length / scheduledClasses.length) * 100)) : 0;
+        break;
+      case 'study_hours_1_5':
+        completed = focusHours >= 1.5;
+        pct = Math.min(100, Math.round((focusHours / 1.5) * 100));
+        break;
+      case 'done_two_items': {
+        const c = Math.max(todayDoneItems.length, proofs.length);
+        completed = c >= 2;
+        pct = Math.min(100, Math.round((c / 2) * 100));
+        break;
+      }
+      case 'workout_and_read': {
+        const okW = workoutItems.length >= 1 ? 1 : 0;
+        const okR = (studyItems.length >= 1 || focusHours >= 0.5) ? 1 : 0;
+        completed = (okW + okR) >= 2;
+        pct = (okW + okR) * 50;
+        break;
+      }
+      case 'two_proofs':
+        completed = proofs.length >= 2;
+        pct = Math.min(100, Math.round((proofs.length / 2) * 100));
+        break;
+      case 'two_tasks_or_class': {
+        const c = checkedClasses.length + doneTasks.length;
+        completed = c >= 2;
+        pct = Math.min(100, Math.round((c / 2) * 100));
+        break;
+      }
+      case 'study_hours_1_plus_task': {
+        const hOk = focusHours >= 1 ? 1 : 0;
+        const tOk = (doneTasks.length >= 1 || assignmentItems.length >= 1) ? 1 : 0;
+        completed = (hOk + tOk) >= 2;
+        pct = (hOk + tOk) * 50;
+        break;
+      }
+      case 'class_plus_workout': {
+        const cOk = checkedClasses.length >= 1 ? 1 : 0;
+        const wOk = workoutItems.length >= 1 ? 1 : 0;
+        completed = (cOk + wOk) >= 2;
+        pct = (cOk + wOk) * 50;
+        break;
+      }
+      case 'clear_all_100':
+        completed = todayAllItems.length > 0 && todayDoneItems.length >= todayAllItems.length;
+        pct = todayAllItems.length > 0 ? Math.min(100, Math.round((todayDoneItems.length / todayAllItems.length) * 100)) : 0;
+        break;
+      case 'study_hours_3':
+        completed = focusHours >= 3;
+        pct = Math.min(100, Math.round((focusHours / 3) * 100));
+        break;
+      case 'all_class_plus_read_1h': {
+        const allC = scheduledClasses.length > 0 && scheduledClasses.every((c) => c.lastCheckedDate === cycleKey);
+        completed = allC && focusHours >= 1;
+        pct = Math.min(100, ((allC ? 50 : 0) + Math.min(50, Math.round((focusHours / 1) * 50))));
+        break;
+      }
+      case 'done_three_plus':
+        completed = todayDoneItems.length >= 3;
+        pct = Math.min(100, Math.round((todayDoneItems.length / 3) * 100));
+        break;
+      case 'study_hours_2_5':
+        completed = focusHours >= 2.5;
+        pct = Math.min(100, Math.round((focusHours / 2.5) * 100));
+        break;
+      case 'three_proofs':
+        completed = proofs.length >= 3;
+        pct = Math.min(100, Math.round((proofs.length / 3) * 100));
+        break;
+      case 'all_non_class_100': {
+        const nonClsAll = items.filter((i) => i.type !== 'class' && i.date === cycleKey);
+        const nonClsDone = nonClsAll.filter((i) => !!i.done);
+        completed = nonClsAll.length > 0 && nonClsDone.length >= nonClsAll.length;
+        pct = nonClsAll.length > 0 ? Math.min(100, Math.round((nonClsDone.length / nonClsAll.length) * 100)) : 0;
+        break;
+      }
+      case 'focus_and_two_items': {
+        const fPct = Math.min(50, Math.round((focusHours / 2) * 50));
+        const dPct = Math.min(50, Math.round((todayDoneItems.length / 2) * 50));
+        completed = focusHours >= 2 && todayDoneItems.length >= 2;
+        pct = fPct + dPct;
+        break;
+      }
+      default: {
+        const hasAny = checkedClasses.length >= 1 || hasMemoInCycle || proofs.length >= 1;
+        completed = hasAny;
+        pct = hasAny ? 100 : 0;
+      }
+    }
+
+    return { pct: completed ? 100 : Math.min(99, pct), completed };
+  }
+
+  /* --- บันทึกเวลาเช็กชื่อ & รอบบันทึกโน้ต --- */
+  const _prevAttend23 = window.attendClass;
+  if (typeof _prevAttend23 === 'function' && !_prevAttend23._q23Wrapped) {
+    const wrappedAttend = async function(id, attended) {
+      const res = await _prevAttend23.apply(this, arguments);
+      const ck = window.getQuestCycleKey(new Date());
+      const it = typeof currentUser !== 'undefined' && currentUser?.items?.find((x) => String(x.id) === String(id));
+      if (it && it.lastCheckedDate === ck && !it.lastCheckedTime) {
+        const n = new Date();
+        it.lastCheckedTime = `${String(n.getHours()).padStart(2, '0')}:${String(n.getMinutes()).padStart(2, '0')}`;
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      }
+      return res;
+    };
+    wrappedAttend._q23Wrapped = true;
+    window.attendClass = wrappedAttend;
+  }
+
+  const _prevMemo23 = window.saveMemo;
+  if (typeof _prevMemo23 === 'function' && !_prevMemo23._q23Wrapped) {
+    const wrappedMemo = function() {
+      const res = _prevMemo23.apply(this, arguments);
+      if (typeof currentUser !== 'undefined' && currentUser && typeof currentUser.memo === 'string' && currentUser.memo.trim().length > 0) {
+        currentUser.lastMemoCycle = window.getQuestCycleKey(new Date());
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      }
+      return res;
+    };
+    wrappedMemo._q23Wrapped = true;
+    window.saveMemo = wrappedMemo;
+  }
+
+  /* --- ตรวจสอบเปลี่ยนรอบ 06:00 น., ลงโทษรอบก่อนหน้า และเด้งหน้าต่างอัตโนมัติ --- */
+  function hasBlockingModalOpen() {
+    const proofModal = document.getElementById('proofModal');
+    if (proofModal && !proofModal.classList.contains('hidden') && proofModal.style.display !== 'none') return true;
+    const authView = document.getElementById('authView');
+    if (authView && !authView.classList.contains('hidden')) return true;
+    const alarmModal = document.getElementById('alarmModal');
+    if (alarmModal && !alarmModal.classList.contains('hidden') && alarmModal.style.display !== 'none') return true;
+    return false;
+  }
+
+  function hasShownPopupForCycle(userId, cycleKey) {
+    try {
+      return localStorage.getItem(`${POPUP_STORAGE_PREFIX}${userId}_${cycleKey}`) === '1';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function markPopupShownForCycle(userId, cycleKey) {
+    try {
+      localStorage.setItem(`${POPUP_STORAGE_PREFIX}${userId}_${cycleKey}`, '1');
+    } catch (e) {}
+  }
+
+  function syncCycleAndMaybePopup(forceCheck = false) {
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.id) return false;
+    injectMobileSafeQuestStyles();
+
+    const now = new Date();
+    const cycleKey = window.getQuestCycleKey(now);
+    const prevCycle = currentUser.dailyQuests?.cycleKey || currentUser.dailyQuests?.date || null;
+    let stateChanged = false;
+
+    if (prevCycle && prevCycle !== cycleKey && Array.isArray(currentUser.dailyQuests?.quests)) {
+      const isPaused = !!(currentUser.settings && currentUser.settings.pause);
+      const unclaimed = currentUser.dailyQuests.quests.filter((q) => !q.claimed && !q.cyclePenalized);
+
+      if (unclaimed.length > 0) {
+        unclaimed.forEach((q) => { q.cyclePenalized = true; });
+        stateChanged = true;
+
+        if (!isPaused) {
+          let lostPts = 0;
+          let lostHp = 0;
+          let maxLvl = 'light';
+
+          unclaimed.forEach((q) => {
+            lostPts += Math.abs(Number(q.penalty?.points) || 0);
+            lostHp += Math.abs(Number(q.penalty?.hp) || 0);
+            if (q.penalty?.level === 'heavy') maxLvl = 'heavy';
+            else if (q.penalty?.level === 'medium' && maxLvl !== 'heavy') maxLvl = 'medium';
+          });
+
+          currentUser.points = (Number(currentUser.points) || 0) - lostPts;
+          if (typeof window.changeHp === 'function') window.changeHp(-lostHp);
+          else currentUser.hp = Math.max(0, (Number(currentUser.hp ?? 100)) - lostHp);
+
+          const pool = SHAME_TITLES_23[maxLvl] || SHAME_TITLES_23.medium;
+          const picked = pool[Math.floor(Math.random() * pool.length)];
+          currentUser.shameTitle = {
+            titleTh: picked.th,
+            titleEn: picked.en,
+            level: maxLvl,
+            fromCycle: prevCycle,
+            expiresAt: Date.now() + 24 * 60 * 60 * 1000
+          };
+        }
+      }
+    }
+
+    if (!currentUser.dailyQuests || (currentUser.dailyQuests.cycleKey || currentUser.dailyQuests.date) !== cycleKey) {
+      currentUser.dailyQuests = buildCycleQuestSet(cycleKey);
+      stateChanged = true;
+    }
+
+    if (stateChanged && typeof window.saveCurrentUser === 'function') {
+      window.saveCurrentUser();
+    }
+
+    const shouldAutoPopup =
+      (forceCheck || _lastCycleKey23 !== cycleKey) &&
+      !hasShownPopupForCycle(currentUser.id, cycleKey);
+
+    _lastCycleKey23 = cycleKey;
+
+    if (shouldAutoPopup) {
+      if (hasBlockingModalOpen()) {
+        clearTimeout(_popupDebounceTimer23);
+        _popupDebounceTimer23 = setTimeout(() => syncCycleAndMaybePopup(true), 2000);
+      } else {
+        markPopupShownForCycle(currentUser.id, cycleKey);
+        if (typeof window.showIosInAppBanner === 'function') {
+          window.showIosInAppBanner(
+            t23('ภารกิจประจำวันชุดใหม่ (รอบ 06:00 น.) มาถึงแล้ว!', 'New 6:00 AM Daily Quest Cycle Arrived!'),
+            t23('กระดานภารกิจรอบใหม่เปิดแล้ว รีบพิชิตเพื่อรับแต้มและกล่องสุ่ม', 'Your new daily quest board is ready. Claim points and loot boxes!')
+          );
+        }
+        if (typeof window.openRpgQuestBoardModal === 'function') {
+          setTimeout(() => {
+            if (!hasBlockingModalOpen()) window.openRpgQuestBoardModal();
+          }, 120);
+        }
+      }
+    }
+
+    return stateChanged;
+  }
+
+  /* --- ห่อหุ้ม openRpgQuestBoardModal เพื่อใช้รอบ 06:00 น., โจทย์ 7 วัน และ Safe Area มือถือ --- */
+  const _prevOpenQuestBoard23 = window.openRpgQuestBoardModal;
+  window.openRpgQuestBoardModal = function() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    injectMobileSafeQuestStyles();
+
+    const cycleKey = window.getQuestCycleKey(new Date());
+    if (!currentUser.dailyQuests || (currentUser.dailyQuests.cycleKey || currentUser.dailyQuests.date) !== cycleKey) {
+      currentUser.dailyQuests = buildCycleQuestSet(cycleKey);
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    }
+
+    if (typeof _prevOpenQuestBoard23 === 'function') {
+      _prevOpenQuestBoard23.apply(this, arguments);
+    }
+
+    const modal = document.getElementById('rpgDailyQuestModal');
+    if (!modal) return;
+    modal.classList.add('ios-full-modal');
+
+    const quests = currentUser.dailyQuests?.quests || [];
+    const cards = Array.from(modal.querySelectorAll('.rpg-quest-card'));
+    cards.forEach((card, idx) => {
+      const q = quests[idx];
+      if (!q) return;
+      const prog = evaluateCycleQuest(q, cycleKey);
+      const titleDiv = card.querySelector('div[style*="font-size:13px;font-weight:700"]');
+      if (titleDiv) titleDiv.textContent = t23(q.titleTh, q.titleEn);
+
+      const pctSpan = Array.from(card.querySelectorAll('span')).find((sp) => /^\d+%$/.test((sp.textContent || '').trim()));
+      if (pctSpan) pctSpan.textContent = `${prog.pct}%`;
+
+      const fillEl = card.querySelector('.rpg-progress-fill');
+      if (fillEl) fillEl.style.width = `${prog.pct}%`;
+
+      const actionRow = card.lastElementChild;
+      const btn = actionRow ? actionRow.querySelector('button') : null;
+      if (btn && !q.claimed) {
+        if (prog.completed) {
+          btn.disabled = false;
+          btn.style.opacity = '1';
+          btn.style.cursor = 'pointer';
+          btn.style.background = '#10b981';
+          btn.style.borderColor = '#10b981';
+          btn.style.color = '#020617';
+          btn.style.fontWeight = '900';
+          btn.textContent = t23('ตรวจสอบ & รับรางวัล (Claim Reward)', 'Claim Reward');
+          btn.onclick = () => window.claimDailyQuestReward && window.claimDailyQuestReward(q.id);
+        } else {
+          btn.disabled = true;
+          btn.style.opacity = '0.5';
+          btn.style.cursor = 'not-allowed';
+          btn.style.background = '';
+          btn.style.borderColor = '';
+          btn.style.color = '';
+          btn.textContent = t23('ยังไม่ครบเงื่อนไข', 'In Progress');
+          btn.onclick = null;
+        }
+      }
+    });
+
+    const scrollArea = modal.querySelector('div[style*="overflow-y:auto"]');
+    if (scrollArea) scrollArea.classList.add('rpg-quest-scroll-body');
+
+    start6AmCountdownLoop();
+  };
+
+  /* --- 3. แสดงฉายาประจานของเพื่อนทุกคนใน Leaderboard, Friend Manager & IG Catalog --- */
+  function getValidFriendShame(friendObj) {
+    if (!friendObj || !friendObj.shameTitle) return null;
+    const st = friendObj.shameTitle;
+    if (!st.titleTh && !st.titleEn) return null;
+    if (st.expiresAt && Date.now() > Number(st.expiresAt)) return null;
+    return st;
+  }
+
+  function makeFriendShameTag(shameObj) {
+    const label = t23(shameObj.titleTh || shameObj.titleEn, shameObj.titleEn || shameObj.titleTh);
+    const el = document.createElement('div');
+    el.className = 'addon-shame-title-tag compact';
+    el.setAttribute('data-friend-shame-tag', '1');
+    el.innerHTML = `<span>☠</span><span>${label}</span><span>🔥</span>`;
+    return el;
+  }
+
+  async function fetchCloudUsersMap23() {
+    const dbUrl = typeof FIREBASE_DB_URL !== 'undefined'
+      ? FIREBASE_DB_URL
+      : 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+    try {
+      const res = await fetch(`${dbUrl}/users.json`);
+      return (await res.json()) || {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  async function decorateFriendsAndLeaderboardShame() {
+    if (_isMutating23) return;
+    _isMutating23 = true;
+    try {
+      const cloudMap = await fetchCloudUsersMap23();
+      const allCloudUsers = Object.values(cloudMap || {});
+
+      const findUserRecord = (uid, uname) => {
+        if (typeof currentUser !== 'undefined' && currentUser && String(uid) === String(currentUser.id)) {
+          return currentUser;
+        }
+        return allCloudUsers.find((u) =>
+          (uid && String(u.id || '').toLowerCase() === String(uid).toLowerCase()) ||
+          (uname && String(u.name || '').trim() === String(uname).trim())
+        ) || null;
+      };
+
+      // 1) หน้า Leaderboard (#cloudLeaderboardContainer)
+      const lbContainer = document.getElementById('cloudLeaderboardContainer');
+      if (lbContainer) {
+        Array.from(lbContainer.children).forEach((card) => {
+          card.querySelectorAll('[data-friend-shame-tag="1"]').forEach((n) => n.remove());
+          const txt = card.textContent || '';
+          const idMatch = txt.match(/ID:\s*([^\s•]+)/);
+          const uid = idMatch ? idMatch[1] : null;
+          const nameEl = card.querySelector('div[style*="font-size:13px;font-weight:700"]');
+          const uname = nameEl ? nameEl.textContent.replace(/คุณ/g, '').trim() : '';
+          const rec = findUserRecord(uid, uname);
+          const shame = getValidFriendShame(rec);
+          if (shame && nameEl && nameEl.parentElement) {
+            nameEl.parentElement.insertBefore(makeFriendShameTag(shame), nameEl);
+          }
+        });
+      }
+
+      // 2) หน้าจัดการเพื่อน & ค้นหาผู้เล่น (#gameFriendTabBody)
+      const friendBody = document.getElementById('gameFriendTabBody');
+      if (friendBody) {
+        Array.from(friendBody.children).forEach((row) => {
+          row.querySelectorAll('[data-friend-shame-tag="1"]').forEach((n) => n.remove());
+          const txt = row.textContent || '';
+          const idMatch = txt.match(/ID:\s*([^\s•]+)/);
+          const uid = idMatch ? idMatch[1] : null;
+          const titleDiv = row.querySelector('div[style*="font-size:13px;font-weight:700"]');
+          const uname = titleDiv ? titleDiv.textContent.trim() : '';
+          const rec = findUserRecord(uid, uname);
+          const shame = getValidFriendShame(rec);
+          if (shame && titleDiv && titleDiv.parentElement) {
+            titleDiv.parentElement.insertBefore(makeFriendShameTag(shame), titleDiv);
+          }
+        });
+      }
+
+      // 3) หน้าคลังรูป IG ของเพื่อน (#igCatalogModal)
+      const igModal = document.getElementById('igCatalogModal');
+      const igUser = window.activeIgUserData;
+      if (igModal && igUser) {
+        igModal.querySelectorAll('[data-friend-shame-tag="1"]').forEach((n) => n.remove());
+        const freshIg = findUserRecord(igUser.id, igUser.name) || igUser;
+        const shame = getValidFriendShame(freshIg);
+        const bioBlock = igModal.querySelector('div[style*="font-size:13px;line-height:1.4"]');
+        if (shame && bioBlock) {
+          bioBlock.insertBefore(makeFriendShameTag(shame), bioBlock.firstChild);
+        }
+      }
+    } finally {
+      _isMutating23 = false;
+    }
+  }
+
+  const _prevRenderFriends23 = window.renderFriendsModalContent;
+  window.renderFriendsModalContent = async function() {
+    const res = typeof _prevRenderFriends23 === 'function'
+      ? await _prevRenderFriends23.apply(this, arguments)
+      : undefined;
+    await decorateFriendsAndLeaderboardShame();
+    return res;
+  };
+
+  const _prevRenderFriendMgr23 = window.renderGameFriendManagerModal;
+  window.renderGameFriendManagerModal = async function() {
+    const res = typeof _prevRenderFriendMgr23 === 'function'
+      ? await _prevRenderFriendMgr23.apply(this, arguments)
+      : undefined;
+    await decorateFriendsAndLeaderboardShame();
+    return res;
+  };
+
+  const _prevRenderIg23 = window.renderIgCatalogBody;
+  window.renderIgCatalogBody = function() {
+    const res = typeof _prevRenderIg23 === 'function'
+      ? _prevRenderIg23.apply(this, arguments)
+      : undefined;
+    decorateFriendsAndLeaderboardShame();
+    return res;
+  };
+
+  const _prevRenderAll23 = window.renderAll;
+  window.renderAll = function() {
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      syncCycleAndMaybePopup(false);
+    }
+    const res = typeof _prevRenderAll23 === 'function'
+      ? _prevRenderAll23.apply(this, arguments)
+      : undefined;
+    return res;
+  };
+
+  let _obs23Timer = null;
+  const obs23 = new MutationObserver(() => {
+    if (_isMutating23) return;
+    clearTimeout(_obs23Timer);
+    _obs23Timer = setTimeout(() => {
+      if (typeof currentUser !== 'undefined' && currentUser) {
+        syncCycleAndMaybePopup(false);
+      }
+    }, 120);
+  });
+
+  function bootSection23() {
+    injectMobileSafeQuestStyles();
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      syncCycleAndMaybePopup(true);
+    }
+    if (document.body) {
+      obs23.observe(document.body, { childList: true, subtree: true });
+    }
+    setInterval(() => {
+      if (typeof currentUser !== 'undefined' && currentUser) {
+        syncCycleAndMaybePopup(false);
+      }
+    }, 15000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && typeof currentUser !== 'undefined' && currentUser) {
+        syncCycleAndMaybePopup(true);
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootSection23);
+  } else {
+    bootSection23();
+  }
+})();
