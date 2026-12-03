@@ -7613,113 +7613,120 @@ window.addEventListener('submit', function(e) {
     startPvpBattleAddon();
   }
 })();
-/* === 24. RPG COMPANION FULL-BODY SPRITE ON DASHBOARD (IOS SAFARI & QUICKEDIT SAFE) === */
+       /* === 24. RPG COMPANION FULL-BODY SPRITE ON DASHBOARD (IOS SAFARI & QUICKEDIT SAFE) === */
 (function initRpgCompanionSprite() {
   const RPG_STYLE_ID = 'addonRpgCompanionStyles';
   const RPG_BOX_ID = 'addonRpgCompanionBox';
   const RPG_FILE_INPUT_ID = 'addonRpgSpriteFileInput';
 
-  // ตัวละคร Pixel Art เต็มตัว หนุ่มผมน้ำตาลเข้ม ฮู้ดดำ-ขาว รองเท้าผ้าใบ (128x128px crisp pixel art)
+  // ตัวละครหลักสไตล์ 1000012736_2.png (หนุ่มผมน้ำตาลเข้มยุ่ง ฮู้ดดำ-ขาว รองเท้าผ้าใบเต็มตัว)
   const DEFAULT_RPG_SPRITE_URL = (function buildDefaultCompanionSprite() {
     if (typeof document === 'undefined') return '';
     try {
       const c = document.createElement('canvas');
-      c.width = 128;
-      c.height = 128;
+      c.width = 64;
+      c.height = 64;
       const ctx = c.getContext('2d');
       ctx.imageSmoothingEnabled = false;
-      ctx.clearRect(0, 0, 128, 128);
+      ctx.clearRect(0, 0, 64, 64);
 
-      const px = (x, y, w, h, color) => {
-        ctx.fillStyle = color;
-        ctx.fillRect(x, y, w, h);
+      const grid = [
+        '.................................',
+        '.............OOOOOO..............',
+        '...........OOBBBBBBBO............',
+        '..........OBBBBBBBBBBO...........',
+        '........OOBBHHBBBBBBHHBOO........',
+        '.......OBBBBBBBBBBBBBBBBBBO......',
+        '......OBBHHBBBBBBBBBBBBHHBBO.....',
+        '......OBBBBBBBBBBBBBBBBBBBBO.....',
+        '.....OBBBBBBDDDDDDDDDBBBBBBBO....',
+        '.....OBBBBBDDDDDDDDDDDDBBBBBO....',
+        '.....OBBBOOSSSSSSSSSSSSOOBBBO....',
+        '.....OBBOOSSSSSSSSSSSSSOOBBBO....',
+        '......OO.SSSSSSSSSSSSSSSS.OO.....',
+        '........OSSCCSSSSSSCCSSSO........',
+        '........OSSEEESSSSSSEEESSO.......',
+        '........OSSEEESSSSSSEEESSO.......',
+        '........OSSSSSSSSSSSSSSSSO.......',
+        '.........OSSSSSSMMSSSSSSO........',
+        '..........OSSSSDDDDSSSSO.........',
+        '...........OOSSDDDDSSOO..........',
+        '.........OOWWWWWWWWWWWWO.........',
+        '.......OOWWWWWWWWWWWWWWWWO.......',
+        '.....OOWWKKKWWWWWWWWWWKKKWWO.....',
+        '....OWWKKKKKKKWWWWWWKKKKKKKWWO...',
+        '...OWWKKKKKKKWKKKKKKWKKKKKKKWWO..',
+        '..OWWWKKKKKKKWKKKKKKWKKKKKKKWWWO.',
+        '..OWWWKKKKKKKWKKKKKKWKKKKKKKWWWO.',
+        '..OW.WKKKKKKKWKKKKKKWKKKKKKKW.WO.',
+        '..OW.WKKKKKKKWKKKKKKWKKKKKKKW.WO.',
+        '..OW.WKKKKKKKWKKKKKKWKKKKKKKW.WO.',
+        '..OW.WKKKKKKKWKKKKKKWKKKKKKKW.WO.',
+        '..OW.OSSSSSSSWKKKKKKWSSSSSSSO.WO.',
+        '..OO.OSSSSSSSWKKKKKKWSSSSSSSO.OO.',
+        '.....OOWWWWWWWKKKKKKWWWWWWWO.....',
+        '......OOOKKKKKWKKKKKKWKKKKKOOO...',
+        '.........OKKKKKWKKKKKKWKKKKO.....',
+        '.........OKKKKKWKKKKKKWKKKKO.....',
+        '.........OKKKKKWKKKKKKWKKKKO.....',
+        '.........OKKKKKWKKKKKKWKKKKO.....',
+        '.........OKKKKKWKKKKKKWKKKKO.....',
+        '.........OKKKKKWKKKKKKWKKKKO.....',
+        '........OOKKKKKO....OKKKKKOO.....',
+        '.......OKKKKKKKO....OKKKKKKKO....',
+        '.......OKKWWWWKO....OKKWWWWKO....',
+        '.......OKKWWWWKO....OKKWWWWKO....',
+        '.......OOOOOOOO......OOOOOOOO....',
+        '.................................'
+      ];
+
+      const palette = {
+        'O': '#09090b', // ขอบดำคมชัด
+        'B': '#3b2820', // ผมน้ำตาลเข้มหลัก
+        'H': '#5c4033', // ไฮไลต์ผมน้ำตาล
+        'D': '#241813', // เงาผม / คิ้วเข้ม
+        'S': '#f3c5a2', // สีผิว
+        'C': '#18181b', // ตาดำ
+        'E': '#ffffff', // แววตาขาว
+        'M': '#a35d47', // ปาก / แก้ม
+        'W': '#f8fafc', // ฮู้ดขาว / แถบเสื้อขาว
+        'K': '#18181b'  // เสื้อฮู้ดดำ / กางเกงดำ
       };
 
+      const startX = 15;
+      const startY = 8;
+
+      for (let r = 0; r < grid.length; r++) {
+        const rowStr = grid[r];
+        for (let col = 0; col < rowStr.length; col++) {
+          const ch = rowStr[col];
+          const color = palette[ch];
+          if (!color) continue;
+          ctx.fillStyle = color;
+          ctx.fillRect(startX + col, startY + r, 1, 1);
+        }
+      }
+
       // เงาใต้เท้า
-      px(36, 118, 56, 5, 'rgba(0,0,0,0.45)');
-
-      // ขอบนอกและทรงผมสีน้ำตาลเข้มยุ่งๆ
-      px(42, 10, 44, 6, '#140e0c');
-      px(34, 16, 60, 8, '#140e0c');
-      px(28, 24, 72, 10, '#140e0c');
-      px(24, 34, 14, 22, '#140e0c');
-      px(90, 34, 14, 22, '#140e0c');
-
-      // เนื้อผมน้ำตาลเข้ม + ไฮไลต์
-      px(44, 14, 40, 6, '#4b352c');
-      px(36, 20, 56, 8, '#3d2a23');
-      px(32, 28, 64, 8, '#35241e');
-      px(30, 36, 10, 16, '#35241e');
-      px(88, 36, 10, 16, '#35241e');
-      px(46, 22, 12, 4, '#6b4d3f');
-      px(70, 22, 10, 4, '#6b4d3f');
-      px(38, 32, 8, 4, '#5c4135');
-      px(82, 32, 8, 4, '#5c4135');
-
-      // ใบหน้า & หู
-      px(38, 36, 52, 26, '#140e0c');
-      px(40, 38, 48, 22, '#f2c19d');
-      px(40, 54, 48, 6, '#e0a982');
-      px(34, 46, 6, 10, '#140e0c');
-      px(88, 46, 6, 10, '#140e0c');
-      px(36, 48, 4, 6, '#e0a982');
-      px(88, 48, 4, 6, '#e0a982');
-
-      // คิ้ว ดวงตา และปาก
-      px(44, 44, 14, 3, '#261914');
-      px(70, 44, 14, 3, '#261914');
-      px(46, 47, 10, 9, '#140e0c');
-      px(72, 47, 10, 9, '#140e0c');
-      px(48, 48, 6, 4, '#ffffff');
-      px(74, 48, 6, 4, '#ffffff');
-      px(58, 55, 12, 2, '#9e5d46');
-
-      // คอ & ฮู้ดสีขาว-ดำ
-      px(56, 60, 16, 6, '#d9a17a');
-      px(34, 62, 60, 8, '#140e0c');
-      px(36, 64, 56, 5, '#e2e8f0');
-      px(38, 66, 52, 3, '#ffffff');
-
-      // เสื้อฮู้ดดำ แถบขาวกลางเสื้อ และแขนเสื้อ
-      px(28, 70, 72, 30, '#140e0c');
-      px(30, 72, 68, 26, '#1e2229');
-      // แถบขาวตรงกลางเสื้อฮู้ด
-      px(56, 70, 16, 28, '#f8fafc');
-      px(62, 72, 4, 26, '#cbd5e1');
-      // ลายแถบข้างแขนเสื้อ
-      px(24, 76, 4, 18, '#f8fafc');
-      px(100, 76, 4, 18, '#f8fafc');
-      // ชายเสื้อขอบขาว
-      px(32, 95, 64, 3, '#e2e8f0');
-
-      // แขนและมือ
-      px(18, 72, 10, 22, '#140e0c');
-      px(100, 72, 10, 22, '#140e0c');
-      px(20, 74, 6, 18, '#1e2229');
-      px(102, 74, 6, 18, '#1e2229');
-      px(18, 94, 10, 8, '#140e0c');
-      px(100, 94, 10, 8, '#140e0c');
-      px(20, 95, 6, 6, '#f2c19d');
-      px(102, 95, 6, 6, '#f2c19d');
-
-      // กางเกงขายาวสีดำ
-      px(38, 98, 52, 12, '#140e0c');
-      px(40, 98, 20, 12, '#1c2026');
-      px(68, 98, 20, 12, '#1c2026');
-
-      // รองเท้าผ้าใบสีดำ-ขาว
-      px(34, 110, 24, 9, '#140e0c');
-      px(70, 110, 24, 9, '#140e0c');
-      px(36, 111, 14, 4, '#1e2229');
-      px(72, 111, 14, 4, '#1e2229');
-      px(36, 115, 20, 3, '#f8fafc');
-      px(72, 115, 20, 3, '#f8fafc');
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.fillRect(21, 55, 22, 2);
 
       return c.toDataURL('image/png');
     } catch (e) {
       return '';
     }
   })();
+
+  // เลเยอร์อาการบาดเจ็บแบบ Pixel Art (พลาสเตอร์ปิดแผล รอยช้ำ และเม็ดเหงื่อตอนเลือดต่ำ)
+  const INJURY_OVERLAY_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" shape-rendering="crispEdges" width="100" height="100" style="position:absolute;inset:0;width:100px;height:100px;pointer-events:none;image-rendering:pixelated;">
+    <rect x="16" y="6" width="1" height="2" fill="#38bdf8"/>
+    <rect x="16" y="8" width="1" height="1" fill="#bae6fd"/>
+    <rect x="8" y="9" width="2" height="1" fill="#991b1b" opacity="0.85"/>
+    <rect x="13" y="9" width="3" height="1" fill="#fde68a"/>
+    <rect x="14" y="9" width="1" height="1" fill="#f87171"/>
+    <rect x="5" y="15" width="1" height="2" fill="#dc2626"/>
+    <rect x="15" y="19" width="2" height="1" fill="#ef4444"/>
+  </svg>`;
 
   let _rpgCelebrateTimer = null;
   let _rpgIsCelebrating = false;
@@ -7791,7 +7798,13 @@ window.addEventListener('submit', function(e) {
       }
       .rpg-sprite-stage.is-critical {
         border-color: #ef4444;
+        background: radial-gradient(circle at 50% 65%, rgba(239, 68, 68, 0.28), rgba(69, 10, 10, 0.88) 78%);
         animation: rpgDangerAuraPulse 1.1s infinite;
+      }
+      .rpg-char-stack {
+        position: relative;
+        width: 100px;
+        height: 100px;
       }
       .rpg-sprite-img {
         width: 100px;
@@ -7826,6 +7839,15 @@ window.addEventListener('submit', function(e) {
         white-space: nowrap;
         z-index: 3;
         box-shadow: 0 2px 8px rgba(220, 38, 38, 0.7);
+      }
+      .rpg-injury-status {
+        font-size: 10.5px;
+        font-weight: 800;
+        color: #fca5a5;
+        background: rgba(185, 28, 28, 0.25);
+        border: 1px solid rgba(248, 113, 113, 0.55);
+        border-radius: 6px;
+        padding: 3px 7px;
       }
       .rpg-stat-bar-track {
         width: 100%;
@@ -7974,7 +7996,7 @@ window.addEventListener('submit', function(e) {
     if (typeof window.showIosInAppBanner === 'function') {
       window.showIosInAppBanner(
         rpgTxt('รีเซ็ตชุดเริ่มต้นแล้ว', 'Default Sprite Restored'),
-        rpgTxt('กลับไปใช้ตัวละครหนุ่มผมน้ำตาลฮู้ดดำเริ่มต้น', 'Reverted to default brown-haired black-hoodie sprite')
+        rpgTxt('กลับไปใช้ตัวละครหลักฮู้ดดำ-ขาวเริ่มต้น', 'Reverted to main black-and-white hoodie sprite')
       );
     }
   };
@@ -8013,6 +8035,7 @@ window.addEventListener('submit', function(e) {
     const lv = Math.max(1, Math.floor(pts / 20) + 1);
     const ptsPct = Math.max(0, Math.min(100, pts % 100 === 0 && pts > 0 ? 100 : Math.abs(pts) % 100));
     const isCritical = pts <= 0 || hp <= 30;
+    const showInjury = isCritical && !_rpgIsCelebrating;
 
     let animClass = 'rpg-anim-idle';
     if (_rpgIsCelebrating) {
@@ -8046,7 +8069,10 @@ window.addEventListener('submit', function(e) {
         <div style="display:flex;align-items:center;gap:14px;">
           <div class="rpg-sprite-stage ${isCritical ? 'is-critical' : ''}">
             ${isCritical ? `<div class="rpg-warn-bubble">${rpgTxt('ใกล้ติด F แล้ว!', 'DANGER: NEAR F!')}</div>` : ''}
-            <img src="${spriteSrc}" alt="RPG Character" class="rpg-sprite-img ${animClass}" />
+            <div class="rpg-char-stack ${animClass}">
+              <img src="${spriteSrc}" alt="RPG Character" class="rpg-sprite-img" />
+              ${showInjury ? INJURY_OVERLAY_SVG : ''}
+            </div>
           </div>
 
           <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;">
@@ -8069,6 +8095,8 @@ window.addEventListener('submit', function(e) {
                 <div style="width:${ptsPct}%;height:100%;background:#3b82f6;transition:width 0.25s ease;"></div>
               </div>
             </div>
+
+            ${showInjury ? `<div class="rpg-injury-status">${rpgTxt('🩸 บาดเจ็บ: มีแผลฟกช้ำ & เหงื่อตก', '🩸 Injured: Bruises & Sweat')}</div>` : ''}
 
             <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:2px;">
               <button type="button" onclick="triggerRpgSpriteUpload()" class="rpg-action-btn">
@@ -8150,3 +8178,4 @@ window.addEventListener('submit', function(e) {
     setTimeout(() => window.renderRpgCompanionBox(), 250);
   }
 })();
+                             
