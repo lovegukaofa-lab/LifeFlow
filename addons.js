@@ -3681,3 +3681,112 @@ window.addEventListener('submit', function(e) {
     }
   };
 })();
+/* === 18. DYNAMIC AUTO-EXPANDING TIMETABLE GRID HOURS AFTER 19:00 === */
+(function initDynamicTimetableHours() {
+  const DAYS_LIST = [
+    { d: 1, name: 'จันทร์' }, { d: 2, name: 'อังคาร' }, { d: 3, name: 'พุธ' },
+    { d: 4, name: 'พฤหัสฯ' }, { d: 5, name: 'ศุกร์' }, { d: 6, name: 'เสาร์' }, { d: 0, name: 'อาทิตย์' }
+  ];
+
+  function getMinsSafe(t) {
+    if (typeof window.timeToMins === 'function') return window.timeToMins(t);
+    const p = String(t || '0:0').split(':').map(Number);
+    return (p[0] || 0) * 60 + (p[1] || 0);
+  }
+
+  const _prevOpenGrid = window.openTimetableGrid;
+  window.openTimetableGrid = function() {
+    if (typeof _prevOpenGrid === 'function') _prevOpenGrid();
+    const modal = document.getElementById('timetableGridModal');
+    if (!modal || typeof currentUser === 'undefined' || !currentUser) return;
+
+    const todayDow = new Date().getDay();
+    const classes = (currentUser.items || []).filter(i => i.type === 'class');
+
+    // คำนวณชั่วโมงเริ่มต้น (ขั้นต่ำ 08:00) และชั่วโมงสิ้นสุด (ขั้นต่ำ 19:00 และขยายเพิ่มตามวิชาที่เลิกดึกสุด)
+    let minHour = 8;
+    let maxHour = 19;
+    classes.forEach(c => {
+      const sMins = getMinsSafe(c.start);
+      const eMins = getMinsSafe(c.end);
+      if (sMins > 0) {
+        minHour = Math.min(minHour, Math.floor(sMins / 60));
+      }
+      if (eMins > 0) {
+        const endCol = Math.max(Math.floor(sMins / 60), Math.ceil(eMins / 60) - 1);
+        maxHour = Math.max(maxHour, Math.min(23, endCol));
+      }
+    });
+
+    const hours = [];
+    for (let h = minHour; h <= maxHour; h++) {
+      hours.push(h);
+    }
+
+    const headerCells = hours.map(h =>
+      `<th style="min-width:68px;padding:8px 4px;border:1px solid #334155;background:#0f172a;color:#94a3b8;font-size:11px;text-align:center;">${String(h).padStart(2, '0')}:00</th>`
+    ).join('');
+
+    const rowsHtml = DAYS_LIST.map(dayObj => {
+      const isToday = dayObj.d === todayDow;
+      const dayClasses = classes.filter(c => Number(c.day) === dayObj.d);
+      let cells = '';
+      let skipUntil = -1;
+
+      hours.forEach(h => {
+        if (h < skipUntil) return;
+        const found = dayClasses.find(c => Math.floor(getMinsSafe(c.start) / 60) === h);
+
+        if (found) {
+          const startH = Math.floor(getMinsSafe(found.start) / 60);
+          const endH = Math.ceil(getMinsSafe(found.end) / 60);
+          const span = Math.max(1, Math.min(endH - startH, (maxHour + 1) - h));
+          skipUntil = h + span;
+
+          const remain = (found.maxAbs || 0) - (found.absentCount || 0);
+          const isRisk = remain <= 1;
+          const bg = isRisk ? 'rgba(239,68,68,0.22)' : 'rgba(16,185,129,0.18)';
+          const border = isRisk ? '#ef4444' : '#10b981';
+
+          const r = String(found.room ?? '').trim();
+          const s = String(found.sec ?? '').trim();
+          const roomSecParts = [];
+          if (r) roomSecParts.push(`ห้อง ${r}`);
+          if (s) roomSecParts.push(`Sec ${s}`);
+          const roomSecHtml = roomSecParts.length
+            ? `<div style="font-size:10px;color:#7dd3fc;margin-top:2px;font-weight:600;">${roomSecParts.join(' • ')}</div>`
+            : '';
+
+          cells += `<td colspan="${span}" onclick="inspectGridClass('${found.id}')" style="padding:6px;border:1px solid #334155;background:${bg};border-left:3px solid ${border};cursor:pointer;vertical-align:top;">
+            <div style="font-size:11px;font-weight:bold;color:#fff;line-height:1.25;">${found.code ? `[${found.code}] ` : ''}${found.name}</div>
+            <div style="font-size:10px;color:#cbd5e1;margin-top:3px;">${found.start}-${found.end}</div>
+            ${roomSecHtml}
+          </td>`;
+        } else {
+          cells += `<td style="border:1px solid #1e293b;background:${isToday ? 'rgba(16,185,129,0.04)' : 'transparent'};"></td>`;
+        }
+      });
+
+      return `<tr>
+        <th style="position:sticky;left:0;z-index:2;min-width:62px;padding:10px 6px;border:1px solid #334155;background:${isToday ? '#064e3b' : '#0f172a'};color:${isToday ? '#34d399' : '#e2e8f0'};font-size:12px;text-align:center;">
+          ${dayObj.name}${isToday ? '<div style="font-size:9px;color:#6ee7b7;">(วันนี้)</div>' : ''}
+        </th>
+        ${cells}
+      </tr>`;
+    }).join('');
+
+    const tableEl = modal.querySelector('table');
+    if (tableEl) {
+      tableEl.style.minWidth = `${Math.max(860, 70 + hours.length * 70)}px`;
+      tableEl.innerHTML = `
+        <thead>
+          <tr>
+            <th style="position:sticky;left:0;top:0;z-index:3;background:#0f172a;border:1px solid #334155;padding:8px;color:#10b981;font-size:12px;">วัน / เวลา</th>
+            ${headerCells}
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      `;
+    }
+  };
+})();
