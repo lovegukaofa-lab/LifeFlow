@@ -8648,3 +8648,351 @@ window.addEventListener('submit', function(e) {
     scheduleNextBlink();
   }, 700);
 })();
+/* === 24.6 ROAST/CHEER BUBBLES, PERIODIC BANTER & CUSTOM PARTNER NAME (NON-DESTRUCTIVE APPEND) === */
+(function initRpgCompanionBanterAndPartner24_6() {
+  const STYLE_ID = 'lf-rpg-banter-24-6-style';
+  const BUBBLE_ID = 'lf-rpg-speech-bubble-24-6';
+  const PARTNER_BAR_ID = 'lf-rpg-partner-bar-24-6';
+  const STORAGE_KEY_PREFIX = 'lf_partner_name_24_6_';
+
+  const ROAST_LINES = [
+    '{partner} เห็นแล้วนะเนี่ย ทำผิดกฎอีกแล้วเหรอ หัดเกรงใจแต้มบ้างสิ!',
+    'แต้มร่วงอีกแล้วจ้า {partner} สงสัยต้องให้ทบทวนวินัยกันใหม่ยาวๆ แล้วมั้ง',
+    'โอ้โห พลาดอีกจนได้นะ {partner} สภาพแบบนี้จะรอดถึงสิ้นวันไหมเนี่ย',
+    'ทำผิดกฎซ้ำแบบนี้ {partner} คงส่ายหัวรอแล้วล่ะ รีบแก้ตัวด่วน!'
+  ];
+
+  const CHEER_LINES = [
+    'เยี่ยมเลย! ได้แต้มเพิ่มแล้ว เดี๋ยวเอาไปอวด {partner} ได้เลยนะเนี่ย',
+    'มาถูกทางแล้ว! แต้มขึ้นแบบนี้ {partner} ต้องภูมิใจแน่ๆ...มั้งนะ',
+    'เก่งเกินคาดแฮะ รักษามาตรฐานนี้ไว้ก่อน {partner} จะจับผิดทัน!',
+    'บวกแต้มเข้ากระเป๋าแล้วจ้า ฟอร์มดีแบบนี้ขอให้ยาวไปจนถึง {partner} ชม!'
+  ];
+
+  const IDLE_BANTER_LINES = [
+    'นั่งเฝ้าอยู่ตรงนี้นะ ไม่ได้เหม่อ...แค่กำลังคิดอยู่ว่า {partner} จะเข้ามาดูเมื่อไหร่',
+    'เปิดแอปค้างไว้แบบนี้ แปลว่าตั้งใจทำงาน หรือแค่อยากคุยกับ {partner} กันแน่?',
+    'ระบบพร้อมทำงาน แต่คนถือเครื่องพร้อมหรือยัง เดี๋ยว {partner} มาตรวจการบ้านนะ',
+    'วันนี้อากาศดีเหมาะกับการไม่ทำผิดกฎนะ...ว่าแต่ {partner} กินอะไรหรือยัง?',
+    'ถ้าแต้มนิ่งนานเกินไป ระวัง {partner} จะหาว่าเราอู้งานนะ!'
+  ];
+
+  let lastKnownPoints = null;
+  let idleBanterTimer = null;
+  let bubbleHideTimer = null;
+  let lastBubbleAt = 0;
+
+  function getUserStorageKey() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser && (currentUser.id || currentUser.uid || currentUser.username)) {
+        return STORAGE_KEY_PREFIX + String(currentUser.id || currentUser.uid || currentUser.username);
+      }
+    } catch (e) {}
+    return STORAGE_KEY_PREFIX + 'default';
+  }
+
+  function getPartnerName() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser && typeof currentUser.partnerName === 'string' && currentUser.partnerName.trim()) {
+        return currentUser.partnerName.trim();
+      }
+    } catch (e) {}
+    try {
+      const saved = localStorage.getItem(getUserStorageKey());
+      if (saved && saved.trim()) return saved.trim();
+    } catch (e) {}
+    return 'พาร์ทเนอร์';
+  }
+
+  function setPartnerName(newName) {
+    const cleaned = String(newName || '').trim().slice(0, 24) || 'พาร์ทเนอร์';
+    try {
+      localStorage.setItem(getUserStorageKey(), cleaned);
+    } catch (e) {}
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) {
+        currentUser.partnerName = cleaned;
+        if (typeof window.saveCurrentUser === 'function') {
+          window.saveCurrentUser();
+        }
+      }
+    } catch (e) {}
+    syncPartnerInputValue();
+    showSpeechBubble('เปลี่ยนชื่อพาร์ทเนอร์เป็น "' + cleaned + '" เรียบร้อยแล้วนะ!', 'cheer', 3200, true);
+  }
+
+  function formatLine(template) {
+    const partner = getPartnerName();
+    return String(template || '').replace(/\{partner\}/g, partner);
+  }
+
+  function pickRandom(list) {
+    return list[Math.floor(Math.random() * list.length)];
+  }
+
+  function injectBanterCss() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      #${BUBBLE_ID} {
+        margin-top: 8px;
+        padding: 8px 11px;
+        border-radius: 10px;
+        font-size: 12.5px;
+        line-height: 1.45;
+        background: rgba(24, 26, 38, 0.92);
+        color: #f4f6fb;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+        transition: opacity 0.22s ease, transform 0.22s ease;
+        opacity: 0;
+        transform: translateY(4px);
+        display: none;
+        word-break: break-word;
+      }
+      #${BUBBLE_ID}.is-visible {
+        display: block;
+        opacity: 1;
+        transform: translateY(0);
+      }
+      #${BUBBLE_ID}.tone-roast {
+        border-color: rgba(248, 113, 113, 0.55);
+        background: rgba(58, 20, 26, 0.94);
+        color: #fecaca;
+      }
+      #${BUBBLE_ID}.tone-cheer {
+        border-color: rgba(74, 222, 128, 0.55);
+        background: rgba(18, 48, 32, 0.94);
+        color: #bbf7d0;
+      }
+      #${BUBBLE_ID}.tone-banter {
+        border-color: rgba(147, 197, 253, 0.45);
+        background: rgba(23, 34, 56, 0.94);
+        color: #dbeafe;
+      }
+      #${PARTNER_BAR_ID} {
+        margin-top: 8px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        font-size: 12px;
+      }
+      #${PARTNER_BAR_ID} .lf-partner-label-24-6 {
+        opacity: 0.85;
+        white-space: nowrap;
+      }
+      #${PARTNER_BAR_ID} .lf-partner-input-24-6 {
+        flex: 1 1 110px;
+        min-width: 90px;
+        padding: 5px 8px;
+        border-radius: 7px;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: rgba(15, 23, 42, 0.65);
+        color: inherit;
+        font-size: 12px;
+      }
+      #${PARTNER_BAR_ID} .lf-partner-save-24-6 {
+        padding: 5px 10px;
+        border-radius: 7px;
+        border: 1px solid rgba(96, 165, 250, 0.5);
+        background: rgba(37, 99, 235, 0.85);
+        color: #ffffff;
+        font-size: 12px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function ensureCompanionWidgets() {
+    injectBanterCss();
+    const box = document.querySelector('#addonRpgCompanionBox');
+    if (!box) return null;
+
+    let bubble = box.querySelector('#' + BUBBLE_ID);
+    if (!bubble) {
+      bubble = document.createElement('div');
+      bubble.id = BUBBLE_ID;
+      bubble.setAttribute('role', 'status');
+      bubble.setAttribute('aria-live', 'polite');
+      box.appendChild(bubble);
+    }
+
+    let bar = box.querySelector('#' + PARTNER_BAR_ID);
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = PARTNER_BAR_ID;
+      bar.innerHTML =
+        '<span class="lf-partner-label-24-6">ชื่อพาร์ทเนอร์:</span>' +
+        '<input type="text" class="lf-partner-input-24-6" maxlength="24" placeholder="ตั้งชื่อพาร์ทเนอร์..." aria-label="ชื่อพาร์ทเนอร์">' +
+        '<button type="button" class="lf-partner-save-24-6">บันทึกชื่อ</button>';
+
+      const input = bar.querySelector('.lf-partner-input-24-6');
+      const saveBtn = bar.querySelector('.lf-partner-save-24-6');
+
+      function commitName() {
+        setPartnerName(input.value);
+      }
+
+      saveBtn.addEventListener('click', commitName);
+      input.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitName();
+        }
+      });
+
+      box.appendChild(bar);
+    }
+
+    syncPartnerInputValue();
+    return { box, bubble, bar };
+  }
+
+  function syncPartnerInputValue() {
+    const input = document.querySelector('#' + PARTNER_BAR_ID + ' .lf-partner-input-24-6');
+    if (input && document.activeElement !== input) {
+      input.value = getPartnerName();
+    }
+  }
+
+  function showSpeechBubble(text, tone, durationMs, force) {
+    const now = Date.now();
+    if (!force && now - lastBubbleAt < 900) return;
+    lastBubbleAt = now;
+
+    const widgets = ensureCompanionWidgets();
+    if (!widgets || !widgets.bubble) return;
+
+    const bubble = widgets.bubble;
+    bubble.textContent = text;
+    bubble.classList.remove('tone-roast', 'tone-cheer', 'tone-banter');
+    bubble.classList.add('tone-' + (tone || 'banter'), 'is-visible');
+
+    if (bubbleHideTimer) clearTimeout(bubbleHideTimer);
+    bubbleHideTimer = setTimeout(function() {
+      bubble.classList.remove('is-visible');
+    }, durationMs || 4200);
+  }
+
+  function triggerRoast(customText) {
+    const text = customText || formatLine(pickRandom(ROAST_LINES));
+    showSpeechBubble(text, 'roast', 4600, false);
+    const img = document.querySelector('#addonRpgCompanionBox .rpg-sprite-img');
+    if (img) {
+      img.classList.remove('lf-motion-cheer-24-4');
+      img.classList.add('lf-motion-slump-24-4');
+    }
+  }
+
+  function triggerCheer(customText) {
+    const text = customText || formatLine(pickRandom(CHEER_LINES));
+    showSpeechBubble(text, 'cheer', 4000, false);
+    const img = document.querySelector('#addonRpgCompanionBox .rpg-sprite-img');
+    if (img) {
+      img.classList.remove('lf-motion-slump-24-4', 'lf-motion-cheer-24-4');
+      void img.offsetWidth;
+      img.classList.add('lf-motion-cheer-24-4');
+    }
+  }
+
+  function extractCurrentPoints() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) {
+        const candidates = [currentUser.points, currentUser.score, currentUser.rpgPoints, currentUser.pts];
+        for (let i = 0; i < candidates.length; i++) {
+          if (typeof candidates[i] === 'number' && !isNaN(candidates[i])) {
+            return candidates[i];
+          }
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function checkPointsDelta() {
+    const current = extractCurrentPoints();
+    if (current === null) return;
+    if (lastKnownPoints === null) {
+      lastKnownPoints = current;
+      return;
+    }
+    if (current > lastKnownPoints) {
+      lastKnownPoints = current;
+      triggerCheer();
+    } else if (current < lastKnownPoints) {
+      lastKnownPoints = current;
+      triggerRoast();
+    }
+  }
+
+  function scheduleIdleBanter() {
+    if (idleBanterTimer) clearTimeout(idleBanterTimer);
+    const delayMs = 24000 + Math.floor(Math.random() * 14000); // เด้งคำพูดกวนๆ ทุก ~24 - 38 วินาทีตอนเปิดแอป
+    idleBanterTimer = setTimeout(function() {
+      if (!document.hidden) {
+        const bubble = document.querySelector('#' + BUBBLE_ID);
+        const alreadyShowing = bubble && bubble.classList.contains('is-visible');
+        if (!alreadyShowing) {
+          showSpeechBubble(formatLine(pickRandom(IDLE_BANTER_LINES)), 'banter', 4200, false);
+        }
+      }
+      scheduleIdleBanter();
+    }, delayMs);
+  }
+
+  function wrapFn(name, handler) {
+    const prev = window[name];
+    if (typeof prev !== 'function') return;
+    window[name] = function() {
+      const res = prev.apply(this, arguments);
+      try { handler.apply(this, arguments); } catch (e) {}
+      return res;
+    };
+  }
+
+  wrapFn('renderRpgCompanionBox', function() {
+    ensureCompanionWidgets();
+    checkPointsDelta();
+  });
+
+  wrapFn('saveCurrentUser', function() {
+    checkPointsDelta();
+    syncPartnerInputValue();
+  });
+
+  ['claimDailyQuestReward', 'completeDailyQuest', 'finishDailyQuest', 'onQuestSuccess', 'dailyCheckIn', 'claimDailyCheckIn'].forEach(function(fn) {
+    wrapFn(fn, function() {
+      setTimeout(function() {
+        checkPointsDelta();
+        triggerCheer();
+      }, 120);
+    });
+  });
+
+  ['failDailyQuest', 'checkOverdueDailyQuest', 'applyQuestPenalty', 'onQuestFail', 'applyPenalty', 'deductPoints'].forEach(function(fn) {
+    wrapFn(fn, function() {
+      setTimeout(function() {
+        checkPointsDelta();
+        triggerRoast();
+      }, 120);
+    });
+  });
+
+  document.addEventListener('visibilitychange', function() {
+    if (!document.hidden) {
+      ensureCompanionWidgets();
+      checkPointsDelta();
+      scheduleIdleBanter();
+    }
+  });
+
+  setTimeout(function() {
+    ensureCompanionWidgets();
+    lastKnownPoints = extractCurrentPoints();
+    scheduleIdleBanter();
+  }, 800);
+})();
