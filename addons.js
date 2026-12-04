@@ -10417,3 +10417,905 @@ window.addEventListener('submit', function(e) {
     startEphemeralProofGallery27();
   }
 })();
+/* === 28. IOS SAFARI & PWA 100% PARITY ENGINE === */
+(function initIosSafariPwaParity28() {
+  const LF_IOS28_STYLE_ID = 'lfIos28Styles';
+  const LF_IOS28_BANNER_ID = 'lfIos28PwaInstallBanner';
+  const LF_IOS28_DISMISS_KEY = 'lfIos28PwaGuideDismissedAt';
+
+  // ตรวจจับอุปกรณ์ iOS / iPadOS (รวมถึง iPadOS ที่รายงาน UserAgent เป็น Macintosh + Touch)
+  const lfIos28IsAppleMobile = (function() {
+    const ua = navigator.userAgent || '';
+    const platform = navigator.platform || '';
+    return /iPad|iPhone|iPod/.test(ua) || (platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  })();
+
+  const lfIos28IsStandalone = (function() {
+    return window.navigator.standalone === true ||
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+  })();
+
+  function lfIos28IsEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function lfIos28Txt(thStr, enStr) {
+    return lfIos28IsEn() ? enStr : thStr;
+  }
+
+  /* ============================================================================
+     1. ระบบปลดล็อกเสียงและเสียงพูด (iOS AudioContext & SpeechSynthesis Unlocker)
+     ============================================================================ */
+  let lfIos28AudioUnlocked = false;
+  let lfIos28SharedAudioCtx = null;
+  let lfIos28CachedVoices = [];
+  let lfIos28TtsQueue = [];
+  let lfIos28TtsSpeaking = false;
+  let lfIos28TtsWatchdog = null;
+
+  function lfIos28LoadVoices() {
+    if (!('speechSynthesis' in window)) return [];
+    try {
+      const voices = window.speechSynthesis.getVoices() || [];
+      if (voices.length > 0) {
+        lfIos28CachedVoices = voices;
+      }
+    } catch (e) {}
+    return lfIos28CachedVoices;
+  }
+
+  function lfIos28PickBestVoice(isEn) {
+    const voices = lfIos28LoadVoices();
+    if (!voices.length) return null;
+    if (isEn) {
+      return voices.find((v) => /en-US/i.test(v.lang) && /Samantha|Daniel|Alex|Google/i.test(v.name)) ||
+             voices.find((v) => /^en/i.test(v.lang)) ||
+             null;
+    }
+    // บังคับเลือกเสียงภาษาไทย (th-TH) ที่มีอยู่ใน iOS (เช่น Kanya / Narisa)
+    return voices.find((v) => /th-TH/i.test(v.lang) && /Kanya|Narisa|Siri|Premium/i.test(v.name)) ||
+           voices.find((v) => /th[-_]TH/i.test(v.lang)) ||
+           voices.find((v) => /^th/i.test(v.lang)) ||
+           null;
+  }
+
+  function lfIos28UnlockMediaEngines() {
+    // 1.1 ปลุก Web Audio API ด้วยเสียงเงียบ 1 เฟรมในจังหวะ User Gesture
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        if (!lfIos28SharedAudioCtx) {
+          lfIos28SharedAudioCtx = new AudioCtx();
+          window.lfIos28AudioContext = lfIos28SharedAudioCtx;
+        }
+        if (lfIos28SharedAudioCtx.state === 'suspended') {
+          lfIos28SharedAudioCtx.resume().catch(() => {});
+        }
+        const buffer = lfIos28SharedAudioCtx.createBuffer(1, 1, 22050);
+        const source = lfIos28SharedAudioCtx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(lfIos28SharedAudioCtx.destination);
+        source.start(0);
+      }
+      // ปลุก AudioContext อื่นๆ ที่สคริปต์หลักหรือ Add-on สร้างไว้
+      ['rainAudioCtx', 'audioCtx', '_rainCtx', '_sirenCtx'].forEach((key) => {
+        const ctx = window[key];
+        if (ctx && typeof ctx.resume === 'function' && ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+      });
+    } catch (e) {}
+
+    // 1.2 โหลดรายการเสียง speechSynthesis และปลุก Engine แบบเงียบ
+    if ('speechSynthesis' in window) {
+      lfIos28LoadVoices();
+      if (!lfIos28AudioUnlocked) {
+        try {
+          window.speechSynthesis.cancel();
+          const silentUtter = new SpeechSynthesisUtterance(' ');
+          silentUtter.volume = 0;
+          silentUtter.rate = 10;
+          window.speechSynthesis.speak(silentUtter);
+        } catch (e) {}
+      }
+    }
+
+    lfIos28AudioUnlocked = true;
+  }
+
+  // แบ่งข้อความยาวเป็นประโยคสั้นๆ ไม่เกิน ~110 ตัวอักษร เพื่อป้องกันบั๊ก iOS TTS ตัดจบกลางประโยคหรือค้าง
+  function lfIos28SplitTtsChunks(rawText) {
+    const clean = String(rawText || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return [];
+    const segments = clean.split(/(?<=[.!?\n。！？])\s+|(?<=ครับ|ค่ะ|นะ|จ้า|เลย|ด่วน)\s+/);
+    const chunks = [];
+
+    segments.forEach((seg) => {
+      let s = seg.trim();
+      while (s.length > 110) {
+        let cutIdx = s.lastIndexOf(' ', 110);
+        if (cutIdx < 40) cutIdx = 110;
+        chunks.push(s.slice(0, cutIdx).trim());
+        s = s.slice(cutIdx).trim();
+      }
+      if (s) chunks.push(s);
+    });
+
+    return chunks;
+  }
+
+  function lfIos28ProcessTtsQueue() {
+    if (!('speechSynthesis' in window)) return;
+    if (lfIos28TtsWatchdog) {
+      clearTimeout(lfIos28TtsWatchdog);
+      lfIos28TtsWatchdog = null;
+    }
+
+    if (!lfIos28TtsQueue.length) {
+      lfIos28TtsSpeaking = false;
+      return;
+    }
+
+    lfIos28TtsSpeaking = true;
+    const item = lfIos28TtsQueue.shift();
+    const utter = new SpeechSynthesisUtterance(item.text);
+    const isEn = item.isEn;
+
+    utter.lang = isEn ? 'en-US' : 'th-TH';
+    const selectedVoice = lfIos28PickBestVoice(isEn);
+    if (selectedVoice) {
+      utter.voice = selectedVoice;
+    }
+    utter.rate = item.rate || (lfIos28IsAppleMobile ? 1.02 : 1.05);
+    utter.pitch = item.pitch || 1.0;
+    utter.volume = 1.0;
+
+    // ถือ Reference ไว้ที่ window ป้องกัน Garbage Collector ของ iOS Safari ลบ object กลางคัน
+    window._lfIos28ActiveUtterance = utter;
+
+    let advanced = false;
+    const advanceNext = () => {
+      if (advanced) return;
+      advanced = true;
+      if (lfIos28TtsWatchdog) {
+        clearTimeout(lfIos28TtsWatchdog);
+        lfIos28TtsWatchdog = null;
+      }
+      setTimeout(lfIos28ProcessTtsQueue, 45);
+    };
+
+    utter.onend = advanceNext;
+    utter.onerror = advanceNext;
+
+    // Watchdog กัน iOS TTS ค้างไม่ยอมยิง onend
+    const estMs = Math.max(3500, item.text.length * 140);
+    lfIos28TtsWatchdog = setTimeout(() => {
+      try { window.speechSynthesis.cancel(); } catch (e) {}
+      advanceNext();
+    }, estMs);
+
+    try {
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
+      window.speechSynthesis.speak(utter);
+    } catch (e) {
+      advanceNext();
+    }
+  }
+
+  window.lfIos28SpeakSafe = function(text, opts = {}) {
+    if (!('speechSynthesis' in window)) return;
+    const isEn = typeof opts.isEn === 'boolean' ? opts.isEn : lfIos28IsEn();
+    const chunks = lfIos28SplitTtsChunks(text);
+    if (!chunks.length) return;
+
+    try { window.speechSynthesis.cancel(); } catch (e) {}
+    lfIos28TtsQueue = chunks.map((chunk) => ({
+      text: chunk,
+      isEn,
+      rate: opts.rate,
+      pitch: opts.pitch
+    }));
+    lfIos28ProcessTtsQueue();
+  };
+
+  // ห่อ speakRoastAlert เดิมให้ใช้ระบบแบ่งประโยคและเลือกเสียง th-TH บน iOS
+  const _prevSpeakRoastAlert28 = window.speakRoastAlert;
+  window.speakRoastAlert = function(text) {
+    if (lfIos28IsAppleMobile && 'speechSynthesis' in window) {
+      window.lfIos28SpeakSafe(text, { isEn: lfIos28IsEn() });
+      return;
+    }
+    if (typeof _prevSpeakRoastAlert28 === 'function') {
+      return _prevSpeakRoastAlert28.apply(this, arguments);
+    }
+  };
+
+  if ('speechSynthesis' in window) {
+    lfIos28LoadVoices();
+    window.speechSynthesis.onvoiceschanged = lfIos28LoadVoices;
+  }
+
+  /* ============================================================================
+     2. ระบบกล้องถ่ายรูปสดและกันหน่วยความจำเต็มบน iOS (Memory-Safe Image Pipeline)
+     ============================================================================ */
+  let lfIos28PendingCameraRestoreFn = null;
+  let lfIos28CameraRestoreTimer = null;
+
+  // บีบอัดและลดขนาดภาพ 12MP+ / HEIC ด้วย createImageBitmap (resizeWidth) เพื่อป้องกัน Safari OOM Crash
+  window.lfIos28CompressImageFileSafe = async function(file, options = {}) {
+    const maxDim = options.maxDim || 1080;
+    const quality = options.quality || 0.78;
+    const mimeType = options.mimeType || 'image/jpeg';
+
+    if (!file) return null;
+
+    // เส้นทางที่ 1: ใช้ createImageBitmap พร้อม resizeWidth (ประหยัด RAM บน iOS มากที่สุด)
+    if (typeof window.createImageBitmap === 'function') {
+      try {
+        const probeBmp = await createImageBitmap(file);
+        const origW = probeBmp.width || maxDim;
+        const origH = probeBmp.height || maxDim;
+        probeBmp.close();
+
+        let targetW = origW;
+        let targetH = origH;
+        if (origW > maxDim || origH > maxDim) {
+          if (origW >= origH) {
+            targetW = maxDim;
+            targetH = Math.round((origH * maxDim) / origW);
+          } else {
+            targetH = maxDim;
+            targetW = Math.round((origW * maxDim) / origH);
+          }
+        }
+
+        const resizedBmp = await createImageBitmap(file, {
+          resizeWidth: targetW,
+          resizeHeight: targetH,
+          resizeQuality: 'medium'
+        });
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d', { alpha: mimeType === 'image/png' });
+        ctx.drawImage(resizedBmp, 0, 0, targetW, targetH);
+        resizedBmp.close();
+
+        const dataUrl = canvas.toDataURL(mimeType, quality);
+        // คืนหน่วยความจำ Canvas ทันทีสำหรับ iOS Safari
+        canvas.width = 0;
+        canvas.height = 0;
+        return dataUrl;
+      } catch (err) {
+        // หากไฟล์บางฟอร์แมตไม่รองรับ option ของ createImageBitmap ให้ตกลงไปใช้ ObjectURL
+      }
+    }
+
+    // เส้นทางที่ 2: ใช้ URL.createObjectURL แทน FileReader.readAsDataURL เพื่อไม่ให้กิน RAM 2 เท่า
+    return new Promise((resolve, reject) => {
+      const objUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          let w = img.naturalWidth || img.width;
+          let h = img.naturalHeight || img.height;
+          if (w > maxDim || h > maxDim) {
+            if (w >= h) {
+              h = Math.round((h * maxDim) / w);
+              w = maxDim;
+            } else {
+              w = Math.round((w * maxDim) / h);
+              h = maxDim;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d', { alpha: mimeType === 'image/png' });
+          ctx.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL(mimeType, quality);
+          canvas.width = 0;
+          canvas.height = 0;
+          URL.revokeObjectURL(objUrl);
+          resolve(dataUrl);
+        } catch (e) {
+          URL.revokeObjectURL(objUrl);
+          reject(e);
+        }
+      };
+      img.onerror = (err) => {
+        URL.revokeObjectURL(objUrl);
+        reject(err);
+      };
+      img.src = objUrl;
+    });
+  };
+
+  // ห่อ captureLivePhotoWithStamp เพื่อประคอง RAM และคืนค่าปุ่มที่ disable เมื่อผู้ใช้กดยกเลิกกล้องบน iOS
+  const _prevCaptureLivePhoto28 = window.captureLivePhotoWithStamp;
+  if (typeof _prevCaptureLivePhoto28 === 'function') {
+    window.captureLivePhotoWithStamp = function() {
+      // บันทึกสถานะปุ่มที่กำลังถูก disable ก่อนเปิดกล้อง
+      const lockedButtons = Array.from(document.querySelectorAll('button:disabled')).map((btn) => ({
+        btn,
+        html: btn.innerHTML
+      }));
+
+      if (lfIos28CameraRestoreTimer) clearTimeout(lfIos28CameraRestoreTimer);
+      lfIos28PendingCameraRestoreFn = () => {
+        lockedButtons.forEach(({ btn, html }) => {
+          if (btn && document.body.contains(btn) && btn.disabled) {
+            btn.disabled = false;
+            if (html) btn.innerHTML = html;
+          }
+        });
+        lfIos28PendingCameraRestoreFn = null;
+      };
+
+      const res = _prevCaptureLivePhoto28.apply(this, arguments);
+      if (res && typeof res.finally === 'function') {
+        return res.finally(() => {
+          lfIos28PendingCameraRestoreFn = null;
+        });
+      }
+      return res;
+    };
+  }
+
+  // ห่อ handleAvatarUpload เพื่อย่อรูปถ่าย 12MP+ ก่อนส่งเข้า Canvas ลดโอกาสหน้าเว็บรีเฟรชเองบน iPhone
+  const _prevHandleAvatarUpload28 = window.handleAvatarUpload;
+  if (typeof _prevHandleAvatarUpload28 === 'function') {
+    window.handleAvatarUpload = async function(inputOrEvent) {
+      const file = inputOrEvent?.files?.[0] || inputOrEvent?.target?.files?.[0];
+      if (!file || !lfIos28IsAppleMobile) {
+        return _prevHandleAvatarUpload28.apply(this, arguments);
+      }
+      try {
+        const safeDataUrl = await window.lfIos28CompressImageFileSafe(file, {
+          maxDim: 512,
+          quality: 0.85,
+          mimeType: 'image/png'
+        });
+        if (safeDataUrl) {
+          const resp = await fetch(safeDataUrl);
+          const blob = await resp.blob();
+          const safeFile = new File([blob], 'avatar_ios_safe.png', { type: 'image/png' });
+          const dt = new DataTransfer();
+          dt.items.add(safeFile);
+          return _prevHandleAvatarUpload28.call(this, { files: dt.files });
+        }
+      } catch (e) {}
+      return _prevHandleAvatarUpload28.apply(this, arguments);
+    };
+  }
+
+  // ตรวจจับกรณีผู้ใช้กดยกเลิกกล้องบน iOS (window focus กลับมาแต่ไม่มีไฟล์ถูกเลือก)
+  window.addEventListener('focus', () => {
+    if (!lfIos28PendingCameraRestoreFn) return;
+    if (lfIos28CameraRestoreTimer) clearTimeout(lfIos28CameraRestoreTimer);
+    // หน่วง 900ms เผื่อกรณีผู้ใช้กด "Use Photo" แล้ว event 'change' กำลังประมวลผลอยู่
+    lfIos28CameraRestoreTimer = setTimeout(() => {
+      if (typeof lfIos28PendingCameraRestoreFn === 'function') {
+        lfIos28PendingCameraRestoreFn();
+      }
+    }, 900);
+  });
+
+  document.addEventListener('change', (e) => {
+    if (e.target && e.target.type === 'file' && e.target.files && e.target.files.length > 0) {
+      lfIos28PendingCameraRestoreFn = null;
+      if (lfIos28CameraRestoreTimer) clearTimeout(lfIos28CameraRestoreTimer);
+    }
+  }, true);
+
+  /* ============================================================================
+     3. ระบบเครื่องเล่นเพลงในเครื่องบน iOS (iOS Local Audio & Lock Screen Media Session)
+     ============================================================================ */
+  function lfIos28SetupLocalAudioParity() {
+    const musicInput = document.getElementById('localMusicInput');
+    if (musicInput) {
+      // ปรับ accept ให้ iOS Files App เลือกไฟล์เพลงได้ทุกสกุลยอดนิยม
+      musicInput.setAttribute('accept', '.mp3,.m4a,.aac,.wav,.ogg,.flac,audio/mpeg,audio/mp4,audio/x-m4a,audio/aac,audio/wav,audio/*');
+    }
+
+    // ค้นหา <audio> element ของเครื่องเล่นเพลงในหน้าเว็บและผูก MediaSession
+    const bindAudioMediaSession = (audioEl) => {
+      if (!audioEl || audioEl.dataset.lfIos28Bound === '1') return;
+      audioEl.dataset.lfIos28Bound = '1';
+      audioEl.setAttribute('playsinline', '');
+      audioEl.setAttribute('webkit-playsinline', '');
+
+      const updateLockScreenMetadata = () => {
+        if (!('mediaSession' in navigator)) return;
+        try {
+          const titleEl = document.getElementById('localTrackName') ||
+                          document.getElementById('musicTrackTitle') ||
+                          document.querySelector('[id*="trackName"], [id*="songTitle"]');
+          const rawTitle = (titleEl?.textContent || '').trim() ||
+                           (audioEl.getAttribute('data-track-name') || '').trim() ||
+                           'LifeFlow Local Music';
+
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: rawTitle,
+            artist: 'LifeFlow Focus Player',
+            album: 'LifeFlow PWA',
+            artwork: [
+              { src: 'icon-192.png', sizes: '192x192', type: 'image/png' },
+              { src: 'icon-512.png', sizes: '512x512', type: 'image/png' }
+            ]
+          });
+        } catch (e) {}
+      };
+
+      audioEl.addEventListener('play', () => {
+        updateLockScreenMetadata();
+        if ('mediaSession' in navigator) {
+          navigator.mediaSession.playbackState = 'playing';
+        }
+      });
+
+      audioEl.addEventListener('pause', () => {
+        if ('mediaSession' in navigator) {
+          navigator.mediaSession.playbackState = 'paused';
+        }
+      });
+
+      // รับประกันการเล่นเพลงถัดไปต่อเนื่องบน iOS Safari
+      audioEl.addEventListener('ended', () => {
+        setTimeout(() => {
+          if (audioEl.paused && typeof window.nextLocalTrack === 'function') {
+            window.nextLocalTrack();
+          }
+        }, 120);
+      });
+
+      if ('mediaSession' in navigator) {
+        try {
+          navigator.mediaSession.setActionHandler('play', () => {
+            audioEl.play().catch(() => {});
+          });
+          navigator.mediaSession.setActionHandler('pause', () => {
+            audioEl.pause();
+          });
+          navigator.mediaSession.setActionHandler('nexttrack', () => {
+            if (typeof window.nextLocalTrack === 'function') {
+              window.nextLocalTrack();
+              setTimeout(updateLockScreenMetadata, 250);
+            }
+          });
+          navigator.mediaSession.setActionHandler('previoustrack', () => {
+            if (typeof window.prevLocalTrack === 'function') {
+              window.prevLocalTrack();
+              setTimeout(updateLockScreenMetadata, 250);
+            } else {
+              audioEl.currentTime = 0;
+            }
+          });
+        } catch (e) {}
+      }
+    };
+
+    document.querySelectorAll('audio').forEach(bindAudioMediaSession);
+
+    // ห่อ nextLocalTrack เพื่ออัปเดตหน้าจอล็อกทันทีที่เปลี่ยนเพลง
+    const _prevNextLocalTrack28 = window.nextLocalTrack;
+    if (typeof _prevNextLocalTrack28 === 'function') {
+      window.nextLocalTrack = function() {
+        const res = _prevNextLocalTrack28.apply(this, arguments);
+        setTimeout(() => {
+          document.querySelectorAll('audio').forEach((el) => {
+            bindAudioMediaSession(el);
+            if (!el.paused && 'mediaSession' in navigator) {
+              el.dispatchEvent(new Event('play'));
+            }
+          });
+        }, 180);
+        return res;
+      };
+    }
+  }
+
+  /* ============================================================================
+     4. ระบบป้องกันหน้าจอเด้งซูม แถบ URL บัง และ Safe Area บน iPhone
+     ============================================================================ */
+  function lfIos28InjectViewportAndSafeAreaStyles() {
+    if (document.getElementById(LF_IOS28_STYLE_ID)) return;
+
+    // อัปเดต meta viewport ให้รองรับ viewport-fit=cover สำหรับ Notch / Dynamic Island
+    let metaVp = document.querySelector('meta[name="viewport"]');
+    if (metaVp) {
+      const content = metaVp.getAttribute('content') || '';
+      if (!content.includes('viewport-fit=cover')) {
+        metaVp.setAttribute('content', `${content}, viewport-fit=cover`);
+      }
+    }
+
+    const style = document.createElement('style');
+    style.id = LF_IOS28_STYLE_ID;
+    style.textContent = `
+      /* บังคับ font-size >= 16px กับช่องกรอกข้อมูลทุกตัวเพื่อไม่ให้ iOS Safari ซูมอัตโนมัติ */
+      input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+      select,
+      textarea {
+        font-size: 16px !important;
+      }
+
+      /* รองรับรอยบาก (Notch / Dynamic Island) และ Home Bar ด้านล่าง */
+      body {
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+        padding-left: env(safe-area-inset-left, 0px);
+        padding-right: env(safe-area-inset-right, 0px);
+        min-height: 100dvh;
+      }
+
+      /* ปรับระยะปลอดภัยให้หน้าต่าง Modal และช่องแชท AI ไม่ถูกคีย์บอร์ดหรือ Home Bar บัง */
+      .modal,
+      [id*="Modal"],
+      #singleProofViewer {
+        padding-top: max(12px, env(safe-area-inset-top, 12px));
+        padding-bottom: max(16px, env(safe-area-inset-bottom, 16px));
+      }
+
+      #chatModal,
+      #aiChatModal,
+      .lfIos28-kb-adjusted {
+        transition: height 0.18s ease-out, bottom 0.18s ease-out;
+      }
+
+      /* แถบแนะนำ Add to Home Screen เฉพาะ iOS Safari */
+      #${LF_IOS28_BANNER_ID} {
+        position: fixed;
+        left: 12px;
+        right: 12px;
+        bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+        z-index: 99999;
+        background: linear-gradient(135deg, rgba(15, 23, 42, 0.97), rgba(30, 41, 59, 0.97));
+        border: 1.5px solid #38bdf8;
+        border-radius: 14px;
+        padding: 12px 14px;
+        color: #f8fafc;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        font-size: 12.5px;
+        line-height: 1.45;
+      }
+      #${LF_IOS28_BANNER_ID} .lfIos28-banner-icon {
+        font-size: 22px;
+        flex-shrink: 0;
+      }
+      #${LF_IOS28_BANNER_ID} .lfIos28-banner-close {
+        background: rgba(148, 163, 184, 0.2);
+        border: 1px solid rgba(148, 163, 184, 0.4);
+        color: #e2e8f0;
+        border-radius: 8px;
+        padding: 5px 9px;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function lfIos28SetupVisualViewportKeyboardFix() {
+    if (!window.visualViewport) return;
+
+    const adjustForKeyboard = () => {
+      const vv = window.visualViewport;
+      const keyboardHeight = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      document.documentElement.style.setProperty('--lfIos28-kb-offset', `${keyboardHeight}px`);
+
+      const chatInput = document.getElementById('chatInput');
+      if (chatInput) {
+        const chatBox = chatInput.closest('#chatModal, #aiChatModal, [id*="chat"], [class*="chat"]');
+        if (chatBox) {
+          chatBox.classList.add('lfIos28-kb-adjusted');
+          if (keyboardHeight > 80) {
+            chatBox.style.maxHeight = `${Math.max(240, vv.height - 16)}px`;
+            chatBox.style.bottom = `${keyboardHeight}px`;
+          } else {
+            chatBox.style.maxHeight = '';
+            chatBox.style.bottom = '';
+          }
+        }
+        if (document.activeElement === chatInput && keyboardHeight > 80) {
+          setTimeout(() => {
+            chatInput.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }, 80);
+        }
+      }
+
+      // เลื่อน input ที่กำลังโฟกัสอยู่ใน Modal ให้อยู่เหนือคีย์บอร์ด
+      const activeEl = document.activeElement;
+      if (activeEl && /^(INPUT|TEXTAREA|SELECT)$/.test(activeEl.tagName) && keyboardHeight > 80) {
+        const parentModal = activeEl.closest('.modal, [id*="Modal"]');
+        if (parentModal) {
+          parentModal.style.paddingBottom = `${keyboardHeight + 20}px`;
+          setTimeout(() => {
+            activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }, 80);
+        }
+      } else if (keyboardHeight <= 80) {
+        document.querySelectorAll('.modal, [id*="Modal"]').forEach((m) => {
+          m.style.paddingBottom = '';
+        });
+      }
+    };
+
+    window.visualViewport.addEventListener('resize', adjustForKeyboard);
+    window.visualViewport.addEventListener('scroll', adjustForKeyboard);
+  }
+
+  /* ============================================================================
+     5. ระบบแจ้งเตือนและตรวจจับเวลาเรียนเมื่อสลับแอปบน iOS (Background Resume & PWA Guide)
+     ============================================================================ */
+  let lfIos28LastResumeRun = 0;
+
+  function lfIos28RunForegroundResumeSync() {
+    const now = Date.now();
+    if (now - lfIos28LastResumeRun < 2000) return;
+    lfIos28LastResumeRun = now;
+
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+
+    try {
+      if (typeof window.checkUpcomingClassRoast === 'function') {
+        window.checkUpcomingClassRoast();
+      }
+    } catch (e) {}
+
+    try {
+      if (typeof window.syncCloudSocialState === 'function') {
+        window.syncCloudSocialState();
+      }
+    } catch (e) {}
+
+    try {
+      if (typeof window.processIncomingPvpQueue === 'function') {
+        window.processIncomingPvpQueue();
+      }
+    } catch (e) {}
+
+    try {
+      if (typeof window.renderDashboard === 'function') {
+        window.renderDashboard();
+      }
+    } catch (e) {}
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      lfIos28RunForegroundResumeSync();
+    }
+  });
+
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted || document.visibilityState === 'visible') {
+      lfIos28RunForegroundResumeSync();
+    }
+  });
+
+  function lfIos28RenderPwaInstallBanner() {
+    // แสดงเฉพาะเมื่อเป็น iOS Safari และยังไม่ได้เปิดแบบ Standalone PWA
+    if (!lfIos28IsAppleMobile || lfIos28IsStandalone) return;
+
+    const dismissedAt = Number(localStorage.getItem(LF_IOS28_DISMISS_KEY) || 0);
+    // หากผู้ใช้กดปิดไป ให้ซ่อนไว้ 24 ชม. ก่อนแสดงอีกครั้ง
+    if (dismissedAt && Date.now() - dismissedAt < 24 * 60 * 60 * 1000) return;
+
+    if (document.getElementById(LF_IOS28_BANNER_ID)) return;
+
+    const banner = document.createElement('div');
+    banner.id = LF_IOS28_BANNER_ID;
+    banner.innerHTML = `
+      <div class="lfIos28-banner-icon">📲</div>
+      <div style="flex:1;">
+        <div style="font-weight:900; color:#38bdf8; margin-bottom:2px;">
+          ${lfIos28Txt('ติดตั้งเป็นแอป iOS (PWA) เพื่อรับแจ้งเตือนเต็มรูปแบบ', 'Install iOS App (PWA) for Full Notifications')}
+        </div>
+        <div style="color:#cbd5e1; font-size:11.5px;">
+          ${lfIos28Txt(
+            'แตะปุ่ม <b>แชร์ (Share ⬆️)</b> ด้านล่างของ Safari แล้วเลือก <b>"เพิ่มไปยังหน้าจอโฮม (Add to Home Screen)"</b>',
+            'Tap the Safari <b>Share (⬆️)</b> button below and select <b>"Add to Home Screen"</b>'
+          )}
+        </div>
+      </div>
+      <button type="button" class="lfIos28-banner-close" id="lfIos28ClosePwaBannerBtn">
+        ${lfIos28Txt('รับทราบ', 'Got it')}
+      </button>
+    `;
+    document.body.appendChild(banner);
+
+    const closeBtn = document.getElementById('lfIos28ClosePwaBannerBtn');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', () => {
+        localStorage.setItem(LF_IOS28_DISMISS_KEY, String(Date.now()));
+        banner.remove();
+      });
+    }
+  }
+
+  /* ============================================================================
+     6. ระบบยืนยันพิกัด GPS บน iOS Safari (Geolocation Permission & Timeout Fallback)
+     ============================================================================ */
+  function lfIos28PatchGeolocation() {
+    if (!navigator.geolocation || navigator.geolocation._lfIos28Patched) return;
+
+    const origGetCurrentPosition = navigator.geolocation.getCurrentPosition.bind(navigator.geolocation);
+
+    navigator.geolocation.getCurrentPosition = function(successCb, errorCb, userOptions = {}) {
+      const mergedOpts = Object.assign({}, userOptions, {
+        maximumAge: Math.max(Number(userOptions.maximumAge || 0), 15000),
+        timeout: Math.min(Number(userOptions.timeout || 12000), 12000)
+      });
+
+      if (!lfIos28IsAppleMobile) {
+        return origGetCurrentPosition(successCb, errorCb, mergedOpts);
+      }
+
+      // บน iPhone: ลองดึงพิกัดตามโหมดที่ขอไว้ก่อน หากใช้เวลานานเกินไป (TIMEOUT) ให้สลับเป็นโหมดมาตรฐานอัตโนมัติ
+      origGetCurrentPosition(
+        successCb,
+        (err) => {
+          if (err && (err.code === 3 || err.code === 2) && mergedOpts.enableHighAccuracy !== false) {
+            origGetCurrentPosition(
+              successCb,
+              errorCb,
+              {
+                enableHighAccuracy: false,
+                maximumAge: 30000,
+                timeout: 10000
+              }
+            );
+          } else if (typeof errorCb === 'function') {
+            errorCb(err);
+          }
+        },
+        mergedOpts
+      );
+    };
+
+    navigator.geolocation._lfIos28Patched = true;
+  }
+
+  /* ============================================================================
+     7. ระบบ Export / Import ไฟล์สำรองข้อมูลบน iOS (iOS Share Sheet & File Download)
+     ============================================================================ */
+  window.lfIos28DownloadOrShareFile = async function(contentStr, fileName, mimeType = 'application/json') {
+    const blob = contentStr instanceof Blob
+      ? contentStr
+      : new Blob([contentStr], { type: mimeType });
+
+    // 7.1 บน iOS Safari: ใช้ Web Share API (navigator.share) เพื่อเปิด iOS Share Sheet ("บันทึกลงแอปไฟล์")
+    if (lfIos28IsAppleMobile && navigator.share && typeof File !== 'undefined') {
+      try {
+        const shareFile = new File([blob], fileName, { type: mimeType });
+        if (!navigator.canShare || navigator.canShare({ files: [shareFile] })) {
+          await navigator.share({
+            files: [shareFile],
+            title: fileName
+          });
+          return true;
+        }
+      } catch (err) {
+        // หากผู้ใช้กดยกเลิก Share Sheet ไม่ต้องเปิดแท็บซ้ำ
+        if (err && err.name === 'AbortError') return false;
+      }
+    }
+
+    // 7.2 Fallback: ดาวน์โหลดผ่านลิงก์ หรือเปิด Blob URL ในแท็บสำรองบน iOS
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = fileName;
+    a.rel = 'noopener';
+
+    if (lfIos28IsAppleMobile) {
+      a.target = '_blank';
+    }
+
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+
+    setTimeout(() => {
+      URL.revokeObjectURL(blobUrl);
+    }, 60000);
+    return true;
+  };
+
+  // ห่อฟังก์ชัน Export ข้อมูลสำรองเดิม (ถ้ามี) ให้รองรับ iOS Share Sheet
+  ['exportBackupData', 'exportUserData', 'downloadBackupJson', 'exportData'].forEach((fnName) => {
+    const origFn = window[fnName];
+    if (typeof origFn === 'function') {
+      window[fnName] = function() {
+        if (lfIos28IsAppleMobile && typeof currentUser !== 'undefined' && currentUser) {
+          try {
+            const payload = JSON.stringify(currentUser, null, 2);
+            const dateTag = new Date().toISOString().slice(0, 10);
+            window.lfIos28DownloadOrShareFile(payload, `lifeflow_backup_${dateTag}.json`, 'application/json');
+            return;
+          } catch (e) {}
+        }
+        return origFn.apply(this, arguments);
+      };
+    }
+  });
+
+  // ตรวจสอบ Input สำหรับ Import ไฟล์สำรองบน iOS ให้เลือกไฟล์ .json จากแอป Files ได้ง่ายขึ้น
+  function lfIos28FixBackupImportInputs() {
+    document.querySelectorAll('input[type="file"]').forEach((inp) => {
+      const accept = (inp.getAttribute('accept') || '').toLowerCase();
+      if (accept.includes('json')) {
+        inp.setAttribute('accept', '.json,application/json,text/plain');
+      }
+    });
+  }
+
+  /* ============================================================================
+     เริ่มต้นระบบทั้งหมดแบบ Non-Destructive
+     ============================================================================ */
+  function lfIos28Boot() {
+    lfIos28InjectViewportAndSafeAreaStyles();
+    lfIos28SetupVisualViewportKeyboardFix();
+    lfIos28SetupLocalAudioParity();
+    lfIos28PatchGeolocation();
+    lfIos28FixBackupImportInputs();
+    lfIos28RenderPwaInstallBanner();
+
+    // ดัก User Gesture ครั้งแรกเพื่อปลดล็อกเสียงและเสียงพูดบน iOS
+    const gestureEvents = ['touchstart', 'click', 'keydown'];
+    const onFirstGesture = () => {
+      lfIos28UnlockMediaEngines();
+      gestureEvents.forEach((evt) => {
+        document.removeEventListener(evt, onFirstGesture, true);
+      });
+    };
+    gestureEvents.forEach((evt) => {
+      document.addEventListener(evt, onFirstGesture, { capture: true, passive: true });
+    });
+
+    // เฝ้าดู DOM ที่ถูกสร้างใหม่ (เช่น Modal หรือ Input ใหม่) เพื่อให้มั่นใจว่า font-size >= 16px และ Audio/File Input พร้อมใช้งาน
+    const domObserver = new MutationObserver((mutations) => {
+      let hasNewNodes = false;
+      for (const m of mutations) {
+        if (m.addedNodes && m.addedNodes.length > 0) {
+          hasNewNodes = true;
+          break;
+        }
+      }
+      if (!hasNewNodes) return;
+
+      document.querySelectorAll('audio').forEach((el) => {
+        if (el.dataset.lfIos28Bound !== '1') {
+          lfIos28SetupLocalAudioParity();
+        }
+      });
+      lfIos28FixBackupImportInputs();
+    });
+
+    if (document.body) {
+      domObserver.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', lfIos28Boot);
+  } else {
+    lfIos28Boot();
+  }
+})();
