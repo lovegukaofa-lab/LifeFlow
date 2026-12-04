@@ -16967,3 +16967,199 @@ window.addEventListener('submit', function(e) {
     box.scrollTop = box.scrollHeight;
   };
 })();
+/* === 40. FIX URL TEMPLATE DOLLAR-SIGN STRIPPING IN AI CHAT === */
+(function fixAiChatUrlConcat40() {
+  const DB_HOST_40 = 'https://' + 'lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+
+  function safeToday40() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+
+  function safeMinsToTime40(m) {
+    if (typeof window.minsToTime === 'function') return window.minsToTime(m);
+    const total = Math.max(0, Math.floor(Number(m) || 0));
+    return String(Math.floor(total / 60)).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0');
+  }
+
+  function safeTimeToMins40(t) {
+    if (typeof window.timeToMins === 'function') return window.timeToMins(t);
+    const p = String(t || '0:0').split(':').map(Number);
+    return (p[0] || 0) * 60 + (p[1] || 0);
+  }
+
+  async function getAiKey40() {
+    const localKey = (typeof currentUser !== 'undefined' && currentUser && currentUser.settings && currentUser.settings.apiKey)
+      ? String(currentUser.settings.apiKey).trim()
+      : '';
+    if (localKey) return localKey;
+
+    try {
+      const gRes = await fetch(DB_HOST_40 + '/systemConfig/geminiApiKey.json').catch(() => null);
+      if (gRes && gRes.ok) {
+        const gVal = await gRes.json();
+        if (typeof gVal === 'string' && gVal.trim()) return gVal.trim();
+        if (gVal && typeof gVal.key === 'string' && gVal.key.trim()) return gVal.key.trim();
+      }
+      const oRes = await fetch(DB_HOST_40 + '/systemConfig/openrouterApiKey.json').catch(() => null);
+      if (oRes && oRes.ok) {
+        const oVal = await oRes.json();
+        if (typeof oVal === 'string' && oVal.trim()) return oVal.trim();
+        if (oVal && typeof oVal.key === 'string' && oVal.key.trim()) return oVal.key.trim();
+      }
+    } catch (e) {}
+    return '';
+  }
+
+  window.sendChat = async function(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+
+    const input = document.getElementById('chatInput');
+    const box = document.getElementById('chatMsgs');
+    if (!input || !box) return;
+
+    const q = input.value.trim();
+    if (!q) return;
+    input.value = '';
+
+    const userDiv = document.createElement('div');
+    userDiv.className = 'msg-user';
+    userDiv.textContent = q;
+    box.appendChild(userDiv);
+
+    const aiDiv = document.createElement('div');
+    aiDiv.className = 'msg-ai';
+    aiDiv.textContent = 'กำลังวิเคราะห์ตาราง...';
+    box.appendChild(aiDiv);
+    box.scrollTop = box.scrollHeight;
+
+    try {
+      const today = safeToday40();
+      const items = (typeof currentUser !== 'undefined' && currentUser && Array.isArray(currentUser.items))
+        ? currentUser.items
+        : [];
+
+      let freeToday = 'ไม่ระบุ';
+      try {
+        if (typeof window.getFreeSlotsForDate === 'function') {
+          const slots = window.getFreeSlotsForDate(today) || [];
+          freeToday = slots.length
+            ? slots.map(function(pair) { return safeMinsToTime40(pair[0]) + '-' + safeMinsToTime40(pair[1]); }).join(', ')
+            : 'เต็มทั้งวัน';
+        }
+      } catch (slotErr) {}
+
+      const pending = items
+        .filter(function(i) { return i && !i.done; })
+        .map(function(i) { return i.name + ' (' + (i.date || 'ทุกสัปดาห์') + ' ' + (i.start || '') + '-' + (i.end || '') + ')'; })
+        .join('; ');
+
+      const uName = (typeof currentUser !== 'undefined' && currentUser && currentUser.name) ? currentUser.name : 'ผู้ใช้งาน';
+      const uPts = (typeof currentUser !== 'undefined' && currentUser && currentUser.points != null) ? currentUser.points : 0;
+      const uHp = (typeof currentUser !== 'undefined' && currentUser && currentUser.hp != null) ? currentUser.hp : 100;
+
+      const apiKey = await getAiKey40();
+      if (!apiKey) {
+        aiDiv.style.whiteSpace = 'pre-line';
+        aiDiv.textContent = 'ข้อมูลปัจจุบันของคุณ:\n• เวลาว่างวันนี้: ' + freeToday + '\n• งานค้าง: ' + (pending || 'ไม่มี');
+        box.scrollTop = box.scrollHeight;
+        return;
+      }
+
+      const contextStr = 'ผู้ใช้: ' + uName + ', แต้ม: ' + uPts + ', HP: ' + uHp + '%, เวลาว่างวันนี้: ' + freeToday + ', งานค้าง: ' + (pending || 'ไม่มี');
+      const sysPrompt = 'คุณคือโค้ชวินัยส่วนตัว ตอบกระชับ ตรงประเด็น อ้างอิงข้อมูล: [' + contextStr + '] หากแนะนำเวลาอ่านหนังสือหรือทำงาน ให้ระบุช่วงเวลาเป็นรูปแบบ HH:MM-HH:MM เสมอ';
+
+      let ans = '';
+      if (apiKey.indexOf('sk-or-') === 0) {
+        const res = await fetch('https://openrouter.ai', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
+          body: JSON.stringify({
+            model: 'openrouter/free',
+            messages: [{ role: 'system', content: sysPrompt }, { role: 'user', content: q }]
+          })
+        });
+        const data = await res.json();
+        ans = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content)
+          || ('OpenRouter Error: ' + ((data && data.error && data.error.message) || 'เชื่อมต่อไม่ได้'));
+      } else if (apiKey.indexOf('gsk_') === 0) {
+        const res = await fetch('https://groq.com', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + apiKey },
+          body: JSON.stringify({
+            model: 'llama-3.3-70b-versatile',
+            messages: [{ role: 'system', content: sysPrompt }, { role: 'user', content: q }]
+          })
+        });
+        const data = await res.json();
+        ans = (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content)
+          || ('Groq Error: ' + ((data && data.error && data.error.message) || 'เชื่อมต่อไม่ได้'));
+      } else {
+        const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest'];
+        let lastErrMsg = 'เชื่อมต่อ Gemini ไม่ได้';
+        for (let idx = 0; idx < models.length; idx++) {
+          const modelName = models[idx];
+          const endpoint = 'https://googleapis.com' + modelName + ':generateContent?key=' + encodeURIComponent(apiKey);
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey
+            },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: sysPrompt + '\nคำถาม: ' + q }] }]
+            })
+          });
+          const data = await res.json();
+          const candidateText = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts && data.candidates[0].content.parts[0] && data.candidates[0].content.parts[0].text;
+          if (candidateText) {
+            ans = candidateText;
+            break;
+          }
+          if (data && data.error && data.error.message) {
+            lastErrMsg = 'Gemini Error (' + modelName + '): ' + data.error.message;
+          }
+        }
+        if (!ans) ans = lastErrMsg;
+      }
+
+      aiDiv.style.whiteSpace = 'pre-line';
+      aiDiv.textContent = ans;
+
+      const timeMatch = ans.match(/(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})/);
+      if (timeMatch && typeof currentUser !== 'undefined' && currentUser) {
+        const st = timeMatch[1].padStart(5, '0');
+        const en = timeMatch[2].padStart(5, '0');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-primary btn-sm';
+        btn.style.cssText = 'display:block; margin-top:8px;';
+        btn.textContent = '+ ลงตารางอ่านหนังสือวันนี้ (' + st + '-' + en + ')';
+        btn.onclick = function() {
+          const hrs = Math.max(0.5, Number(((safeTimeToMins40(en) - safeTimeToMins40(st)) / 60).toFixed(1)));
+          if (!Array.isArray(currentUser.items)) currentUser.items = [];
+          currentUser.items.push({
+            id: 'ai_' + Date.now(),
+            type: 'reading',
+            name: 'อ่านหนังสือ (AI จัดให้)',
+            date: safeToday40(),
+            start: st,
+            end: en,
+            hours: hrs,
+            done: false
+          });
+          if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+          if (typeof window.renderAll === 'function') window.renderAll();
+          btn.textContent = '✓ ลงตารางเรียบร้อย';
+          btn.disabled = true;
+        };
+        aiDiv.appendChild(btn);
+      }
+    } catch (err) {
+      aiDiv.textContent = 'เกิดข้อผิดพลาด: ' + ((err && err.message) || err);
+    }
+
+    box.scrollTop = box.scrollHeight;
+  };
+})();
