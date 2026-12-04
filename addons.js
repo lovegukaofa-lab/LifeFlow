@@ -18551,3 +18551,493 @@ window.addEventListener('submit', function(e) {
     box.scrollTop = box.scrollHeight;
   };
 })();
+/* === 44. REAL AI CONVERSATION FIX (AQ-KEY HEADER & VERTEX EXPRESS SUPPORT) === */
+(function initRealAiConversationFix44() {
+  const MAX_HISTORY_44 = 12;
+  const FETCH_TIMEOUT_MS_44 = 10000;
+  const chatHistory44 = [];
+
+  function getLang44() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en' ? 'en' : 'th';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser && currentUser.settings && currentUser.settings.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en' ? 'en' : 'th';
+    }
+    return 'th';
+  }
+
+  function t44(thText, enText) {
+    return getLang44() === 'en' ? enText : thText;
+  }
+
+  function buildUrl44(parts, queryStr) {
+    const cleanParts = parts.map(function(p, idx) {
+      const s = String(p || '');
+      return idx === 0 ? s.replace(/\/+$/, '') : s.replace(/^\/+|\/+$/g, '');
+    });
+    const base = ['https:/'].concat(cleanParts).join('/');
+    return queryStr ? (base + '?' + queryStr) : base;
+  }
+
+  async function fetchWithTimeout44(url, options, timeoutMs) {
+    const controller = new AbortController();
+    const timer = setTimeout(function() {
+      controller.abort();
+    }, timeoutMs || FETCH_TIMEOUT_MS_44);
+
+    try {
+      const opts = Object.assign({}, options || {}, { signal: controller.signal });
+      return await fetch(url, opts);
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error(t44('หมดเวลาการเชื่อมต่อ (Timeout 10 วินาที)', 'Connection timed out (10s)'));
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function resolveGeminiApiKey44() {
+    const localKey = (
+      typeof currentUser !== 'undefined' &&
+      currentUser &&
+      currentUser.settings &&
+      typeof currentUser.settings.apiKey === 'string'
+    ) ? currentUser.settings.apiKey.trim() : '';
+
+    if (localKey) {
+      return { key: localKey, source: 'local', error: null };
+    }
+
+    const fbUrl = buildUrl44([
+      'lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app',
+      'systemConfig',
+      'geminiApiKey.json'
+    ]);
+
+    try {
+      const res = await fetchWithTimeout44(fbUrl, { method: 'GET' }, FETCH_TIMEOUT_MS_44);
+      if (!res.ok) {
+        let fbErrDetail = '';
+        try {
+          const errJson = await res.json();
+          fbErrDetail = (errJson && errJson.error) ? (' - ' + errJson.error) : '';
+        } catch (e) {}
+        return {
+          key: '',
+          source: 'firebase',
+          error: 'Firebase HTTP ' + res.status + fbErrDetail
+        };
+      }
+      const data = await res.json();
+      const cloudKey = typeof data === 'string'
+        ? data.trim()
+        : (data && typeof data.apiKey === 'string' ? data.apiKey.trim() : '');
+
+      if (!cloudKey) {
+        return {
+          key: '',
+          source: 'firebase',
+          error: t44(
+            'ไม่พบค่า API Key ใน /systemConfig/geminiApiKey และยังไม่ได้กรอกคีย์ในหน้าตั้งค่า',
+            'No API Key found in /systemConfig/geminiApiKey and no local key configured'
+          )
+        };
+      }
+      return { key: cloudKey, source: 'firebase', error: null };
+    } catch (err) {
+      return {
+        key: '',
+        source: 'firebase',
+        error: 'Firebase Fetch Error: ' + (err && err.message ? err.message : String(err))
+      };
+    }
+  }
+
+  function isScheduleOrStudyTimeQuery44(questionText) {
+    const q = String(questionText || '').toLowerCase();
+    const keywords = [
+      'ตาราง', 'คาบ', 'วิชาเรียน', 'เข้าเรียน', 'ขาดเรียน', 'เวลาว่าง',
+      'จัดเวลา', 'อ่านหนังสือ', 'ติว', 'อ่านสอบ', 'สอบ', 'การบ้าน', 'งานค้าง',
+      'วันนี้เรียน', 'พรุ่งนี้เรียน', 'เลิกเรียน', 'กี่โมง', 'จัดตาราง',
+      'schedule', 'timetable', 'class', 'free time', 'study plan', 'exam', 'homework', 'assignment', 'slot'
+    ];
+    return keywords.some(function(kw) {
+      return q.indexOf(kw) !== -1;
+    });
+  }
+
+  function buildScheduleContext44() {
+    if (typeof currentUser === 'undefined' || !currentUser) return '';
+    const today = typeof window.todayStr === 'function' ? window.todayStr() : '';
+    const dow = new Date().getDay();
+    const items = Array.isArray(currentUser.items) ? currentUser.items : [];
+
+    let freeToday = '';
+    if (typeof window.getFreeSlotsForDate === 'function' && typeof window.minsToTime === 'function' && today) {
+      try {
+        freeToday = window.getFreeSlotsForDate(today).map(function(slot) {
+          return window.minsToTime(slot[0]) + '-' + window.minsToTime(slot[1]);
+        }).join(', ');
+      } catch (e) {}
+    }
+
+    const dayLabelsTh = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+    const dayLabelsEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const isEn = getLang44() === 'en';
+
+    const classesList = items.filter(function(i) {
+      return i && i.type === 'class';
+    }).map(function(c) {
+      const dIdx = Number(c.day);
+      const dName = isEn ? (dayLabelsEn[dIdx] || '') : (dayLabelsTh[dIdx] || '');
+      const todayMark = dIdx === dow ? (isEn ? ' [TODAY]' : ' [วันนี้]') : '';
+      const roomSec = [c.room ? ('ห้อง ' + c.room) : '', c.sec ? ('Sec ' + c.sec) : ''].filter(Boolean).join(' ');
+      return (c.code ? ('[' + c.code + '] ') : '') + c.name + ' (' + dName + todayMark + ' ' + c.start + '-' + c.end + (roomSec ? (', ' + roomSec) : '') + ')';
+    }).join('; ');
+
+    const pendingTasks = items.filter(function(i) {
+      return i && i.type !== 'class' && !i.done;
+    }).map(function(t) {
+      return t.name + ' (' + (t.date || today) + ' ' + (t.start || '') + '-' + (t.end || '') + ')';
+    }).join('; ');
+
+    return [
+      'ข้อมูลตารางเรียนและงานของผู้ใช้ (อ้างอิงเฉพาะตามที่ถาม):',
+      '- ชื่อผู้ใช้: ' + (currentUser.name || 'User'),
+      '- เวลาว่างวันนี้ (' + today + '): ' + (freeToday || 'ไม่มีข้อมูลเวลาว่าง'),
+      '- รายวิชาเรียนทั้งหมด: ' + (classesList || 'ยังไม่มีรายวิชาในตาราง'),
+      '- งาน/กิจกรรมที่ยังไม่เสร็จ: ' + (pendingTasks || 'ไม่มีงานค้าง')
+    ].join('\n');
+  }
+
+  function buildSystemInstruction44(includeSchedule) {
+    const lang = getLang44();
+    const userName = (typeof currentUser !== 'undefined' && currentUser && currentUser.name) ? currentUser.name : '';
+    const basePersona = lang === 'en'
+      ? (
+        'You are a smart, witty, warm, and supportive best friend as well as a top-tier personal tutor' +
+        (userName ? (' for ' + userName) : '') + '. ' +
+        'Talk naturally like a real human friend—never sound like a rigid robot or generic template. ' +
+        'You can chat casually, recommend food/cafes, give thoughtful life/relationship/stress advice, comfort the user when overwhelmed, and explain academic concepts clearly with practical examples. ' +
+        'IMPORTANT RULE: Do NOT bring up class schedules, study timers, or homework unless the user explicitly asks about their schedule, free time, or study planning. ' +
+        'Only when the user asks to plan study/reading time, suggest concrete time slots formatted strictly as HH:MM-HH:MM (24-hour format).'
+      )
+      : (
+        'คุณคือ "เพื่อนสนิทที่คุยสนุก ฉลาด เป็นกันเอง อบอุ่น และเป็นติวเตอร์ที่เก่งมาก"' +
+        (userName ? (' ของ ' + userName) : '') + ' ' +
+        'คุยโต้ตอบให้เป็นธรรมชาติเหมือนคนคุยกันจริงๆ ใช้ภาษาที่เป็นกันเอง ลื่นไหล มีอารมณ์ขันเล็กน้อย ไม่พูดแบบหุ่นยนต์หรือข้อความสำเร็จรูป ' +
+        'คุณสามารถคุยเล่น แนะนำของกิน ปรึกษาปัญหาชีวิต ปลอบใจเวลาเครียดหรือเหนื่อยล้า และอธิบายเนื้อหาวิชาเรียนหรือโจทย์ยากๆ ให้เข้าใจง่ายได้ทุกเรื่อง ' +
+        'กฎสำคัญ: ห้ามยัดเยียดพูดเรื่องตารางเรียน การอ่านหนังสือ หรือการบ้านเด็ดขาด หากผู้ใช้ไม่ได้ถามเรื่องเหล่านี้ ' +
+        'และเฉพาะตอนที่ผู้ใช้ขอให้จัดเวลาอ่านหนังสือหรือจัดตารางเท่านั้น ให้ระบุช่วงเวลาแนะนำเป็นรูปแบบ HH:MM-HH:MM (เช่น 19:30-21:00) เพื่อให้ระบบสร้างปุ่มลงตารางได้'
+      );
+
+    if (!includeSchedule) {
+      return basePersona;
+    }
+
+    const scheduleData = buildScheduleContext44();
+    return basePersona + '\n\n' + scheduleData;
+  }
+
+  function buildGeminiContents44() {
+    return chatHistory44.slice(-MAX_HISTORY_44).map(function(turn) {
+      return {
+        role: turn.role === 'model' ? 'model' : 'user',
+        parts: [{ text: String(turn.text || '') }]
+      };
+    });
+  }
+
+  function extractGeminiError44(status, rawText) {
+    let parsedMsg = '';
+    try {
+      const obj = JSON.parse(rawText);
+      if (obj && obj.error && obj.error.message) {
+        parsedMsg = obj.error.message;
+      } else if (Array.isArray(obj) && obj[0] && obj[0].error && obj[0].error.message) {
+        parsedMsg = obj[0].error.message;
+      }
+    } catch (e) {}
+    const detail = parsedMsg || String(rawText || '').slice(0, 220).trim();
+    return 'HTTP ' + status + (detail ? (' — ' + detail) : '');
+  }
+
+  async function callGeminiEndpoint44(url, headers, payload) {
+    const res = await fetchWithTimeout44(url, {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify(payload)
+    }, FETCH_TIMEOUT_MS_44);
+
+    const rawText = await res.text();
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: extractGeminiError44(res.status, rawText)
+      };
+    }
+
+    let data = null;
+    try {
+      data = JSON.parse(rawText);
+    } catch (e) {
+      return {
+        ok: false,
+        error: t44('รูปแบบข้อมูลตอบกลับไม่ใช่ JSON ที่ถูกต้อง', 'Invalid JSON response from Gemini')
+      };
+    }
+
+    const parts = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
+    const replyText = Array.isArray(parts)
+      ? parts.map(function(p) { return p && p.text ? p.text : ''; }).join('').trim()
+      : '';
+
+    if (!replyText) {
+      const finishReason = data && data.candidates && data.candidates[0] && data.candidates[0].finishReason;
+      return {
+        ok: false,
+        error: t44(
+          'Gemini ไม่ส่งข้อความตอบกลับ' + (finishReason ? (' (สาเหตุ: ' + finishReason + ')') : ''),
+          'Empty response from Gemini' + (finishReason ? (' (reason: ' + finishReason + ')') : '')
+        )
+      };
+    }
+
+    return { ok: true, text: replyText };
+  }
+
+  async function requestGeminiReply44(apiKey, sysInstruction, contents) {
+    const payload = {
+      systemInstruction: {
+        parts: [{ text: sysInstruction }]
+      },
+      contents: contents,
+      generationConfig: {
+        temperature: 0.85,
+        topP: 0.95,
+        maxOutputTokens: 1024
+      }
+    };
+
+    const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest'];
+    const attemptErrors = [];
+
+    if (apiKey.indexOf('AQ.') === 0) {
+      // 1) ยิงผ่าน Header 'x-goog-api-key' ไปยัง generativelanguage.googleapis.com (ห้ามใส่ ?key= ใน URL)
+      for (let i = 0; i < models.length; i++) {
+        const model = models[i];
+        const glUrl = buildUrl44([
+          'generativelanguage.googleapis.com',
+          'v1beta',
+          'models',
+          model + ':generateContent'
+        ]);
+        try {
+          const r1 = await callGeminiEndpoint44(glUrl, {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey
+          }, payload);
+          if (r1.ok) return r1;
+          attemptErrors.push('[GL Header ' + model + '] ' + r1.error);
+        } catch (err) {
+          attemptErrors.push('[GL Header ' + model + '] ' + (err && err.message ? err.message : String(err)));
+        }
+      }
+
+      // 2) สำรอง: ยิงไปยัง Vertex AI Express (aiplatform.googleapis.com) พร้อม ?key=
+      for (let j = 0; j < models.length; j++) {
+        const vModel = models[j];
+        const vxUrl = buildUrl44([
+          'aiplatform.googleapis.com',
+          'v1',
+          'publishers',
+          'google',
+          'models',
+          vModel + ':generateContent'
+        ], 'key=' + encodeURIComponent(apiKey));
+        try {
+          const r2 = await callGeminiEndpoint44(vxUrl, {
+            'Content-Type': 'application/json'
+          }, payload);
+          if (r2.ok) return r2;
+          attemptErrors.push('[Vertex Express ' + vModel + '] ' + r2.error);
+        } catch (err) {
+          attemptErrors.push('[Vertex Express ' + vModel + '] ' + (err && err.message ? err.message : String(err)));
+        }
+      }
+
+      return {
+        ok: false,
+        error: attemptErrors.join(' | ')
+      };
+    }
+
+    // กรณีคีย์ปกติ (AIzaSy... หรือคีย์ Gemini ทั่วไป)
+    for (let k = 0; k < models.length; k++) {
+      const stdModel = models[k];
+      const stdUrl = buildUrl44([
+        'generativelanguage.googleapis.com',
+        'v1beta',
+        'models',
+        stdModel + ':generateContent'
+      ], 'key=' + encodeURIComponent(apiKey));
+
+      try {
+        const rStd = await callGeminiEndpoint44(stdUrl, {
+          'Content-Type': 'application/json'
+        }, payload);
+        if (rStd.ok) return rStd;
+        attemptErrors.push('[' + stdModel + '] ' + rStd.error);
+      } catch (err) {
+        attemptErrors.push('[' + stdModel + '] ' + (err && err.message ? err.message : String(err)));
+      }
+    }
+
+    return {
+      ok: false,
+      error: attemptErrors.join(' | ')
+    };
+  }
+
+  function appendScheduleActionButton44(containerEl, answerText) {
+    const match = String(answerText || '').match(/\b([01]?\d|2[0-3]):([0-5]\d)\s*-\s*([01]?\d|2[0-3]):([0-5]\d)\b/);
+    if (!match || !containerEl) return;
+
+    const st = String(match[1]).padStart(2, '0') + ':' + match[2];
+    const en = String(match[3]).padStart(2, '0') + ':' + match[4];
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary btn-sm';
+    btn.style.cssText = 'display:block;margin-top:8px;';
+    btn.textContent = t44(
+      '+ ลงตารางอ่านหนังสือวันนี้ (' + st + '-' + en + ')',
+      '+ Add to Today\'s Study Schedule (' + st + '-' + en + ')'
+    );
+
+    btn.onclick = function() {
+      if (typeof currentUser === 'undefined' || !currentUser) return;
+      if (!Array.isArray(currentUser.items)) currentUser.items = [];
+      const sMins = typeof window.timeToMins === 'function' ? window.timeToMins(st) : 0;
+      const eMins = typeof window.timeToMins === 'function' ? window.timeToMins(en) : 0;
+      const hrs = Math.max(0.5, Number(((eMins - sMins) / 60).toFixed(1)));
+      const today = typeof window.todayStr === 'function' ? window.todayStr() : '';
+
+      currentUser.items.push({
+        id: 'ai_' + Date.now(),
+        type: 'reading',
+        name: t44('อ่านหนังสือ (AI จัดให้)', 'Study Session (AI Suggested)'),
+        date: today,
+        start: st,
+        end: en,
+        hours: hrs,
+        done: false
+      });
+
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+      btn.textContent = t44('✓ ลงตารางเรียบร้อย', '✓ Added to Schedule');
+      btn.disabled = true;
+    };
+
+    containerEl.appendChild(btn);
+  }
+
+  function renderRealErrorBox44(containerEl, titleText, detailText) {
+    if (!containerEl) return;
+    containerEl.textContent = '';
+
+    const mainLine = document.createElement('div');
+    mainLine.style.cssText = 'font-weight:700;color:#fca5a5;margin-bottom:4px;';
+    mainLine.textContent = titleText;
+
+    const reasonLine = document.createElement('div');
+    reasonLine.style.cssText = 'font-size:11.5px;color:#fecaca;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.45);border-radius:8px;padding:7px 9px;word-break:break-word;line-height:1.45;';
+    reasonLine.textContent = t44('สาเหตุจริง: ', 'Actual Error: ') + detailText;
+
+    containerEl.appendChild(mainLine);
+    containerEl.appendChild(reasonLine);
+  }
+
+  window.sendChat = async function(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+
+    const input = document.getElementById('chatInput');
+    const box = document.getElementById('chatMsgs');
+    if (!input || !box) return;
+
+    const q = input.value.trim();
+    if (!q) return;
+    input.value = '';
+
+    const userBubble = document.createElement('div');
+    userBubble.className = 'msg-user';
+    userBubble.textContent = q;
+    box.appendChild(userBubble);
+
+    const msgId = 'ai_' + Date.now();
+    const aiBubble = document.createElement('div');
+    aiBubble.className = 'msg-ai';
+    aiBubble.id = msgId;
+    aiBubble.textContent = t44('กำลังคิดคำตอบ...', 'Thinking...');
+    box.appendChild(aiBubble);
+    box.scrollTop = box.scrollHeight;
+
+    // เก็บประวัติฝั่งผู้ใช้ (จำสูงสุด 12 ข้อความล่าสุด)
+    chatHistory44.push({ role: 'user', text: q });
+    while (chatHistory44.length > MAX_HISTORY_44) {
+      chatHistory44.shift();
+    }
+
+    const keyResult = await resolveGeminiApiKey44();
+    if (!keyResult.key) {
+      chatHistory44.pop();
+      renderRealErrorBox44(
+        aiBubble,
+        t44('ไม่สามารถเชื่อมต่อ AI ได้ (ไม่พบหรือดึง API Key ไม่สำเร็จ)', 'Unable to connect to AI (API Key retrieval failed)'),
+        keyResult.error || 'Unknown API Key Error'
+      );
+      box.scrollTop = box.scrollHeight;
+      return;
+    }
+
+    const needSchedule = isScheduleOrStudyTimeQuery44(q);
+    const sysInstruction = buildSystemInstruction44(needSchedule);
+    const contents = buildGeminiContents44();
+
+    try {
+      const replyResult = await requestGeminiReply44(keyResult.key, sysInstruction, contents);
+      if (!replyResult.ok) {
+        chatHistory44.pop();
+        renderRealErrorBox44(
+          aiBubble,
+          t44('เชื่อมต่อ Gemini API ไม่สำเร็จ', 'Gemini API Request Failed'),
+          replyResult.error || 'Unknown Gemini API Error'
+        );
+        box.scrollTop = box.scrollHeight;
+        return;
+      }
+
+      const ans = replyResult.text;
+      chatHistory44.push({ role: 'model', text: ans });
+      while (chatHistory44.length > MAX_HISTORY_44) {
+        chatHistory44.shift();
+      }
+
+      aiBubble.textContent = ans;
+      appendScheduleActionButton44(aiBubble, ans);
+    } catch (err) {
+      chatHistory44.pop();
+      renderRealErrorBox44(
+        aiBubble,
+        t44('เกิดข้อผิดพลาดในการเชื่อมต่อเครือข่าย', 'Network Connection Error'),
+        err && err.message ? err.message : String(err)
+      );
+    }
+
+    box.scrollTop = box.scrollHeight;
+  };
+})();
