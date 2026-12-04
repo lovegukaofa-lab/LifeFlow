@@ -13737,59 +13737,56 @@ window.addEventListener('submit', function(e) {
     }
   };
 
-  /* --- แทรกช่อง ห้องเรียน (Room) & กลุ่มเรียน (Sec) ในฟอร์มเพิ่มเรียนชดเชย (#sec-makeup) --- */
-  function injectRoomSecIntoMakeupForm() {
+  /* --- ตรวจสอบและจัดหน้าตาฟอร์มเพิ่มเรียนชดเชย (#sec-makeup) ให้เหมือนหน้าเพิ่มตารางเรียน โดยไม่สร้างช่องซ้ำ --- */
+  function alignMakeupFormLikeClassSchedule() {
     const secMakeup = document.getElementById('sec-makeup');
     if (!secMakeup) return;
     const form = secMakeup.querySelector('form');
     if (!form) return;
 
-    if (!form.querySelector('#addonMakeupRoomInput')) {
-      const submitBtn = form.querySelector('button[type="submit"], button');
-      const submitWrap = submitBtn?.parentElement && submitBtn.parentElement !== form ? submitBtn.parentElement : null;
+    // หาช่อง ห้องเรียน (Room) และ กลุ่มเรียน (Sec) เดิมที่มีอยู่แล้วในฟอร์ม
+    const allInputs = Array.from(form.querySelectorAll('input'));
+    const existingRoomInput = allInputs.find((inp) => {
+      const idCls = `${inp.id} ${inp.className} ${inp.name} ${inp.placeholder}`.toLowerCase();
+      const lbl = inp.closest('div')?.querySelector('label')?.textContent?.toLowerCase() || '';
+      return idCls.includes('room') || lbl.includes('ห้องเรียน') || lbl.includes('room');
+    });
+    const existingSecInput = allInputs.find((inp) => {
+      const idCls = `${inp.id} ${inp.className} ${inp.name} ${inp.placeholder}`.toLowerCase();
+      const lbl = inp.closest('div')?.querySelector('label')?.textContent?.toLowerCase() || '';
+      return idCls.includes('sec') || lbl.includes('กลุ่มเรียน') || lbl.includes('sec');
+    });
 
-      const roomBox = document.createElement('div');
-      roomBox.style.cssText = 'min-width:0;';
-      roomBox.innerHTML = `
-        <label for="addonMakeupRoomInput" style="display:block;font-size:12px;color:var(--muted, #94a3b8);margin-bottom:4px;">${txt33('ห้องเรียน (Room)', 'Room')}</label>
-        <input id="addonMakeupRoomInput" type="text" placeholder="${txt33('เช่น SC-402', 'e.g. SC-402')}" style="width:100%;box-sizing:border-box;font-size:16px;" />
-      `;
-
-      const secBox = document.createElement('div');
-      secBox.style.cssText = 'min-width:0;';
-      secBox.innerHTML = `
-        <label for="addonMakeupSecInput" style="display:block;font-size:12px;color:var(--muted, #94a3b8);margin-bottom:4px;">${txt33('กลุ่มเรียน (Sec)', 'Section (Sec)')}</label>
-        <input id="addonMakeupSecInput" type="text" placeholder="${txt33('เช่น 01', 'e.g. 01')}" style="width:100%;box-sizing:border-box;font-size:16px;" />
-      `;
-
-      if (submitWrap) {
-        form.insertBefore(roomBox, submitWrap);
-        form.insertBefore(secBox, submitWrap);
-      } else {
-        form.appendChild(roomBox);
-        form.appendChild(secBox);
-      }
+    // จัดตำแหน่งปุ่มบันทึกให้อยู่บรรทัดใหม่ด้านล่าง (เหมือนหน้า เพิ่มตารางเรียน)
+    const submitBtn = form.querySelector('button[type="submit"], button.btn-ok, button');
+    if (submitBtn) {
+      const submitContainer = submitBtn.parentElement && submitBtn.parentElement !== form
+        ? submitBtn.parentElement
+        : submitBtn;
+      submitContainer.style.gridColumn = '1 / -1';
+      submitContainer.style.marginTop = '4px';
     }
 
-    if (form.dataset.makeupRoomSecBound === '1') return;
-    form.dataset.makeupRoomSecBound = '1';
+    // ผูกการบันทึก Room / Sec จากช่องเดิมที่มีอยู่แล้ว
+    if (form.dataset.makeupRoomSecBound !== '1') {
+      form.dataset.makeupRoomSecBound = '1';
+      form.addEventListener('submit', function() {
+        if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+        const roomVal = (existingRoomInput?.value || '').trim();
+        const secVal = (existingSecInput?.value || '').trim();
+        const beforeIds = new Set(currentUser.items.map((it) => String(it.id)));
 
-    form.addEventListener('submit', function() {
-      if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
-      const roomVal = (document.getElementById('addonMakeupRoomInput')?.value || '').trim();
-      const secVal = (document.getElementById('addonMakeupSecInput')?.value || '').trim();
-      const beforeIds = new Set(currentUser.items.map((it) => String(it.id)));
-
-      setTimeout(() => {
-        const added = currentUser.items.find((it) => it.type === 'makeup' && !beforeIds.has(String(it.id)));
-        if (added) {
-          added.room = roomVal;
-          added.sec = secVal;
-          if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
-          if (typeof window.renderAll === 'function') window.renderAll();
-        }
-      }, 90);
-    });
+        setTimeout(() => {
+          const added = currentUser.items.find((it) => it.type === 'makeup' && !beforeIds.has(String(it.id)));
+          if (added) {
+            if (roomVal && !added.room) added.room = roomVal;
+            if (secVal && !added.sec) added.sec = secVal;
+            if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+            if (typeof window.renderAll === 'function') window.renderAll();
+          }
+        }, 90);
+      });
+    }
   }
 
   /* --- 2. หน้าต่าง Modal แก้ไขคาบเรียนชดเชย (openEditMakeupModal) --- */
@@ -13974,7 +13971,7 @@ window.addEventListener('submit', function(e) {
     });
   }
 
-  /* --- 1.3 ปรับปุ่มในหน้ารายการเรียนชดเชย (#sec-makeup / #list-makeup) --- */
+  /* --- 1.3 ปรับปุ่มและข้อมูลห้อง/Sec ในหน้ารายการเรียนชดเชย (#sec-makeup / #list-makeup) --- */
   function patchMakeupSectionList() {
     if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
     const listWrap = document.getElementById('list-makeup') || document.getElementById('sec-makeup');
@@ -13994,6 +13991,7 @@ window.addEventListener('submit', function(e) {
       });
       if (!matched) return;
 
+      // แสดง ห้องเรียน (Room) และ กลุ่มเรียน (Sec) ต่อท้ายชื่อวิชาให้เหมือนหน้า ระบบการเข้าเรียน
       const strongEl = row.querySelector('strong');
       const roomSecLabel = formatRoomSec33(matched, true);
       let rsBadge = row.querySelector('.addon-mk-list-roomsec');
@@ -14001,7 +13999,7 @@ window.addEventListener('submit', function(e) {
         if (!rsBadge) {
           rsBadge = document.createElement('span');
           rsBadge.className = 'addon-mk-list-roomsec';
-          rsBadge.style.cssText = 'color:#c084fc;font-size:12px;font-weight:600;';
+          rsBadge.style.cssText = 'color:#93c5fd;font-size:12px;font-weight:600;margin-left:4px;';
           strongEl.insertAdjacentElement('afterend', rsBadge);
         }
         rsBadge.textContent = roomSecLabel;
@@ -14049,7 +14047,7 @@ window.addEventListener('submit', function(e) {
         actionWrap.querySelectorAll('.addon-mk-sec-attend, .addon-mk-sec-absent').forEach((b) => b.remove());
       }
 
-      // เพิ่มปุ่ม "แก้ไข" (สีน้ำเงิน/ฟ้า สไตล์เดียวกับหน้าวิชาเรียน) ให้ทุกรายการ
+      // ปุ่ม "แก้ไข" สไตล์เดียวกับหน้าวิชาเรียน
       let editBtn = actionWrap.querySelector('.addon-mk-edit-btn');
       if (!editBtn) {
         editBtn = document.createElement('button');
@@ -14229,7 +14227,7 @@ window.addEventListener('submit', function(e) {
     const res = typeof _prevBootApp33 === 'function' ? _prevBootApp33.apply(this, arguments) : undefined;
     setTimeout(() => {
       window.purgeExpiredMakeupClasses(true);
-      injectRoomSecIntoMakeupForm();
+      alignMakeupFormLikeClassSchedule();
       patchMakeupButtonsInTodayList();
       patchMakeupSectionList();
     }, 180);
@@ -14248,7 +14246,7 @@ window.addEventListener('submit', function(e) {
   window.renderAll = function() {
     window.purgeExpiredMakeupClasses(false);
     const res = typeof _prevRenderAll33 === 'function' ? _prevRenderAll33.apply(this, arguments) : undefined;
-    injectRoomSecIntoMakeupForm();
+    alignMakeupFormLikeClassSchedule();
     patchMakeupButtonsInTodayList();
     patchMakeupSectionList();
     return res;
@@ -14272,7 +14270,7 @@ window.addEventListener('submit', function(e) {
   const obs33 = new MutationObserver(() => {
     clearTimeout(_obs33Timer);
     _obs33Timer = setTimeout(() => {
-      injectRoomSecIntoMakeupForm();
+      alignMakeupFormLikeClassSchedule();
       patchMakeupButtonsInTodayList();
       patchMakeupSectionList();
     }, 60);
@@ -14280,7 +14278,7 @@ window.addEventListener('submit', function(e) {
 
   function startMakeupAddon33() {
     window.purgeExpiredMakeupClasses(false);
-    injectRoomSecIntoMakeupForm();
+    alignMakeupFormLikeClassSchedule();
     patchMakeupButtonsInTodayList();
     patchMakeupSectionList();
     if (document.body) {
