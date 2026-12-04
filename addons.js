@@ -17884,3 +17884,357 @@ window.addEventListener('submit', function(e) {
     box.scrollTop = box.scrollHeight;
   };
 })();
+/* === 43. REAL-TIME ONLINE STATUS & LAST SEEN TIMESTAMP === */
+(function initRealtimePresenceAndLastSeen() {
+  const PRESENCE_DB_URL = typeof FIREBASE_DB_URL !== 'undefined'
+    ? FIREBASE_DB_URL
+    : 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+
+  const HEARTBEAT_INTERVAL_MS = 25000;
+  const ONLINE_TIMEOUT_MS = 60000;
+
+  let _presenceHeartbeatTimer = null;
+  let _presenceUsersCache = null;
+  let _presenceCacheFetchedAt = 0;
+  let _lastOfflineSentAt = 0;
+
+  function isPresenceEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function presenceSafeKey(id) {
+    if (typeof safeCloudKey === 'function') return safeCloudKey(id);
+    return encodeURIComponent(String(id || '').trim().toLowerCase()).replace(/\./g, '%2E');
+  }
+
+  function formatPresenceTime24(dateObj = new Date()) {
+    const hh = String(dateObj.getHours()).padStart(2, '0');
+    const mm = String(dateObj.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }
+
+  function formatPresenceDayMonth(dateObj) {
+    const dd = String(dateObj.getDate()).padStart(2, '0');
+    const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
+    return `${dd}/${mm}`;
+  }
+
+  function isSameLocalCalendarDay(d1, d2) {
+    return (
+      d1.getFullYear() === d2.getFullYear() &&
+      d1.getMonth() === d2.getMonth() &&
+      d1.getDate() === d2.getDate()
+    );
+  }
+
+  /* --- 1. ส่ง PATCH เฉพาะฟิลด์ presence ไปยัง Firebase RTDB --- */
+  window.sendRealtimePresencePatch = function(isOnline, useKeepalive = false) {
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.id) return;
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const timeStr = formatPresenceTime24(now);
+
+    if (!isOnline) {
+      if (useKeepalive && nowMs - _lastOfflineSentAt < 1500) return;
+      _lastOfflineSentAt = nowMs;
+    }
+
+    const presencePayload = {
+      online: Boolean(isOnline),
+      lastSeenMs: nowMs,
+      lastSeenTime: timeStr
+    };
+
+    currentUser.presence = presencePayload;
+
+    const userKey = presenceSafeKey(currentUser.id);
+    const endpoint = `${PRESENCE_DB_URL}/users/${userKey}.json`;
+
+    try {
+      fetch(endpoint, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ presence: presencePayload }),
+        keepalive: Boolean(useKeepalive)
+      }).catch(() => {});
+    } catch (e) {}
+  };
+
+  function startPresenceHeartbeatLoop() {
+    if (_presenceHeartbeatTimer) clearInterval(_presenceHeartbeatTimer);
+    _presenceHeartbeatTimer = setInterval(() => {
+      if (typeof currentUser === 'undefined' || !currentUser || !currentUser.id) return;
+      if (!document.hidden) {
+        window.sendRealtimePresencePatch(true, false);
+      }
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
+  /* --- 2. คำนวณสถานะออนไลน์ / ออฟไลน์ + รองรับ 2 ภาษา (TH / EN) --- */
+  window.getRealtimePresenceDisplay = function(userObj) {
+    const en = isPresenceEn();
+    const now = new Date();
+    const nowMs = now.getTime();
+    const p = userObj?.presence;
+
+    if (p && typeof p === 'object' && typeof p.lastSeenMs === 'number' && !Number.isNaN(p.lastSeenMs)) {
+      const isOnlineNow = p.online === true && (nowMs - p.lastSeenMs) <= ONLINE_TIMEOUT_MS;
+      if (isOnlineNow) {
+        return {
+          isOnline: true,
+          color: '#10b981',
+          text: en ? '● Online' : '● ออนไลน์'
+        };
+      }
+
+      const seenDate = new Date(p.lastSeenMs);
+      const time24 = /^\d{2}:\d{2}$/.test(String(p.lastSeenTime || '').trim())
+        ? String(p.lastSeenTime).trim()
+        : formatPresenceTime24(seenDate);
+
+      if (isSameLocalCalendarDay(seenDate, now)) {
+        return {
+          isOnline: false,
+          color: '#94a3b8',
+          text: en
+            ? `○ Offline (Last seen ${time24})`
+            : `○ ออฟไลน์ (ล่าสุด ${time24} น.)`
+        };
+      } else {
+        const dayMonth = formatPresenceDayMonth(seenDate);
+        return {
+          isOnline: false,
+          color: '#94a3b8',
+          text: en
+            ? `○ Offline (Last seen ${dayMonth} ${time24})`
+            : `○ ออฟไลน์ (ล่าสุด ${dayMonth} ${time24} น.)`
+        };
+      }
+    }
+
+    // Fallback กรณีไม่มีข้อมูล presence ให้ใช้ lastSyncAt เดิม
+    const fallbackSync = String(userObj?.lastSyncAt || '').trim();
+    return {
+      isOnline: false,
+      color: '#94a3b8',
+      text: en
+        ? `○ Offline (${fallbackSync || 'No status'})`
+        : `○ ออฟไลน์ (${fallbackSync || 'ไม่มีข้อมูลเวลา'})`
+    };
+  };
+
+  /* --- 3. ดึงข้อมูล users ล่าสุดแบบ Cache สั้นๆ เพื่ออัปเดต UI --- */
+  async function fetchPresenceUsersMap(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && _presenceUsersCache && (now - _presenceCacheFetchedAt) < 8000) {
+      return _presenceUsersCache;
+    }
+    try {
+      const res = await fetch(`${PRESENCE_DB_URL}/users.json`);
+      const data = await res.json();
+      if (data && typeof data === 'object') {
+        _presenceUsersCache = data;
+        _presenceCacheFetchedAt = now;
+        return data;
+      }
+    } catch (e) {}
+    return _presenceUsersCache || {};
+  }
+
+  function findUserInCloudMap(cloudMap, targetId) {
+    if (!cloudMap || !targetId) return null;
+    const key = presenceSafeKey(targetId);
+    if (cloudMap[key]) return cloudMap[key];
+    return Object.values(cloudMap).find(
+      (u) => u && String(u.id || '').trim().toLowerCase() === String(targetId).trim().toLowerCase()
+    ) || null;
+  }
+
+  /* --- Inject สถานะลงในการ์ดของ #gameFriendManagerModal และ #cloudLeaderboardContainer --- */
+  window.applyRealtimePresenceToDom = async function(forceFetch = false) {
+    const friendModal = document.getElementById('gameFriendManagerModal');
+    const lbModal = document.getElementById('friendsSystemModal');
+    const lbContainer = document.getElementById('cloudLeaderboardContainer');
+
+    const isFriendModalOpen = friendModal && friendModal.style.display === 'flex';
+    const isLbModalOpen = lbModal && lbModal.style.display === 'flex' && lbContainer;
+
+    if (!isFriendModalOpen && !isLbModalOpen) return;
+
+    const cloudMap = await fetchPresenceUsersMap(forceFetch);
+
+    // จุดที่ 1: หน้าจัดการเพื่อน (#gameFriendManagerModal -> แท็บรายชื่อเพื่อน & ผลการค้นหา)
+    if (isFriendModalOpen) {
+      const tabBody = document.getElementById('gameFriendTabBody');
+      if (tabBody) {
+        const cards = Array.from(tabBody.querySelectorAll('div[style*="border-radius:12px"]'));
+        cards.forEach((card) => {
+          const idMatch = (card.textContent || '').match(/ID:\s*([^\s•]+)/);
+          const targetId = idMatch ? idMatch[1].trim() : '';
+          if (!targetId) return;
+
+          const targetUser = findUserInCloudMap(cloudMap, targetId)
+            || (window.searchedTargetUser && String(window.searchedTargetUser.id) === targetId ? window.searchedTargetUser : null);
+          const status = window.getRealtimePresenceDisplay(targetUser || { id: targetId });
+
+          // ค้นหาบรรทัด "● อัปเดต: ..." เดิม
+          const legacyLine = Array.from(card.querySelectorAll('div, span')).find((el) => {
+            if (el.children.length > 0) return false;
+            const t = (el.textContent || '').trim();
+            return t.startsWith('● อัปเดต:') || t.startsWith('● Updated:');
+          });
+
+          if (legacyLine) {
+            legacyLine.classList.add('addon-realtime-presence-line');
+            legacyLine.style.color = status.color;
+            legacyLine.style.fontWeight = status.isOnline ? '700' : '500';
+            legacyLine.textContent = status.text;
+          } else {
+            // กรณีการ์ดผลการค้นหาผู้เล่น (Search Result) ที่ยังไม่มีบรรทัดสถานะ
+            let pLine = card.querySelector('.addon-realtime-presence-line');
+            if (!pLine) {
+              const infoCol = card.querySelector('div[style*="min-width:0"]');
+              if (infoCol) {
+                pLine = document.createElement('div');
+                pLine.className = 'addon-realtime-presence-line';
+                pLine.style.cssText = 'font-size:10px;margin-top:2px;';
+                infoCol.appendChild(pLine);
+              }
+            }
+            if (pLine) {
+              pLine.style.color = status.color;
+              pLine.style.fontWeight = status.isOnline ? '700' : '500';
+              pLine.textContent = status.text;
+            }
+          }
+        });
+      }
+    }
+
+    // จุดที่ 2: หน้าตารางอันดับวินัย (#friendsSystemModal / #cloudLeaderboardContainer)
+    if (isLbModalOpen) {
+      const rows = Array.from(lbContainer.children);
+      rows.forEach((row) => {
+        const txt = row.textContent || '';
+        const isMeRow = txt.includes('คุณ') || txt.includes('(You)');
+        let targetUser = null;
+
+        if (isMeRow && typeof currentUser !== 'undefined' && currentUser) {
+          targetUser = {
+            ...currentUser,
+            presence: {
+              online: !document.hidden,
+              lastSeenMs: Date.now(),
+              lastSeenTime: formatPresenceTime24(new Date())
+            }
+          };
+        } else {
+          const idMatch = txt.match(/ID:\s*([^\s•]+)/);
+          const targetId = idMatch ? idMatch[1].trim() : '';
+          if (targetId) {
+            targetUser = findUserInCloudMap(cloudMap, targetId) || { id: targetId };
+          }
+        }
+
+        if (!targetUser) return;
+        const status = window.getRealtimePresenceDisplay(targetUser);
+
+        const legacySpan = Array.from(row.querySelectorAll('span, div')).find((el) => {
+          if (el.children.length > 0) return false;
+          const t = (el.textContent || '').trim();
+          return t.startsWith('อัปเดต:') || t.startsWith('Updated:');
+        });
+
+        if (legacySpan) {
+          legacySpan.classList.add('addon-realtime-presence-line');
+          legacySpan.style.color = status.color;
+          legacySpan.style.fontWeight = status.isOnline ? '700' : '500';
+          legacySpan.textContent = status.text;
+        }
+      });
+    }
+  };
+
+  /* --- 4. Event Listeners: visibilitychange, pagehide, beforeunload --- */
+  document.addEventListener('visibilitychange', () => {
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.id) return;
+    if (document.hidden) {
+      window.sendRealtimePresencePatch(false, true);
+    } else {
+      window.sendRealtimePresencePatch(true, false);
+      _presenceCacheFetchedAt = 0;
+      window.applyRealtimePresenceToDom(true);
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    window.sendRealtimePresencePatch(false, true);
+  });
+
+  window.addEventListener('beforeunload', () => {
+    window.sendRealtimePresencePatch(false, true);
+  });
+
+  /* --- 5. Non-destructive Hooks / Wrappers ครอบฟังก์ชันเดิม --- */
+  const _prevBootApp43 = window.bootApp;
+  window.bootApp = function(user) {
+    const res = typeof _prevBootApp43 === 'function' ? _prevBootApp43.apply(this, arguments) : undefined;
+    setTimeout(() => {
+      window.sendRealtimePresencePatch(!document.hidden, false);
+      startPresenceHeartbeatLoop();
+    }, 200);
+    return res;
+  };
+
+  const _prevLogout43 = window.logout;
+  window.logout = function() {
+    window.sendRealtimePresencePatch(false, true);
+    if (_presenceHeartbeatTimer) {
+      clearInterval(_presenceHeartbeatTimer);
+      _presenceHeartbeatTimer = null;
+    }
+    if (typeof _prevLogout43 === 'function') {
+      return _prevLogout43.apply(this, arguments);
+    }
+  };
+
+  const _prevRenderGameFriendManagerModal43 = window.renderGameFriendManagerModal;
+  window.renderGameFriendManagerModal = async function() {
+    const res = typeof _prevRenderGameFriendManagerModal43 === 'function'
+      ? await _prevRenderGameFriendManagerModal43.apply(this, arguments)
+      : undefined;
+    await window.applyRealtimePresenceToDom(true);
+    return res;
+  };
+
+  const _prevRenderFriendsModalContent43 = window.renderFriendsModalContent;
+  window.renderFriendsModalContent = async function() {
+    const res = typeof _prevRenderFriendsModalContent43 === 'function'
+      ? await _prevRenderFriendsModalContent43.apply(this, arguments)
+      : undefined;
+    await window.applyRealtimePresenceToDom(true);
+    return res;
+  };
+
+  const _prevToggleAddonForceLang43 = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function() {
+    const res = typeof _prevToggleAddonForceLang43 === 'function'
+      ? _prevToggleAddonForceLang43.apply(this, arguments)
+      : undefined;
+    setTimeout(() => window.applyRealtimePresenceToDom(false), 50);
+    return res;
+  };
+
+  // เริ่มส่ง Heartbeat ทันทีหากผู้ใช้ล็อกอินอยู่แล้วตอนโหลดสคริปต์
+  if (typeof currentUser !== 'undefined' && currentUser && currentUser.id) {
+    window.sendRealtimePresencePatch(!document.hidden, false);
+    startPresenceHeartbeatLoop();
+  }
+})();
