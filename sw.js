@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lifeflow-pwa-v75';
+const CACHE_NAME = 'lifeflow-pwa-v76';
 const ASSETS = ['./', './index.html', './manifest.json'];
 
 self.addEventListener('install', (e) => {
