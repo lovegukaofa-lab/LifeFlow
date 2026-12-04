@@ -12701,3 +12701,758 @@ window.addEventListener('submit', function(e) {
     window.lfUiFix31ApplyUnifiedLayout();
   }
 })();
+/* === 32. IOS SAFARI PERSISTENT TIMETABLE & CLOUD MERGE GUARD === */
+(function lfGuard32InitTimetablePersistence() {
+  const LF_GUARD32_DB_NAME = 'LifeFlowIosTimetableVault32';
+  const LF_GUARD32_STORE_NAME = 'itemsBackupStore';
+  const LF_GUARD32_LS_PREFIX = 'lf_backup_items_';
+  const LF_GUARD32_STYLE_ID = 'lfGuard32Styles';
+  const LF_GUARD32_BTN_ID = 'lfGuard32RecoveryBtn';
+
+  let _lfGuard32Busy = false;
+  let _lfGuard32SyncingCloud = false;
+  let _lfGuard32DraftClass = null;
+  let _lfGuard32DraftLockedAt = 0;
+  let _lfGuard32LastKnownItems = [];
+  let _lfGuard32ExplicitlyDeletedIds = new Set();
+
+  function lfGuard32IsEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function lfGuard32Txt(thStr, enStr) {
+    return lfGuard32IsEn() ? enStr : thStr;
+  }
+
+  function lfGuard32GetUserId() {
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      return String(currentUser.id || currentUser.uid || currentUser.username || 'default_user').trim();
+    }
+    return String(localStorage.getItem('currentUserId') || localStorage.getItem('lf_last_user_id') || 'default_user').trim();
+  }
+
+  function lfGuard32GetFirebaseBaseUrl() {
+    if (typeof FIREBASE_DB_URL === 'string' && FIREBASE_DB_URL.trim()) {
+      return FIREBASE_DB_URL.trim().replace(/\/+$/, '');
+    }
+    if (typeof window.FIREBASE_DB_URL === 'string' && window.FIREBASE_DB_URL.trim()) {
+      return window.FIREBASE_DB_URL.trim().replace(/\/+$/, '');
+    }
+    return '';
+  }
+
+  function lfGuard32CloneItems(arr) {
+    if (!Array.isArray(arr)) return [];
+    try {
+      return JSON.parse(JSON.stringify(arr.filter((it) => it && typeof it === 'object')));
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /* ============================================================================
+     1. ระบบจัดเก็บสำรองคู่ขนาน (LocalStorage + IndexedDB Vault)
+     ============================================================================ */
+  function lfGuard32OpenIdb() {
+    return new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) {
+        reject(new Error('IndexedDB unavailable'));
+        return;
+      }
+      const req = indexedDB.open(LF_GUARD32_DB_NAME, 1);
+      req.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains(LF_GUARD32_STORE_NAME)) {
+          db.createObjectStore(LF_GUARD32_STORE_NAME, { keyPath: 'userId' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function lfGuard32SaveToIdb(userId, itemsArr) {
+    if (!userId || !Array.isArray(itemsArr) || itemsArr.length === 0) return false;
+    try {
+      const db = await lfGuard32OpenIdb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(LF_GUARD32_STORE_NAME, 'readwrite');
+        const store = tx.objectStore(LF_GUARD32_STORE_NAME);
+        store.put({
+          userId,
+          items: lfGuard32CloneItems(itemsArr),
+          updatedAt: Date.now()
+        });
+        tx.oncomplete = () => {
+          db.close();
+          resolve(true);
+        };
+        tx.onerror = () => {
+          db.close();
+          resolve(false);
+        };
+      });
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function lfGuard32LoadFromIdb(userId) {
+    if (!userId) return [];
+    try {
+      const db = await lfGuard32OpenIdb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(LF_GUARD32_STORE_NAME, 'readonly');
+        const store = tx.objectStore(LF_GUARD32_STORE_NAME);
+        const req = store.get(userId);
+        req.onsuccess = () => {
+          db.close();
+          const record = req.result;
+          resolve(Array.isArray(record?.items) ? lfGuard32CloneItems(record.items) : []);
+        };
+        req.onerror = () => {
+          db.close();
+          resolve([]);
+        };
+      });
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function lfGuard32SaveToLocalBackup(userId, itemsArr) {
+    if (!userId || !Array.isArray(itemsArr) || itemsArr.length === 0) return;
+    try {
+      const key = `${LF_GUARD32_LS_PREFIX}${userId}`;
+      localStorage.setItem(key, JSON.stringify({
+        items: lfGuard32CloneItems(itemsArr),
+        updatedAt: Date.now()
+      }));
+      localStorage.setItem('lf_last_user_id', userId);
+    } catch (e) {}
+  }
+
+  function lfGuard32LoadFromLocalBackup(userId) {
+    if (!userId) return [];
+    try {
+      const raw = localStorage.getItem(`${LF_GUARD32_LS_PREFIX}${userId}`);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return lfGuard32CloneItems(parsed);
+      if (Array.isArray(parsed?.items)) return lfGuard32CloneItems(parsed.items);
+    } catch (e) {}
+    return [];
+  }
+
+  function lfGuard32GetItemKey(item) {
+    if (!item || typeof item !== 'object') return '';
+    if (item.id !== undefined && item.id !== null && String(item.id).trim() !== '') {
+      return `id:${String(item.id).trim()}`;
+    }
+    const type = String(item.type || 'item');
+    const code = String(item.code || item.title || item.name || '').trim().toLowerCase();
+    const day = String(item.day ?? '');
+    const start = String(item.start || '');
+    return `sig:${type}|${code}|${day}|${start}`;
+  }
+
+  function lfGuard32MergeItemLists(primaryItems, secondaryItems) {
+    const map = new Map();
+    const order = [];
+
+    const ingest = (list, overwrite) => {
+      if (!Array.isArray(list)) return;
+      list.forEach((it) => {
+        if (!it || typeof it !== 'object') return;
+        const idStr = it.id !== undefined && it.id !== null ? String(it.id) : '';
+        if (idStr && _lfGuard32ExplicitlyDeletedIds.has(idStr)) return;
+
+        const key = lfGuard32GetItemKey(it);
+        if (!key) return;
+
+        if (!map.has(key)) {
+          map.set(key, Object.assign({}, it));
+          order.push(key);
+        } else if (overwrite) {
+          const prev = map.get(key);
+          // คงค่า room / sec / done / absences ไว้ไม่ให้ค่าว่างเขียนทับ
+          const merged = Object.assign({}, prev, it);
+          if (!merged.room && prev.room) merged.room = prev.room;
+          if (!merged.sec && prev.sec) merged.sec = prev.sec;
+          map.set(key, merged);
+        }
+      });
+    };
+
+    ingest(secondaryItems, false);
+    ingest(primaryItems, true);
+
+    return order.map((k) => map.get(k));
+  }
+
+  /* ============================================================================
+     2. Safe Cloud Sync แบบ Merge & ป้องกันการเขียนทับข้อมูลว่าง (Empty-Array Guard)
+     ============================================================================ */
+  async function lfGuard32FetchCloudItems(userId) {
+    const dbUrl = lfGuard32GetFirebaseBaseUrl();
+    if (!dbUrl || !userId) return null;
+
+    // ตรวจสอบเส้นทางที่แอปหลักใช้เก็บข้อมูลผู้ใช้ใน Firebase Realtime Database
+    const candidatePaths = [
+      `${dbUrl}/users/${encodeURIComponent(userId)}/items.json`,
+      `${dbUrl}/lifeflow_users/${encodeURIComponent(userId)}/items.json`
+    ];
+
+    for (const url of candidatePaths) {
+      try {
+        const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (data === null) return [];
+        if (Array.isArray(data)) {
+          return data.filter((it) => it && typeof it === 'object');
+        }
+        if (typeof data === 'object') {
+          return Object.values(data).filter((it) => it && typeof it === 'object');
+        }
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  async function lfGuard32PushItemsToCloud(userId, itemsArr) {
+    const dbUrl = lfGuard32GetFirebaseBaseUrl();
+    if (!dbUrl || !userId || !Array.isArray(itemsArr) || itemsArr.length === 0) return false;
+
+    const cleanItems = lfGuard32CloneItems(itemsArr);
+    const candidateUserUrls = [
+      `${dbUrl}/users/${encodeURIComponent(userId)}.json`,
+      `${dbUrl}/lifeflow_users/${encodeURIComponent(userId)}.json`
+    ];
+
+    for (const userUrl of candidateUserUrls) {
+      try {
+        // ตรวจสอบก่อนว่าโหนดผู้ใช้มีอยู่จริงในเส้นทางนี้หรือไม่ เพื่อไม่สร้างโหนดขยะ
+        const probe = await fetch(`${userUrl}?shallow=true`, { method: 'GET' });
+        if (!probe.ok) continue;
+        const exists = await probe.json();
+        if (exists !== null) {
+          const patchRes = await fetch(userUrl, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ items: cleanItems })
+          });
+          if (patchRes.ok) return true;
+        }
+      } catch (e) {}
+    }
+    return false;
+  }
+
+  window.lfGuard32PersistAndProtectItems = async function(options = {}) {
+    if (_lfGuard32Busy) return false;
+    if (typeof currentUser === 'undefined' || !currentUser) return false;
+
+    _lfGuard32Busy = true;
+    let restoredOrMerged = false;
+
+    try {
+      const userId = lfGuard32GetUserId();
+      const memItems = Array.isArray(currentUser.items)
+        ? currentUser.items.filter((it) => it && typeof it === 'object')
+        : [];
+
+      const lsBackup = lfGuard32LoadFromLocalBackup(userId);
+      const idbBackup = await lfGuard32LoadFromIdb(userId);
+      const bestLocalBackup = lfGuard32MergeItemLists(lsBackup, idbBackup);
+
+      // กรณีพบว่า currentUser.items ว่าง [] หรือ undefined (เช่น Firebase ตัดอาร์เรย์ว่างทิ้ง หรือ Safari ล้าง cache)
+      if (memItems.length === 0 && (bestLocalBackup.length > 0 || _lfGuard32LastKnownItems.length > 0)) {
+        const recovered = lfGuard32MergeItemLists(bestLocalBackup, _lfGuard32LastKnownItems);
+        if (recovered.length > 0) {
+          currentUser.items = recovered;
+          restoredOrMerged = true;
+        }
+      } else if (memItems.length > 0 && bestLocalBackup.length > 0 && options.mergeWithBackup) {
+        // รวมรายการ (Merge by item.id) เพื่อไม่ให้ตารางเรียนที่เพิ่งบันทึกบน iOS หายไป
+        const merged = lfGuard32MergeItemLists(memItems, bestLocalBackup);
+        if (merged.length !== memItems.length) {
+          currentUser.items = merged;
+          restoredOrMerged = true;
+        }
+      }
+
+      // ถ้า currentUser.items มีข้อมูล (> 0) ให้สำรองลง LocalStorage และ IndexedDB คู่ขนานเสมอ
+      if (Array.isArray(currentUser.items) && currentUser.items.length > 0) {
+        _lfGuard32LastKnownItems = lfGuard32CloneItems(currentUser.items);
+        lfGuard32SaveToLocalBackup(userId, currentUser.items);
+        await lfGuard32SaveToIdb(userId, currentUser.items);
+      }
+
+      // หากต้องซิงก์แบบ Merge กับ Firebase Cloud
+      if (options.syncCloud && !_lfGuard32SyncingCloud) {
+        _lfGuard32SyncingCloud = true;
+        try {
+          const cloudItems = await lfGuard32FetchCloudItems(userId);
+          if (Array.isArray(cloudItems)) {
+            if (cloudItems.length === 0 && Array.isArray(currentUser.items) && currentUser.items.length > 0) {
+              // ฝั่ง Cloud ไม่มีฟิลด์ items (หรือว่าง) -> คงค่าในเครื่องไว้ แล้วอัปโหลดขึ้น Cloud ใหม่ทันที
+              await lfGuard32PushItemsToCloud(userId, currentUser.items);
+            } else if (cloudItems.length > 0) {
+              const mergedWithCloud = lfGuard32MergeItemLists(currentUser.items || [], cloudItems);
+              if (mergedWithCloud.length !== (currentUser.items || []).length) {
+                currentUser.items = mergedWithCloud;
+                restoredOrMerged = true;
+              }
+              _lfGuard32LastKnownItems = lfGuard32CloneItems(currentUser.items);
+              lfGuard32SaveToLocalBackup(userId, currentUser.items);
+              await lfGuard32SaveToIdb(userId, currentUser.items);
+
+              // หากในเครื่องมีรายการมากกว่า Cloud ให้ดันรายการที่รวมแล้วขึ้น Cloud ทันที
+              if (mergedWithCloud.length > cloudItems.length) {
+                await lfGuard32PushItemsToCloud(userId, currentUser.items);
+              }
+            }
+          }
+        } finally {
+          _lfGuard32SyncingCloud = false;
+        }
+      }
+    } finally {
+      _lfGuard32Busy = false;
+    }
+
+    if (restoredOrMerged && !options.skipRender && typeof window.renderAll === 'function') {
+      window.renderAll();
+    }
+    return restoredOrMerged;
+  };
+
+  /* ============================================================================
+     3. แก้ไขฟอร์มบันทึกตารางเรียนบน iOS Safari (#sec-class)
+     ============================================================================ */
+  function lfGuard32NormalizeDayValue(rawDay) {
+    if (rawDay === null || rawDay === undefined) return 1;
+    const str = String(rawDay).trim();
+    if (/^[0-6]$/.test(str)) {
+      return Number(str);
+    }
+    const lower = str.toLowerCase();
+    const dayMap = [
+      { day: 0, keys: ['0', 'sun', 'sunday', 'อาทิตย์', 'อา.', 'อา'] },
+      { day: 1, keys: ['1', 'mon', 'monday', 'จันทร์', 'จ.', 'จ'] },
+      { day: 2, keys: ['2', 'tue', 'tuesday', 'อังคาร', 'อ.', 'อ'] },
+      { day: 3, keys: ['3', 'wed', 'wednesday', 'พุธ', 'พ.', 'พ'] },
+      { day: 4, keys: ['4', 'thu', 'thursday', 'พฤหัส', 'พฤหัสบดี', 'พฤ.', 'พฤ'] },
+      { day: 5, keys: ['5', 'fri', 'friday', 'ศุกร์', 'ศ.', 'ศ'] },
+      { day: 6, keys: ['6', 'sat', 'saturday', 'เสาร์', 'ส.', 'ส'] }
+    ];
+    for (const entry of dayMap) {
+      if (entry.keys.some((k) => lower === k || lower.includes(k))) {
+        return entry.day;
+      }
+    }
+    return 1;
+  }
+
+  function lfGuard32ReadClassFormSnapshot(secClassEl) {
+    const root = secClassEl || document.getElementById('sec-class');
+    if (!root) return null;
+
+    const getVal = (selectors) => {
+      for (const sel of selectors) {
+        const el = root.querySelector(sel) || document.querySelector(sel);
+        if (el && typeof el.value === 'string' && el.value.trim() !== '') {
+          return el.value.trim();
+        }
+      }
+      return '';
+    };
+
+    const code = getVal(['#classCode', '#cCode', 'input[name="code"]', 'input[placeholder*="รหัส"]', 'input[placeholder*="Code"]']);
+    const name = getVal(['#className', '#cName', '#classTitle', 'input[name="name"]', 'input[name="title"]', 'input[placeholder*="ชื่อวิชา"]', 'input[placeholder*="Subject"]']);
+    const rawDay = getVal(['#classDay', '#cDay', 'select[name="day"]', 'select']);
+    const start = getVal(['#classStart', '#cStart', 'input[name="start"]', 'input[type="time"]:first-of-type']);
+    const end = getVal(['#classEnd', '#cEnd', 'input[name="end"]', 'input[type="time"]:last-of-type']);
+    const rawMaxAbs = getVal(['#classMaxAbs', '#cMaxAbs', '#maxAbs', 'input[name="maxAbs"]', 'input[type="number"]']);
+    const room = getVal(['#addonClassRoomInput', '#classRoom', 'input[name="room"]']);
+    const sec = getVal(['#addonClassSecInput', '#classSec', 'input[name="sec"]']);
+
+    if (!code && !name) return null;
+
+    return {
+      code,
+      name: name || code,
+      title: code && name ? `${code} ${name}` : (name || code),
+      day: lfGuard32NormalizeDayValue(rawDay),
+      start: start || '09:00',
+      end: end || '12:00',
+      maxAbs: Math.max(0, Number(rawMaxAbs) || 3),
+      room,
+      sec
+    };
+  }
+
+  function lfGuard32LockClassFormDraft() {
+    const secClass = document.getElementById('sec-class');
+    if (!secClass) return;
+    const snap = lfGuard32ReadClassFormSnapshot(secClass);
+    if (snap && (snap.code || snap.name)) {
+      _lfGuard32DraftClass = snap;
+      _lfGuard32DraftLockedAt = Date.now();
+    }
+  }
+
+  function lfGuard32ShowSavedClassToast(totalClasses, totalItems) {
+    const msg = lfGuard32Txt(
+      `✅ บันทึกตารางเรียนลงเครื่องและ Cloud สำเร็จ! (มีวิชาเรียนทั้งหมด ${totalClasses} วิชา / รายการทั้งหมด ${totalItems} รายการ)`,
+      `✅ Class schedule saved to Device & Cloud! (Total ${totalClasses} classes / ${totalItems} items)`
+    );
+    if (typeof window.showIosInAppBanner === 'function') {
+      window.showIosInAppBanner(msg);
+      return;
+    }
+    let toast = document.getElementById('lfGuard32SavedToast');
+    if (!toast) {
+      toast = document.createElement('div');
+      toast.id = 'lfGuard32SavedToast';
+      toast.style.cssText = [
+        'position:fixed',
+        'bottom:max(20px, env(safe-area-inset-bottom, 20px))',
+        'left:50%',
+        'transform:translateX(-50%)',
+        'z-index:100001',
+        'background:rgba(6, 78, 59, 0.96)',
+        'border:1.5px solid #34d399',
+        'color:#ecfdf5',
+        'padding:10px 16px',
+        'border-radius:12px',
+        'font-size:12.5px',
+        'font-weight:800',
+        'box-shadow:0 10px 28px rgba(0,0,0,0.65)',
+        'max-width:92vw',
+        'text-align:center'
+      ].join(';');
+      document.body.appendChild(toast);
+    }
+    toast.textContent = msg;
+    toast.style.display = 'block';
+    clearTimeout(toast._hideTimer);
+    toast._hideTimer = setTimeout(() => {
+      toast.style.display = 'none';
+    }, 4200);
+  }
+
+  // ดักจับค่าฟอร์ม #sec-class แบบ Real-time และ Pre-submit (Capture Phase) ก่อน form.reset()
+  ['input', 'change'].forEach((evtName) => {
+    document.addEventListener(evtName, (e) => {
+      if (e.target && e.target.closest && e.target.closest('#sec-class')) {
+        lfGuard32LockClassFormDraft();
+      }
+    }, true);
+  });
+
+  ['pointerdown', 'touchstart', 'mousedown', 'click'].forEach((evtName) => {
+    document.addEventListener(evtName, (e) => {
+      const btn = e.target?.closest?.('button, input[type="submit"]');
+      if (btn && btn.closest('#sec-class')) {
+        lfGuard32LockClassFormDraft();
+      }
+    }, true);
+  });
+
+  document.addEventListener('submit', (e) => {
+    const form = e.target;
+    if (!form || !form.closest('#sec-class')) return;
+    lfGuard32LockClassFormDraft();
+
+    // ตรวจสอบหลังโค้ดหลักประมวลผล submit เสร็จว่าตารางเรียนถูกเพิ่มเข้าไปจริงหรือไม่
+    const snapshotToVerify = _lfGuard32DraftClass ? Object.assign({}, _lfGuard32DraftClass) : null;
+    setTimeout(async () => {
+      if (!snapshotToVerify || typeof currentUser === 'undefined' || !currentUser) return;
+      if (!Array.isArray(currentUser.items)) currentUser.items = [];
+
+      const exists = currentUser.items.some((it) => {
+        if (!it || it.type !== 'class') return false;
+        const sameCode = snapshotToVerify.code && String(it.code || '').trim() === snapshotToVerify.code;
+        const sameName = snapshotToVerify.name && (
+          String(it.name || '').trim() === snapshotToVerify.name ||
+          String(it.title || '').includes(snapshotToVerify.name)
+        );
+        return (sameCode || sameName) &&
+               Number(it.day) === Number(snapshotToVerify.day) &&
+               String(it.start || '') === String(snapshotToVerify.start || '');
+      });
+
+      if (!exists && (Date.now() - _lfGuard32DraftLockedAt < 10000)) {
+        // กรณีโค้ดหลักบน iOS Safari พลาดการบันทึกเพราะ form.reset() เร็วเกินไป ให้สร้างรายการชดเชยทันที
+        currentUser.items.push({
+          id: `cls_ios_${Date.now()}`,
+          type: 'class',
+          code: snapshotToVerify.code,
+          name: snapshotToVerify.name,
+          title: snapshotToVerify.title,
+          day: snapshotToVerify.day,
+          start: snapshotToVerify.start,
+          end: snapshotToVerify.end,
+          maxAbs: snapshotToVerify.maxAbs,
+          absences: 0,
+          room: snapshotToVerify.room,
+          sec: snapshotToVerify.sec,
+          done: false
+        });
+      } else if (exists) {
+        // อัปเดต room / sec ให้รายการล่าสุดเผื่อตกหล่น
+        for (let i = currentUser.items.length - 1; i >= 0; i--) {
+          const it = currentUser.items[i];
+          if (it && it.type === 'class' && Number(it.day) === Number(snapshotToVerify.day) && it.start === snapshotToVerify.start) {
+            if (!it.room && snapshotToVerify.room) it.room = snapshotToVerify.room;
+            if (!it.sec && snapshotToVerify.sec) it.sec = snapshotToVerify.sec;
+            break;
+          }
+        }
+      }
+
+      _lfGuard32DraftClass = null;
+
+      if (typeof window.saveCurrentUser === 'function') {
+        window.saveCurrentUser();
+      }
+      await window.lfGuard32PersistAndProtectItems({ syncCloud: true, skipRender: true });
+
+      if (typeof window.renderAll === 'function') {
+        window.renderAll();
+      }
+
+      const totalClasses = currentUser.items.filter((it) => it && it.type === 'class').length;
+      lfGuard32ShowSavedClassToast(totalClasses, currentUser.items.length);
+    }, 60);
+  }, true);
+
+  /* ============================================================================
+     4. ปุ่มกู้คืนตารางเรียนฉุกเฉินในหน้าตั้งค่า (#sec-settings)
+     ============================================================================ */
+  function lfGuard32InjectSettingsRecoveryButton() {
+    const settingsSec = document.getElementById('sec-settings');
+    if (!settingsSec) return;
+
+    if (!document.getElementById(LF_GUARD32_STYLE_ID)) {
+      const style = document.createElement('style');
+      style.id = LF_GUARD32_STYLE_ID;
+      style.textContent = `
+        #${LF_GUARD32_BTN_ID} {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          width: 100%;
+          margin-top: 10px;
+          margin-bottom: 10px;
+          padding: 12px 14px;
+          border-radius: 12px;
+          border: 1.5px solid #38bdf8;
+          background: linear-gradient(135deg, rgba(14, 116, 144, 0.35), rgba(30, 58, 138, 0.45));
+          color: #e0f2fe;
+          font-size: 13.5px;
+          font-weight: 800;
+          cursor: pointer;
+          box-shadow: 0 4px 14px rgba(2, 132, 199, 0.25);
+        }
+        #${LF_GUARD32_BTN_ID}:active {
+          transform: scale(0.98);
+        }
+      `;
+      document.head.appendChild(style);
+    }
+
+    let btn = document.getElementById(LF_GUARD32_BTN_ID);
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = LF_GUARD32_BTN_ID;
+      btn.type = 'button';
+      btn.addEventListener('click', window.lfGuard32ManualRecoverTimetable);
+      settingsSec.appendChild(btn);
+    }
+
+    btn.innerHTML = `🛟 ${lfGuard32Txt(
+      'กู้คืนตารางเรียนที่หาย (iOS Recovery)',
+      'Recover Missing Timetable (iOS Recovery)'
+    )}`;
+  }
+
+  window.lfGuard32ManualRecoverTimetable = async function() {
+    if (typeof currentUser === 'undefined' || !currentUser) {
+      alert(lfGuard32Txt('กรุณาเข้าสู่ระบบก่อนกู้คืนข้อมูล', 'Please log in before recovering data.'));
+      return;
+    }
+
+    const btn = document.getElementById(LF_GUARD32_BTN_ID);
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = lfGuard32Txt('⏳ กำลังค้นหาและรวมข้อมูลจาก IndexedDB และ Cloud...', '⏳ Scanning IndexedDB & Cloud...');
+    }
+
+    try {
+      const userId = lfGuard32GetUserId();
+      const beforeCount = Array.isArray(currentUser.items) ? currentUser.items.length : 0;
+
+      const lsBackup = lfGuard32LoadFromLocalBackup(userId);
+      const idbBackup = await lfGuard32LoadFromIdb(userId);
+      const cloudItems = (await lfGuard32FetchCloudItems(userId)) || [];
+
+      let recovered = lfGuard32MergeItemLists(currentUser.items || [], lsBackup);
+      recovered = lfGuard32MergeItemLists(recovered, idbBackup);
+      recovered = lfGuard32MergeItemLists(recovered, cloudItems);
+
+      if (recovered.length === 0) {
+        alert(lfGuard32Txt(
+          'ไม่พบข้อมูลตารางเรียนสำรองใน IndexedDB, LocalStorage หรือ Cloud',
+          'No timetable backup found in IndexedDB, LocalStorage, or Cloud.'
+        ));
+        return;
+      }
+
+      currentUser.items = recovered;
+      _lfGuard32LastKnownItems = lfGuard32CloneItems(recovered);
+      lfGuard32SaveToLocalBackup(userId, recovered);
+      await lfGuard32SaveToIdb(userId, recovered);
+      await lfGuard32PushItemsToCloud(userId, recovered);
+
+      if (typeof window.saveCurrentUser === 'function') {
+        window.saveCurrentUser();
+      }
+      if (typeof window.renderAll === 'function') {
+        window.renderAll();
+      }
+
+      const totalClasses = recovered.filter((it) => it && it.type === 'class').length;
+      const addedCount = Math.max(0, recovered.length - beforeCount);
+      alert(lfGuard32Txt(
+        `✅ กู้คืนตารางเรียนสำเร็จ!\n- กู้คืนเพิ่ม: ${addedCount} รายการ\n- วิชาเรียนทั้งหมด: ${totalClasses} วิชา (รวม ${recovered.length} รายการ)\n- อัปโหลดซิงก์ขึ้น Cloud เรียบร้อยแล้ว`,
+        `✅ Timetable Recovery Complete!\n- Restored: ${addedCount} new items\n- Total classes: ${totalClasses} (${recovered.length} total items)\n- Synced back to Cloud.`
+      ));
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        lfGuard32InjectSettingsRecoveryButton();
+      }
+    }
+  };
+
+  /* ============================================================================
+     5. ห่อหุ้ม window.saveCurrentUser, window.bootApp และ window.syncCloudSocialState
+     ============================================================================ */
+  // ดักจับการลบรายการโดยเจตนา (เช่น deleteItem) เพื่อไม่ให้ระบบกู้คืนรายการที่ผู้ใช้ตั้งใจลบทิ้งกลับมา
+  ['deleteItem', 'removeItem', 'deleteClass'].forEach((fnName) => {
+    const origDel = window[fnName];
+    if (typeof origDel === 'function') {
+      window[fnName] = function(id) {
+        if (id !== undefined && id !== null) {
+          _lfGuard32ExplicitlyDeletedIds.add(String(id));
+        }
+        const res = origDel.apply(this, arguments);
+        if (typeof currentUser !== 'undefined' && currentUser && Array.isArray(currentUser.items)) {
+          const userId = lfGuard32GetUserId();
+          _lfGuard32LastKnownItems = lfGuard32CloneItems(currentUser.items);
+          if (currentUser.items.length > 0) {
+            lfGuard32SaveToLocalBackup(userId, currentUser.items);
+            lfGuard32SaveToIdb(userId, currentUser.items);
+          } else {
+            try { localStorage.removeItem(`${LF_GUARD32_LS_PREFIX}${userId}`); } catch (e) {}
+          }
+        }
+        return res;
+      };
+    }
+  });
+
+  // 5.1 ห่อ window.saveCurrentUser แบบ Non-destructive และกัน Infinite Loop
+  const _lfGuard32PrevSaveCurrentUser = window.saveCurrentUser;
+  window.saveCurrentUser = function() {
+    if (_lfGuard32Busy) {
+      return typeof _lfGuard32PrevSaveCurrentUser === 'function'
+        ? _lfGuard32PrevSaveCurrentUser.apply(this, arguments)
+        : undefined;
+    }
+
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      const userId = lfGuard32GetUserId();
+      const curItems = Array.isArray(currentUser.items)
+        ? currentUser.items.filter((it) => it && typeof it === 'object')
+        : [];
+
+      // ห้ามเอา items: [] ไปเขียนทับข้อมูลในเครื่องที่มีรายการอยู่แล้ว
+      if (curItems.length === 0) {
+        const lsBackup = lfGuard32LoadFromLocalBackup(userId);
+        const fallback = lsBackup.length > 0 ? lsBackup : _lfGuard32LastKnownItems;
+        if (fallback.length > 0) {
+          currentUser.items = lfGuard32CloneItems(fallback);
+        }
+      }
+
+      if (Array.isArray(currentUser.items) && currentUser.items.length > 0) {
+        _lfGuard32LastKnownItems = lfGuard32CloneItems(currentUser.items);
+        lfGuard32SaveToLocalBackup(userId, currentUser.items);
+        lfGuard32SaveToIdb(userId, currentUser.items);
+      }
+    }
+
+    return typeof _lfGuard32PrevSaveCurrentUser === 'function'
+      ? _lfGuard32PrevSaveCurrentUser.apply(this, arguments)
+      : undefined;
+  };
+
+  // 5.2 ห่อ window.bootApp เพื่อกู้คืนจาก LocalStorage / IndexedDB ทันทีที่เปิดแอป
+  const _lfGuard32PrevBootApp = window.bootApp;
+  if (typeof _lfGuard32PrevBootApp === 'function') {
+    window.bootApp = async function() {
+      const res = await _lfGuard32PrevBootApp.apply(this, arguments);
+      await window.lfGuard32PersistAndProtectItems({ mergeWithBackup: true, syncCloud: true });
+      lfGuard32InjectSettingsRecoveryButton();
+      return res;
+    };
+  }
+
+  // 5.3 ห่อ window.syncCloudSocialState เพื่อ Merge ตารางเรียนทุกครั้งที่ซิงก์กับ Firebase
+  const _lfGuard32PrevSyncCloud = window.syncCloudSocialState;
+  if (typeof _lfGuard32PrevSyncCloud === 'function') {
+    window.syncCloudSocialState = async function() {
+      if (typeof currentUser !== 'undefined' && currentUser && Array.isArray(currentUser.items) && currentUser.items.length > 0) {
+        _lfGuard32LastKnownItems = lfGuard32CloneItems(currentUser.items);
+      }
+      const res = await _lfGuard32PrevSyncCloud.apply(this, arguments);
+      await window.lfGuard32PersistAndProtectItems({ mergeWithBackup: true, syncCloud: true });
+      return res;
+    };
+  }
+
+  // รองรับการอัปเดตภาษาของปุ่มกู้คืนเมื่อสลับภาษา TH / EN
+  const _lfGuard32PrevToggleLang = window.toggleAddonForceLang;
+  if (typeof _lfGuard32PrevToggleLang === 'function') {
+    window.toggleAddonForceLang = function() {
+      const res = _lfGuard32PrevToggleLang.apply(this, arguments);
+      lfGuard32InjectSettingsRecoveryButton();
+      return res;
+    };
+  }
+
+  // เริ่มทำงานทันทีที่โหลดสคริปต์
+  async function lfGuard32Boot() {
+    lfGuard32InjectSettingsRecoveryButton();
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      await window.lfGuard32PersistAndProtectItems({ mergeWithBackup: true, syncCloud: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', lfGuard32Boot);
+  } else {
+    lfGuard32Boot();
+  }
+})();
