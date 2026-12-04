@@ -12406,3 +12406,298 @@ window.addEventListener('submit', function(e) {
     lfExp30Boot();
   }
 })();
+/* === 31. UNIFIED RPG COMPANION FRAME LAYOUT FIX === */
+(function lfUiFix31InitCompanionLayout() {
+  const LF_UIFIX31_STYLE_ID = 'lfUiFix31Styles';
+  const LF_UIFIX31_PTS_ID = 'lfUiFix31HeaderPtsBadge';
+  const LF_UIFIX31_STREAK_ID = 'lfUiFix31HeaderStreakBadge';
+
+  let _lfUiFix31Running = false;
+
+  function lfUiFix31IsEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function lfUiFix31InjectStyles() {
+    if (document.getElementById(LF_UIFIX31_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = LF_UIFIX31_STYLE_ID;
+    style.textContent = `
+      /* ซ่อนแถบ header ด้านนอกกรอบจาก Section 30 */
+      #addonRpgCompanionBox > .lfExp30-header-row {
+        display: none !important;
+      }
+
+      /* จัดแถว Header ด้านใน .rpg-window-frame ให้รองรับป้ายฉายา + Streak + PTS */
+      .lfUiFix31-header-bar {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        flex-wrap: wrap !important;
+        gap: 6px !important;
+      }
+
+      .lfUiFix31-header-right-group {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        flex-wrap: wrap;
+        margin-left: auto;
+      }
+
+      /* ปรับป้ายเลเวลสีขาวมุมขวาบนให้แสดงฉายาและเลเวลได้ครบถ้วน */
+      .lfUiFix31-lv-pill {
+        display: inline-flex !important;
+        align-items: center !important;
+        gap: 4px !important;
+        white-space: nowrap !important;
+        font-weight: 900 !important;
+        padding: 2px 8px !important;
+        border-radius: 999px !important;
+      }
+
+      #${LF_UIFIX31_STREAK_ID} {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 10px;
+        font-weight: 800;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: rgba(249, 115, 22, 0.22);
+        border: 1px solid rgba(251, 146, 60, 0.55);
+        color: #ffedd5;
+        white-space: nowrap;
+      }
+
+      #${LF_UIFIX31_PTS_ID} {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10.5px;
+        font-weight: 900;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(245, 158, 11, 0.22);
+        border: 1px solid rgba(251, 191, 36, 0.6);
+        color: #fef08a;
+        white-space: nowrap;
+      }
+
+      /* จัดระเบียบหลอดสถานะ .lfExp30-bars-wrap เมื่อย้ายเข้ามาอยู่ในคอลัมน์ด้านขวา */
+      .lfUiFix31-right-col .lfExp30-bars-wrap {
+        margin-top: 0 !important;
+        margin-bottom: 8px !important;
+        width: 100% !important;
+      }
+
+      /* ซ่อนแถวหลอด HP และ PTS เดิม 2 อันแรกในคอลัมน์ด้านขวา */
+      .lfUiFix31-hidden-legacy-stat {
+        display: none !important;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  window.lfUiFix31ApplyUnifiedLayout = function() {
+    if (_lfUiFix31Running) return;
+    _lfUiFix31Running = true;
+
+    try {
+      lfUiFix31InjectStyles();
+
+      const box = document.getElementById('addonRpgCompanionBox');
+      if (!box) return;
+
+      const frame = box.querySelector('.rpg-window-frame');
+      if (!frame) return;
+
+      // ดึงข้อมูลจาก Section 30 (มีค่าสำรองป้องกัน Undefined / NaN)
+      const lv = (typeof currentUser !== 'undefined' && currentUser)
+        ? Math.max(1, Math.floor(Number(currentUser.level) || 1))
+        : 1;
+      const pts = (typeof currentUser !== 'undefined' && currentUser)
+        ? Math.floor(Number(currentUser.points) || 0)
+        : 0;
+      const streakDays = (typeof currentUser !== 'undefined' && currentUser)
+        ? Math.max(0, Math.floor(Number(currentUser.expStreakDays) || 0))
+        : 0;
+      const bonusPct = typeof window.lfExp30GetStreakBonusRate === 'function'
+        ? Math.round(window.lfExp30GetStreakBonusRate() * 100)
+        : (streakDays > 1 ? Math.min(50, (streakDays - 1) * 5) : 0);
+
+      const rankObj = typeof window.lfExp30GetRankTitle === 'function'
+        ? window.lfExp30GetRankTitle(lv)
+        : {
+            icon: '🌱',
+            label: lfUiFix31IsEn() ? 'Novice' : 'ผู้เริ่มต้นฝึกวินัย'
+          };
+
+      /* ========================================================================
+         1. จัดการส่วนหัว (Header ของ .rpg-window-frame)
+         ======================================================================== */
+      // ซ่อน/ลบแถบ .lfExp30-header-row ที่ลอยอยู่นอกกรอบ .rpg-window-frame ด้านบน
+      box.querySelectorAll('.lfExp30-header-row').forEach((extHeader) => {
+        if (!frame.contains(extHeader)) {
+          extHeader.style.display = 'none';
+        }
+      });
+
+      // ค้นหาป้ายเลเวลสีขาวมุมขวาบนด้านใน .rpg-window-frame (ป้ายที่เขียนว่า Lv.X หรือมีฉายาจากรอบก่อน)
+      const frameSpans = Array.from(frame.querySelectorAll('span, div, badge'));
+      const lvBadge = frameSpans.find((el) => {
+        if (el.id === LF_UIFIX31_PTS_ID || el.id === LF_UIFIX31_STREAK_ID) return false;
+        if (el.closest('.lfExp30-bars-wrap') || el.closest('.rpg-sprite-stage')) return false;
+        if (el.children.length > 0) return false;
+        const t = (el.textContent || '').trim();
+        return /^.*Lv\.\s*\d+/i.test(t) && t.length <= 45;
+      });
+
+      if (lvBadge) {
+        lvBadge.classList.add('lfUiFix31-lv-pill');
+        lvBadge.textContent = `${rankObj.icon} Lv.${lv} ${rankObj.label}`;
+
+        const headerBar = lvBadge.parentElement;
+        if (headerBar && headerBar !== frame) {
+          headerBar.classList.add('lfUiFix31-header-bar');
+        }
+
+        // สร้างหรืออัปเดตกลุ่มป้ายด้านขวา (ป้ายฉายา+Lv + Streak + PTS) ในแถว Header เดียวกัน
+        let rightGroup = lvBadge.closest('.lfUiFix31-header-right-group');
+        if (!rightGroup && lvBadge.parentElement) {
+          rightGroup = document.createElement('div');
+          rightGroup.className = 'lfUiFix31-header-right-group';
+          lvBadge.parentElement.insertBefore(rightGroup, lvBadge);
+          rightGroup.appendChild(lvBadge);
+        }
+
+        if (rightGroup) {
+          // ป้าย Streak (แสดงเมื่อมี Streak > 1 วัน)
+          let streakBadge = document.getElementById(LF_UIFIX31_STREAK_ID);
+          if (streakDays > 1) {
+            if (!streakBadge) {
+              streakBadge = document.createElement('span');
+              streakBadge.id = LF_UIFIX31_STREAK_ID;
+            }
+            streakBadge.textContent = `🔥 ${streakDays}d (+${bonusPct}%)`;
+            if (streakBadge.parentElement !== rightGroup) {
+              rightGroup.appendChild(streakBadge);
+            }
+          } else if (streakBadge) {
+            streakBadge.remove();
+          }
+
+          // ป้าย PTS
+          let ptsBadge = document.getElementById(LF_UIFIX31_PTS_ID);
+          if (!ptsBadge) {
+            ptsBadge = document.createElement('span');
+            ptsBadge.id = LF_UIFIX31_PTS_ID;
+          }
+          ptsBadge.textContent = `🪙 ${pts.toLocaleString()} PTS`;
+          if (ptsBadge.parentElement !== rightGroup) {
+            rightGroup.appendChild(ptsBadge);
+          }
+        }
+      }
+
+      /* ========================================================================
+         2. ย้ายหลอดสถานะ (HP และ EXP) เข้าไปแทนที่ด้านในกรอบ
+         ======================================================================== */
+      const spriteStage = frame.querySelector('.rpg-sprite-stage');
+      // ค้นหาคอนเทนเนอร์ด้านขวาของรูปตัวละคร (กล่อง div ที่อยู่ถัดจาก .rpg-sprite-stage)
+      let rightCol = spriteStage ? spriteStage.nextElementSibling : null;
+      if (!rightCol && spriteStage && spriteStage.parentElement) {
+        const siblings = Array.from(spriteStage.parentElement.children);
+        rightCol = siblings.find((el) => el !== spriteStage && el.tagName === 'DIV') || null;
+      }
+
+      if (rightCol) {
+        rightCol.classList.add('lfUiFix31-right-col');
+
+        // ซ่อนหลอด HP และหลอด PTS เดิม (.rpg-stat-bar-track ตัวเดิม 2 อันแรก) พร้อมแถวป้ายกำกับเดิม
+        const legacyTracks = Array.from(rightCol.querySelectorAll('.rpg-stat-bar-track')).slice(0, 2);
+        legacyTracks.forEach((track) => {
+          const statRow = track.parentElement;
+          if (statRow && statRow !== rightCol && !statRow.classList.contains('lfExp30-bars-wrap')) {
+            statRow.classList.add('lfUiFix31-hidden-legacy-stat');
+          } else {
+            track.classList.add('lfUiFix31-hidden-legacy-stat');
+          }
+        });
+
+        // ซ่อนข้อความ HP / PTS เดิมใน rightCol ที่ไม่ได้อยู่ใน .lfExp30-bars-wrap
+        Array.from(rightCol.children).forEach((child) => {
+          if (child.classList.contains('lfExp30-bars-wrap')) return;
+          if (child.querySelector('button')) return; // คงแถวปุ่มเปลี่ยนตัวละคร / รีเซ็ต / ทดลองเจ็บ ไว้เสมอ
+          const txt = (child.textContent || '').trim();
+          if (/^(HP|PTS|Points)\b/i.test(txt) || child.querySelector('.rpg-stat-bar-track')) {
+            child.classList.add('lfUiFix31-hidden-legacy-stat');
+          }
+        });
+
+        // ย้ายกล่องหลอดสถานะ .lfExp30-bars-wrap เข้าไปแทรกไว้ด้านบนสุดของคอลัมน์ด้านขวา
+        const barsWrap = box.querySelector('.lfExp30-bars-wrap');
+        if (barsWrap && rightCol && barsWrap.parentElement !== rightCol) {
+          rightCol.insertBefore(barsWrap, rightCol.firstChild);
+        } else if (barsWrap && rightCol && rightCol.firstChild !== barsWrap) {
+          rightCol.insertBefore(barsWrap, rightCol.firstChild);
+        }
+      }
+    } finally {
+      _lfUiFix31Running = false;
+    }
+  };
+
+  /* ============================================================================
+     3. ห่อฟังก์ชัน window.lfExp30RenderCompanionUI และ window.renderRpgCompanionBox
+     ============================================================================ */
+  const _lfUiFix31PrevExpRender = window.lfExp30RenderCompanionUI;
+  if (typeof _lfUiFix31PrevExpRender === 'function') {
+    window.lfExp30RenderCompanionUI = function() {
+      const res = _lfUiFix31PrevExpRender.apply(this, arguments);
+      window.lfUiFix31ApplyUnifiedLayout();
+      return res;
+    };
+  }
+
+  const _lfUiFix31PrevBoxRender = window.renderRpgCompanionBox;
+  if (typeof _lfUiFix31PrevBoxRender === 'function') {
+    window.renderRpgCompanionBox = function() {
+      const res = _lfUiFix31PrevBoxRender.apply(this, arguments);
+      if (typeof window.lfExp30RenderCompanionUI === 'function') {
+        window.lfExp30RenderCompanionUI();
+      } else {
+        window.lfUiFix31ApplyUnifiedLayout();
+      }
+      return res;
+    };
+  }
+
+  const _lfUiFix31PrevToggleLang = window.toggleAddonForceLang;
+  if (typeof _lfUiFix31PrevToggleLang === 'function') {
+    window.toggleAddonForceLang = function() {
+      const res = _lfUiFix31PrevToggleLang.apply(this, arguments);
+      if (typeof window.lfExp30RenderCompanionUI === 'function') {
+        window.lfExp30RenderCompanionUI();
+      } else {
+        window.lfUiFix31ApplyUnifiedLayout();
+      }
+      return res;
+    };
+  }
+
+  // จัดระเบียบทันทีที่โหลดสคริปต์
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      window.lfUiFix31ApplyUnifiedLayout();
+    });
+  } else {
+    window.lfUiFix31ApplyUnifiedLayout();
+  }
+})();
