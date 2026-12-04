@@ -16156,3 +16156,574 @@ window.addEventListener('submit', function(e) {
     startSection36();
   }
 })();
+/* === 37. KEYLESS HYBRID AI VISION AUDIT, CHAT & HIDE API KEY INPUT === */
+(function initKeylessHybridAiVisionAndChat37() {
+  const DB_URL_37 = typeof FIREBASE_DB_URL !== 'undefined'
+    ? FIREBASE_DB_URL
+    : 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+
+  const TFJS_CDN_URL = 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js';
+  const COCO_SSD_CDN_URL = 'https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js';
+
+  const ALLOWED_QUEST_OBJECTS = new Set([
+    'book',
+    'laptop',
+    'keyboard',
+    'mouse',
+    'cell phone',
+    'bottle',
+    'cup',
+    'bowl',
+    'chair',
+    'dining table',
+    'backpack',
+    'sports ball'
+  ]);
+
+  let _sharedKeyCache = {
+    fetchedAt: 0,
+    geminiKey: '',
+    openrouterKey: ''
+  };
+  let _sharedKeyInflight = null;
+  let _cocoModelPromise = null;
+  let _isAuditingQuest37 = false;
+
+  function isEn37() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function t37(th, en) {
+    return isEn37() ? en : th;
+  }
+
+  /* --- 1. ซ่อนช่องกรอก API Key ออกจากหน้าตั้งค่า (#sec-settings) --- */
+  function hideApiKeyInputsInSettings37() {
+    const secSettings = document.getElementById('sec-settings');
+    if (!secSettings) return;
+
+    const inputs = Array.from(secSettings.querySelectorAll('input, textarea'));
+    inputs.forEach((inp) => {
+      const idNamePh = `${inp.id || ''} ${inp.name || ''} ${inp.placeholder || ''}`.toLowerCase();
+      const parentTxt = (inp.parentElement?.textContent || '').toLowerCase();
+      const isApiField =
+        idNamePh.includes('apikey') ||
+        idNamePh.includes('api_key') ||
+        idNamePh.includes('api-key') ||
+        idNamePh.includes('gemini') ||
+        idNamePh.includes('openrouter') ||
+        idNamePh.includes('sk-or-') ||
+        idNamePh.includes('aiza') ||
+        parentTxt.includes('api key') ||
+        parentTxt.includes('gemini api');
+
+      if (!isApiField) return;
+
+      inp.style.display = 'none';
+      if (inp.id) {
+        secSettings.querySelectorAll(`label[for="${inp.id}"]`).forEach((lbl) => {
+          lbl.style.display = 'none';
+        });
+      }
+
+      const wrapper = inp.closest('.form-group, .field, .row, div');
+      if (wrapper && wrapper !== secSettings) {
+        const innerInputs = wrapper.querySelectorAll('input, select, textarea');
+        if (innerInputs.length === 1) {
+          wrapper.style.display = 'none';
+        }
+      }
+    });
+
+    const labels = Array.from(secSettings.querySelectorAll('label, span, p, div, small'));
+    labels.forEach((el) => {
+      if (el.children.length > 0) return;
+      const txt = (el.textContent || '').trim().toLowerCase();
+      if (!txt || txt.length > 90) return;
+      if (
+        txt.includes('api key') ||
+        txt.includes('gemini api') ||
+        txt.includes('openrouter api') ||
+        txt.includes('aistudio.google.com')
+      ) {
+        el.style.display = 'none';
+      }
+    });
+  }
+
+  function startSettingsObserver37() {
+    hideApiKeyInputsInSettings37();
+    let timer = null;
+    const obs = new MutationObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(hideApiKeyInputsInSettings37, 40);
+    });
+    if (document.body) {
+      obs.observe(document.body, { childList: true, subtree: true });
+    } else {
+      document.addEventListener('DOMContentLoaded', () => {
+        hideApiKeyInputsInSettings37();
+        obs.observe(document.body, { childList: true, subtree: true });
+      });
+    }
+  }
+
+  /* --- 2. ระบบดึงคีย์กลางจาก Firebase พร้อม Memory Cache --- */
+  async function fetchCentralAiKeys37(forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && _sharedKeyCache.fetchedAt > 0 && now - _sharedKeyCache.fetchedAt < 5 * 60 * 1000) {
+      return _sharedKeyCache;
+    }
+    if (_sharedKeyInflight) return _sharedKeyInflight;
+
+    _sharedKeyInflight = (async () => {
+      try {
+        const [gemRes, orRes] = await Promise.all([
+          fetch(`${DB_URL_37}/systemConfig/geminiApiKey.json`).catch(() => null),
+          fetch(`${DB_URL_37}/systemConfig/openrouterApiKey.json`).catch(() => null)
+        ]);
+
+        let gemKey = '';
+        let orKey = '';
+
+        if (gemRes && gemRes.ok) {
+          const val = await gemRes.json();
+          if (typeof val === 'string') gemKey = val.trim();
+          else if (val && typeof val.key === 'string') gemKey = val.key.trim();
+        }
+        if (orRes && orRes.ok) {
+          const val = await orRes.json();
+          if (typeof val === 'string') orKey = val.trim();
+          else if (val && typeof val.key === 'string') orKey = val.key.trim();
+        }
+
+        _sharedKeyCache = {
+          fetchedAt: Date.now(),
+          geminiKey: gemKey,
+          openrouterKey: orKey
+        };
+      } catch (e) {
+        if (!_sharedKeyCache.fetchedAt) {
+          _sharedKeyCache.fetchedAt = Date.now();
+        }
+      } finally {
+        _sharedKeyInflight = null;
+      }
+      return _sharedKeyCache;
+    })();
+
+    return _sharedKeyInflight;
+  }
+
+  async function resolveBestAvailableApiKey37() {
+    const userKey = (typeof currentUser !== 'undefined' && currentUser?.settings?.apiKey)
+      ? String(currentUser.settings.apiKey).trim()
+      : '';
+    if (userKey) return userKey;
+
+    const central = await fetchCentralAiKeys37(false);
+    return central.geminiKey || central.openrouterKey || '';
+  }
+
+  function buildOfflineScheduleAdvice37(questionText) {
+    const today = typeof window.todayStr === 'function' ? window.todayStr() : '';
+    const minsToTimeFn = typeof window.minsToTime === 'function'
+      ? window.minsToTime
+      : (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+
+    const slots = typeof window.getFreeSlotsForDate === 'function'
+      ? (window.getFreeSlotsForDate(today) || [])
+      : [];
+
+    const now = new Date();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+
+    const usableSlots = slots
+      .map(([s, e]) => [Math.max(s, nowMins + 10), e])
+      .filter(([s, e]) => e - s >= 30);
+
+    const freeStr = slots.length
+      ? slots.map(([s, e]) => `${minsToTimeFn(s)}-${minsToTimeFn(e)}`).join(', ')
+      : t37('ไม่มีช่วงว่างเหลือแล้ว', 'No free slots left');
+
+    const items = (typeof currentUser !== 'undefined' && Array.isArray(currentUser?.items))
+      ? currentUser.items
+      : [];
+    const pendingList = items.filter((i) => !i.done && i.type !== 'class');
+    const pendingStr = pendingList.length
+      ? pendingList.map((i) => `• ${i.name} (${i.date || t37('วันนี้', 'Today')} ${i.start || ''}-${i.end || ''})`).join('\n')
+      : t37('• ไม่มีงานค้างในรายการ', '• No pending tasks');
+
+    let recommendedRange = '';
+    if (usableSlots.length > 0) {
+      const [bestStart, bestEnd] = usableSlots[0];
+      const recStart = Math.ceil(bestStart / 5) * 5;
+      const recEnd = Math.min(bestEnd, recStart + 60);
+      if (recEnd - recStart >= 30) {
+        recommendedRange = `${minsToTimeFn(recStart)}-${minsToTimeFn(recEnd)}`;
+      }
+    }
+
+    const header = t37(
+      `📊 สรุปตารางและคำแนะนำอัจฉริยะจากข้อมูลในเครื่องของคุณ:`,
+      `📊 Smart Schedule Summary from Your Local Data:`
+    );
+    const freeLine = t37(`• เวลาว่างวันนี้: ${freeStr}`, `• Free slots today: ${freeStr}`);
+    const taskHeader = t37(`• งานค้างที่ต้องเคลียร์ (${pendingList.length} รายการ):`, `• Pending tasks (${pendingList.length}):`);
+    const recLine = recommendedRange
+      ? t37(
+          `💡 ช่วงเวลาแนะนำสำหรับอ่านหนังสือ/เคลียร์งาน: ${recommendedRange}`,
+          `💡 Recommended study/focus block: ${recommendedRange}`
+        )
+      : t37(
+          `💡 วันนี้ตารางค่อนข้างแน่น แนะนำทบทวนสั้นๆ 15-20 นาทีก่อนนอนครับ`,
+          `💡 Today's schedule is packed—try a quick 15–20 min review before bed.`
+        );
+
+    void questionText;
+    return {
+      text: `${header}\n${freeLine}\n${taskHeader}\n${pendingStr}\n\n${recLine}`,
+      recommendedRange
+    };
+  }
+
+  /* --- ห่อหุ้ม window.sendChat ให้ใช้คีย์กลางอัตโนมัติ + โหมดวิเคราะห์ในเครื่องเมื่อไม่มีคีย์ --- */
+  const _origSendChat37 = window.sendChat;
+  window.sendChat = async function(e) {
+    if (typeof currentUser === 'undefined' || !currentUser) {
+      if (typeof _origSendChat37 === 'function') return _origSendChat37.apply(this, arguments);
+      return;
+    }
+    if (!currentUser.settings) currentUser.settings = {};
+
+    const input = document.getElementById('chatInput');
+    const previewQ = (input?.value || '').trim();
+    if (!previewQ) return;
+
+    const existingUserKey = String(currentUser.settings.apiKey || '').trim();
+    const resolvedKey = await resolveBestAvailableApiKey37();
+
+    if (resolvedKey && typeof _origSendChat37 === 'function') {
+      const injectedTemp = !existingUserKey;
+      if (injectedTemp) {
+        currentUser.settings.apiKey = resolvedKey;
+      }
+      try {
+        return await _origSendChat37.apply(this, arguments);
+      } finally {
+        if (injectedTemp) {
+          currentUser.settings.apiKey = '';
+        }
+      }
+    }
+
+    // กรณี Firebase ยังไม่ได้ตั้งคีย์กลาง และผู้ใช้ไม่มีคีย์: วิเคราะห์จากข้อมูลในเครื่องทันทีโดยไม่ไล่ให้ไปใส่ API Key
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    input.value = '';
+
+    const box = document.getElementById('chatMsgs');
+    if (!box) return;
+
+    const userBubble = document.createElement('div');
+    userBubble.className = 'msg-user';
+    userBubble.textContent = previewQ;
+    box.appendChild(userBubble);
+
+    const advice = buildOfflineScheduleAdvice37(previewQ);
+    const aiBubble = document.createElement('div');
+    aiBubble.className = 'msg-ai';
+    aiBubble.style.whiteSpace = 'pre-line';
+    aiBubble.textContent = advice.text;
+
+    if (advice.recommendedRange) {
+      const [st, en] = advice.recommendedRange.split('-');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-primary btn-sm';
+      btn.style.cssText = 'display:block; margin-top:8px;';
+      btn.textContent = t37(
+        `+ ลงตารางอ่านหนังสือวันนี้ (${st}-${en})`,
+        `+ Schedule Study Today (${st}-${en})`
+      );
+      btn.onclick = () => {
+        const minsFn = typeof window.timeToMins === 'function' ? window.timeToMins : () => 0;
+        const hrs = Math.max(0.5, Number(((minsFn(en) - minsFn(st)) / 60).toFixed(1)));
+        currentUser.items.push({
+          id: 'ai_' + Date.now(),
+          type: 'reading',
+          name: t37('อ่านหนังสือ (AI จัดให้)', 'Reading (AI Scheduled)'),
+          date: typeof window.todayStr === 'function' ? window.todayStr() : '',
+          start: st,
+          end: en,
+          hours: hrs,
+          done: false
+        });
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+        if (typeof window.renderAll === 'function') window.renderAll();
+        btn.textContent = t37('✓ ลงตารางเรียบร้อย', '✓ Added to Schedule');
+        btn.disabled = true;
+      };
+      aiBubble.appendChild(btn);
+    }
+
+    box.appendChild(aiBubble);
+    box.scrollTop = box.scrollHeight;
+  };
+
+  /* --- 3. ระบบตรวจรูปหลักฐานเควสประจำวันแบบไร้ Key 2 ชั้น (Keyless 2-Layer Photo Audit) --- */
+  function loadExternalScript37(src) {
+    return new Promise((resolve, reject) => {
+      const existing = Array.from(document.scripts).find((s) => s.src === src);
+      if (existing) {
+        if (existing.dataset.loaded === '1') return resolve();
+        existing.addEventListener('load', () => resolve(), { once: true });
+        existing.addEventListener('error', () => reject(new Error('Script load failed: ' + src)), { once: true });
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = src;
+      script.async = true;
+      script.crossOrigin = 'anonymous';
+      script.onload = () => {
+        script.dataset.loaded = '1';
+        resolve();
+      };
+      script.onerror = () => reject(new Error('Script load failed: ' + src));
+      document.head.appendChild(script);
+    });
+  }
+
+  async function ensureCocoSsdModel37() {
+    if (_cocoModelPromise) return _cocoModelPromise;
+    _cocoModelPromise = (async () => {
+      if (!window.tf) {
+        await loadExternalScript37(TFJS_CDN_URL);
+      }
+      if (!window.cocoSsd) {
+        await loadExternalScript37(COCO_SSD_CDN_URL);
+      }
+      if (!window.cocoSsd || typeof window.cocoSsd.load !== 'function') {
+        throw new Error('COCO-SSD unavailable');
+      }
+      return await window.cocoSsd.load();
+    })().catch((err) => {
+      _cocoModelPromise = null;
+      throw err;
+    });
+    return _cocoModelPromise;
+  }
+
+  function decodeDataUrlToImage37(dataUrl) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Invalid image data'));
+      img.src = dataUrl;
+    });
+  }
+
+  /* ชั้นที่ 1: Canvas Pixel & Brightness Check */
+  function runLayer1PixelBrightnessCheck37(img) {
+    const canvas = document.createElement('canvas');
+    const w = 160;
+    const h = 160;
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+
+    // ตัดแถบ Stamp ด้านล่างสุด 15% ออก เพื่อไม่ให้ตัวหนังสือสีเขียวหลอกค่าความสว่าง/ความแปรปรวน
+    const analyzeH = Math.max(1, Math.floor(h * 0.85));
+    const { data } = ctx.getImageData(0, 0, w, analyzeH);
+    const totalPixels = w * analyzeH;
+
+    let sumLum = 0;
+    let sumLumSq = 0;
+    let sumR = 0, sumG = 0, sumB = 0;
+    let sumRSq = 0, sumGSq = 0, sumBSq = 0;
+
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+
+      sumLum += lum;
+      sumLumSq += lum * lum;
+      sumR += r; sumG += g; sumB += b;
+      sumRSq += r * r; sumGSq += g * g; sumBSq += b * b;
+    }
+
+    canvas.width = 0;
+    canvas.height = 0;
+
+    const meanLum = sumLum / totalPixels;
+    const varLum = Math.max(0, sumLumSq / totalPixels - meanLum * meanLum);
+    const stdLum = Math.sqrt(varLum);
+
+    const stdR = Math.sqrt(Math.max(0, sumRSq / totalPixels - (sumR / totalPixels) ** 2));
+    const stdG = Math.sqrt(Math.max(0, sumGSq / totalPixels - (sumG / totalPixels) ** 2));
+    const stdB = Math.sqrt(Math.max(0, sumBSq / totalPixels - (sumB / totalPixels) ** 2));
+    const avgColorStd = (stdR + stdG + stdB) / 3;
+
+    // ภาพมืดสนิท (เช่น เอามือปิดกล้องถ่าย)
+    if (meanLum < 22) {
+      return {
+        passed: false,
+        reason: t37(
+          'ภาพมืดสนิทเกินไป (เหมือนเอามือปิดกล้องหรือถ่ายในที่มืด) กรุณาถ่ายรูปหลักฐานให้เห็นวัตถุชัดเจนครับ',
+          'Image is too dark (camera covered or pitch black). Please take a clear photo of your proof.'
+        )
+      };
+    }
+
+    // ภาพสีพื้นเรียบๆ ไม่มีรายละเอียด (เช่น ถ่ายผนังเรียบ เพดาน หรือกระดาษเปล่า)
+    if (stdLum < 10 && avgColorStd < 10) {
+      return {
+        passed: false,
+        reason: t37(
+          'ตรวจพบภาพสีพื้นเรียบๆ ไม่มีรายละเอียดของงานหรือวัตถุ กรุณาถ่ายรูปหลักฐานจริงครับ',
+          'Flat/blank image detected with no object details. Please capture real task proof.'
+        )
+      };
+    }
+
+    return { passed: true };
+  }
+
+  /* ชั้นที่ 2: Browser AI Object Detection ด้วย TensorFlow.js COCO-SSD */
+  async function runLayer2CocoSsdCheck37(img) {
+    try {
+      const model = await ensureCocoSsdModel37();
+      const predictions = await model.detect(img);
+      const confident = (predictions || []).filter((p) => (p.score || 0) >= 0.42);
+      const classes = confident.map((p) => String(p.class || '').toLowerCase());
+
+      const hasPerson = classes.includes('person');
+      const hasTaskObject = classes.some((cls) => ALLOWED_QUEST_OBJECTS.has(cls));
+
+      // หาก AI ตรวจพบเฉพาะ person (ถ่ายเซลฟี่หน้าคนเปล่าๆ) โดยไม่พบวัตถุที่เกี่ยวข้องกับภารกิจ -> บล็อกทันที
+      if (hasPerson && !hasTaskObject) {
+        return {
+          passed: false,
+          reason: t37(
+            'ตรวจพบภาพเซลฟี่หรือภาพไม่ตรงกับภารกิจ กรุณาถ่ายรูปหลักฐานจริง (เช่น สมุดจด หนังสือ โต๊ะอ่านหนังสือ หรือขวดน้ำ)',
+            'Selfie or unrelated photo detected. Please capture real task proof (e.g. notebook, book, study desk, or water bottle).'
+          )
+        };
+      }
+
+      return { passed: true, detected: classes };
+    } catch (err) {
+      // หากเครือข่ายบล็อก CDN หรือโหลดโมเดลไม่ทัน ไม่ให้แอปค้าง (ผ่านด่านชั้นที่ 1 แล้วให้ไปต่อได้)
+      return { passed: true, skipped: true };
+    }
+  }
+
+  async function runKeylessTwoLayerPhotoAudit37(photoDataUrl) {
+    const img = await decodeDataUrlToImage37(photoDataUrl);
+    try {
+      const layer1 = runLayer1PixelBrightnessCheck37(img);
+      if (!layer1.passed) {
+        return layer1;
+      }
+      const layer2 = await runLayer2CocoSsdCheck37(img);
+      if (!layer2.passed) {
+        return layer2;
+      }
+      return { passed: true };
+    } finally {
+      img.src = '';
+    }
+  }
+
+  /* --- ห่อหุ้ม completeTodayDailyQuest ร่วมกับส่วนที่ 22 & ส่วนที่ 36 --- */
+  const _prevCompleteTodayDailyQuest37 = window.completeTodayDailyQuest;
+  window.completeTodayDailyQuest = async function() {
+    if (_isAuditingQuest37) return;
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.dailyQuest) {
+      if (typeof _prevCompleteTodayDailyQuest37 === 'function') {
+        return _prevCompleteTodayDailyQuest37.apply(this, arguments);
+      }
+      return;
+    }
+
+    const q = currentUser.dailyQuest;
+    if (q.status !== 'accepted' || q.completed) return;
+
+    const summaryEl = document.getElementById('dqProofSummaryInput');
+    const summaryText = (summaryEl?.value || '').trim();
+    if (summaryText.length < 15) {
+      if (typeof _prevCompleteTodayDailyQuest37 === 'function') {
+        return _prevCompleteTodayDailyQuest37.apply(this, arguments);
+      }
+      return;
+    }
+
+    const origCaptureFn = window.captureLivePhotoWithStamp;
+    if (typeof origCaptureFn !== 'function') {
+      if (typeof _prevCompleteTodayDailyQuest37 === 'function') {
+        return _prevCompleteTodayDailyQuest37.apply(this, arguments);
+      }
+      return;
+    }
+
+    if (!currentUser.settings) currentUser.settings = {};
+    const hadOwnKey = Boolean(String(currentUser.settings.apiKey || '').trim());
+    const centralKey = hadOwnKey ? '' : await resolveBestAvailableApiKey37();
+
+    _isAuditingQuest37 = true;
+    const btn = document.getElementById('dqSubmitProofBtn');
+    const origBtnText = btn ? btn.textContent : '';
+
+    // ใส่คีย์กลางให้ชั่วคราวก่อนเรียกส่วนที่ 36 เพื่อให้ด่าน Gemini Vision ในส่วนที่ 36 ทำงานได้ทันทีสำหรับทุกคน
+    if (!hadOwnKey && centralKey) {
+      currentUser.settings.apiKey = centralKey;
+    }
+
+    // ห่อหุ้ม captureLivePhotoWithStamp ชั่วคราวระหว่างกดส่งรูปเควส เพื่อรันด่านตรวจ 2 ชั้นในเบราว์เซอร์ทันทีหลังถ่ายรูป
+    window.captureLivePhotoWithStamp = async function(labelText) {
+      const photoUrl = await origCaptureFn.apply(this, arguments);
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = t37(
+          '🔍 AI กำลังตรวจสอบภาพหลักฐาน 2 ชั้น...',
+          '🔍 Running 2-Layer AI Photo Audit...'
+        );
+      }
+      const auditResult = await runKeylessTwoLayerPhotoAudit37(photoUrl);
+      if (!auditResult.passed) {
+        throw new Error(auditResult.reason);
+      }
+      return photoUrl;
+    };
+
+    try {
+      if (typeof _prevCompleteTodayDailyQuest37 === 'function') {
+        return await _prevCompleteTodayDailyQuest37.apply(this, arguments);
+      }
+    } finally {
+      window.captureLivePhotoWithStamp = origCaptureFn;
+      if (!hadOwnKey && centralKey) {
+        currentUser.settings.apiKey = '';
+      }
+      if (btn && !q.completed) {
+        btn.disabled = false;
+        if (origBtnText) btn.textContent = origBtnText;
+      }
+      _isAuditingQuest37 = false;
+    }
+  };
+
+  /* --- เตรียมดึงคีย์กลางล่วงหน้าแบบเงียบๆ และซ่อนช่อง API Key ทันที --- */
+  startSettingsObserver37();
+  setTimeout(() => {
+    fetchCentralAiKeys37(false).catch(() => {});
+  }, 800);
+})();
