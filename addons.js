@@ -20575,3 +20575,292 @@ window.addEventListener('submit', function(e) {
     }
   };
 })();
+/* === 48. HOTFIX CORS & FETCH FOR OMNI-AI ASSISTANT (NO CUSTOM HEADERS) === */
+(function patchOmniAiFetchCorsSafe() {
+  const PRIMARY_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+  const REQUEST_TIMEOUT_MS = 28000;
+  const MAX_LOCAL_HISTORY = 12;
+  const DAY_NAMES_TH = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+
+  let _cachedKey = '';
+  let _cachedKeyTs = 0;
+  let _history = [];
+  let _lastUid = null;
+  let _busy = false;
+
+  function safeTodayStr() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    return [
+      d.getFullYear(),
+      String(d.getMonth() + 1).padStart(2, '0'),
+      String(d.getDate()).padStart(2, '0')
+    ].join('-');
+  }
+
+  function safeMinsToTime(mins) {
+    if (typeof window.minsToTime === 'function') return window.minsToTime(mins);
+    const total = Math.max(0, Math.round(Number(mins) || 0));
+    return [
+      String(Math.floor(total / 60)).padStart(2, '0'),
+      String(total % 60).padStart(2, '0')
+    ].join(':');
+  }
+
+  function safeTimeToMins(t) {
+    if (typeof window.timeToMins === 'function') return window.timeToMins(t);
+    const p = String(t || '0:0').split(':').map(Number);
+    return (p[0] || 0) * 60 + (p[1] || 0);
+  }
+
+  function getFirebaseBaseUrl() {
+    if (typeof FIREBASE_DB_URL !== 'undefined' && FIREBASE_DB_URL) {
+      return String(FIREBASE_DB_URL).replace(/\/+$/, '');
+    }
+    return ['https:/', 'lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app'].join('/');
+  }
+
+  function buildGenerateUrl(modelName, apiKey) {
+    const base = ['https:/', 'generativelanguage.googleapis.com', 'v1beta', 'models', modelName + ':generateContent'].join('/');
+    return base + '?key=' + encodeURIComponent(apiKey);
+  }
+
+  async function fetchWithTimeout(url, options, ms) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), ms || REQUEST_TIMEOUT_MS) : null;
+    const opts = Object.assign({}, options || {});
+    if (controller) opts.signal = controller.signal;
+    return fetch(url, opts).finally(() => { if (timer) clearTimeout(timer); });
+  }
+
+  async function resolveApiKey() {
+    const now = Date.now();
+    if (_cachedKey && (now - _cachedKeyTs) < 60000) return _cachedKey;
+
+    try {
+      const fbUrl = [getFirebaseBaseUrl(), 'systemConfig', 'geminiApiKey.json'].join('/');
+      const res = await fetchWithTimeout(fbUrl, { method: 'GET', cache: 'no-store' }, 9000);
+      if (res && res.ok) {
+        const raw = await res.json();
+        const key = typeof raw === 'string'
+          ? raw.trim()
+          : String((raw && (raw.apiKey || raw.key || raw.value || raw.geminiApiKey)) || '').trim();
+        if (key) {
+          _cachedKey = key;
+          _cachedKeyTs = now;
+          return key;
+        }
+      }
+    } catch (e) {}
+
+    if (typeof currentUser !== 'undefined' && currentUser && currentUser.settings && currentUser.settings.apiKey) {
+      const k = String(currentUser.settings.apiKey).trim();
+      if (k) return k;
+    }
+    return '';
+  }
+
+  function computeFreeSlotsText(todayDateStr) {
+    if (typeof window.getFreeSlotsForDate === 'function') {
+      try {
+        const slots = window.getFreeSlotsForDate(todayDateStr) || [];
+        return slots.length
+          ? slots.map(p => [safeMinsToTime(p[0]), safeMinsToTime(p[1])].join('-')).join(', ')
+          : 'ไม่มีเวลาว่าง';
+      } catch (e) {}
+    }
+    const dow = new Date().getDay();
+    const items = (typeof currentUser !== 'undefined' && Array.isArray(currentUser?.items)) ? currentUser.items : [];
+    const busy = items
+      .filter(it => it && !it.done && (it.type === 'class' ? Number(it.day) === dow : it.date === todayDateStr))
+      .map(it => [safeTimeToMins(it.start), safeTimeToMins(it.end)])
+      .filter(p => p[1] > p[0])
+      .sort((a, b) => a[0] - b[0]);
+
+    let cur = 360;
+    const out = [];
+    for (let i = 0; i < busy.length; i++) {
+      if (busy[i][0] > cur) out.push([safeMinsToTime(cur), safeMinsToTime(busy[i][0])].join('-'));
+      cur = Math.max(cur, busy[i][1]);
+    }
+    if (cur < 1380) out.push([safeMinsToTime(cur), safeMinsToTime(1380)].join('-'));
+    return out.length ? out.join(', ') : 'ไม่มีเวลาว่าง';
+  }
+
+  function buildSystemPrompt() {
+    const u = (typeof currentUser !== 'undefined' && currentUser) ? currentUser : {};
+    const today = safeTodayStr();
+    const dow = new Date().getDay();
+    const items = Array.isArray(u.items) ? u.items : [];
+
+    const classes = items.filter(it => it && it.type === 'class').map(c => {
+      const left = Math.max(0, Number(c.maxAbs ?? 3) - Number(c.absentCount || 0));
+      return (c.code ? '[' + c.code + '] ' : '') + c.name +
+        ' (วัน' + (DAY_NAMES_TH[Number(c.day)] || c.day) + ' ' + c.start + '-' + c.end +
+        (c.room ? ', ห้อง ' + c.room : '') + (c.sec ? ', Sec ' + c.sec : '') +
+        ', เหลือโควตาขาด ' + left + ' ครั้ง)';
+    }).join(' | ') || 'ไม่มี';
+
+    const makeups = items.filter(it => it && it.type === 'makeup').map(m =>
+      (m.code ? '[' + m.code + '] ' : '') + m.name + ' (' + (m.date || '-') + ' ' + m.start + '-' + m.end + (m.done ? ', เข้าเรียนแล้ว' : ', ยังไม่เข้าเรียน') + ')'
+    ).join(' | ') || 'ไม่มี';
+
+    const pending = items.filter(it => it && it.type !== 'class' && it.type !== 'makeup' && !it.done).map(t =>
+      '[' + (t.type || 'task') + '] ' + t.name + ' (' + (t.date || today) + ' ' + t.start + '-' + t.end + (t.detail ? ' - ' + t.detail : '') + ')'
+    ).join(' | ') || 'ไม่มี';
+
+    const dq = (u.dailyQuest && u.dailyQuest.date === today)
+      ? ('[' + String(u.dailyQuest.tier || 'easy').toUpperCase() + '] ' + (u.dailyQuest.thTitle || u.dailyQuest.title || '') + ' (' + u.dailyQuest.status + ')')
+      : 'ยังไม่ได้รับเควสวันนี้';
+
+    return [
+      'คุณคือ LifeFlow Omni-AI เพื่อนคู่คิดและผู้ช่วยส่วนตัวในแอป LifeFlow ตอบเป็นกันเอง สนุก เข้าใจง่าย กระชับ',
+      'กฎสำคัญ: ห้ามยัดเยียดเวลาอ่านหนังสือหรือตารางเวลาหากผู้ใช้แค่ทักทายหรือคุยเล่น แต่ถ้าผู้ใช้ขอให้ช่วยจัดเวลาอ่านหนังสือ ให้เลือกจากช่วงเวลาว่างวันนี้และระบุรูปแบบ HH:MM-HH:MM เสมอ',
+      '=== ข้อมูลผู้ใช้ปัจจุบัน ===',
+      '• วันเวลา: วัน' + (DAY_NAMES_TH[dow] || '') + 'ที่ ' + today,
+      '• ผู้ใช้: ' + (u.name || u.id || 'ผู้ใช้งาน') + ' | Points: ' + (u.points || 0) + ' | HP: ' + (u.hp ?? 100) + '% | Lv.' + (u.rpgLevel || Math.max(1, Math.floor((u.points || 0) / 20) + 1)),
+      '• วิชาเรียน & โควตาขาด: ' + classes,
+      '• คาบชดเชย: ' + makeups,
+      '• งานค้าง: ' + pending,
+      '• เวลาว่างวันนี้: ' + computeFreeSlotsText(today),
+      '• Daily Quest: ' + dq
+    ].join('\n');
+  }
+
+  async function requestGeminiCorsSafe(apiKey, userMsg, sysPrompt) {
+    const contents = _history.slice(-10).map(m => ({
+      role: m.role === 'model' ? 'model' : 'user',
+      parts: [{ text: m.text }]
+    }));
+    contents.push({ role: 'user', parts: [{ text: userMsg }] });
+
+    let lastErr = null;
+    for (let i = 0; i < PRIMARY_MODELS.length; i++) {
+      const model = PRIMARY_MODELS[i];
+      try {
+        // ใช้ ?key= และไม่ใส่ custom headers เพื่อเลี่ยง CORS Preflight 100%
+        const res = await fetchWithTimeout(
+          buildGenerateUrl(model, apiKey),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: sysPrompt }] },
+              contents: contents
+            })
+          },
+          REQUEST_TIMEOUT_MS
+        );
+
+        const data = await res.json();
+        if (!res.ok) {
+          lastErr = new Error((data && data.error && data.error.message) || ('HTTP ' + res.status));
+          continue;
+        }
+
+        const text = data?.candidates?.[0]?.content?.parts
+          ?.map(p => (p && p.text) ? p.text : '')
+          .join('')
+          .trim();
+
+        if (text) return text;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr || new Error('เชื่อมต่อ API ไม่สำเร็จ');
+  }
+
+  function appendScheduleBtnIfAny(el, text) {
+    const m = String(text || '').match(/\b([01]\d|2[0-3]):([0-5]\d)\s*-\s*([01]\d|2[0-3]):([0-5]\d)\b/);
+    if (!m) return;
+    const st = [m[1], m[2]].join(':');
+    const en = [m[3], m[4]].join(':');
+    const sMin = safeTimeToMins(st);
+    const eMin = safeTimeToMins(en);
+    if (eMin <= sMin) return;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary btn-sm';
+    btn.style.cssText = 'display:block;margin-top:8px;';
+    btn.textContent = '+ ลงตารางอ่านหนังสือวันนี้ (' + st + '-' + en + ')';
+    btn.onclick = function() {
+      if (typeof currentUser === 'undefined' || !currentUser) return;
+      if (!Array.isArray(currentUser.items)) currentUser.items = [];
+      currentUser.items.push({
+        id: 'ai_' + Date.now(),
+        type: 'reading',
+        name: 'อ่านหนังสือ (AI แนะนำ)',
+        date: safeTodayStr(),
+        start: st,
+        end: en,
+        hours: Math.max(0.5, Number(((eMin - sMin) / 60).toFixed(1))),
+        done: false
+      });
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+      btn.textContent = '✓ ลงตารางเรียบร้อย';
+      btn.disabled = true;
+    };
+    el.appendChild(btn);
+  }
+
+  window.sendChat = async function(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    if (_busy) return;
+
+    const input = document.getElementById('chatInput');
+    const box = document.getElementById('chatMsgs');
+    if (!input || !box) return;
+
+    const q = input.value.trim();
+    if (!q) return;
+    input.value = '';
+
+    const uid = (typeof currentUser !== 'undefined' && currentUser && currentUser.id) ? String(currentUser.id) : 'guest';
+    if (_lastUid !== uid) {
+      _lastUid = uid;
+      _history = [];
+    }
+
+    const uDiv = document.createElement('div');
+    uDiv.className = 'msg-user';
+    uDiv.textContent = q;
+    box.appendChild(uDiv);
+
+    const aiDiv = document.createElement('div');
+    aiDiv.className = 'msg-ai';
+    aiDiv.textContent = 'กำลังคิดคำตอบ...';
+    box.appendChild(aiDiv);
+    box.scrollTop = box.scrollHeight;
+
+    _busy = true;
+    try {
+      const apiKey = await resolveApiKey();
+      if (!apiKey) {
+        aiDiv.textContent = 'ยังไม่ได้ตั้งค่า Gemini API Key ในระบบ (systemConfig/geminiApiKey หรือหน้าตั้งค่า)';
+        return;
+      }
+
+      const reply = await requestGeminiCorsSafe(apiKey, q, buildSystemPrompt());
+      _history.push({ role: 'user', text: q });
+      _history.push({ role: 'model', text: reply });
+      if (_history.length > MAX_LOCAL_HISTORY) _history = _history.slice(-MAX_LOCAL_HISTORY);
+
+      aiDiv.textContent = reply;
+      appendScheduleBtnIfAny(aiDiv, reply);
+    } catch (err) {
+      const u = (typeof currentUser !== 'undefined' && currentUser) ? currentUser : {};
+      const free = computeFreeSlotsText(safeTodayStr());
+      aiDiv.textContent =
+        'เชื่อมต่อ AI ไม่สำเร็จชั่วคราว:\n' +
+        '• แต้มสะสม: ' + (u.points || 0) + ' pts | HP: ' + (u.hp ?? 100) + '%\n' +
+        '• เวลาว่างวันนี้: ' + free + '\n\n' +
+        '(สาเหตุ: ' + (err && err.message ? err.message : 'Network/CORS error') + ')';
+    } finally {
+      _busy = false;
+      box.scrollTop = box.scrollHeight;
+    }
+  };
+})();
