@@ -22063,3 +22063,243 @@ window.addEventListener('submit', function(e) {
     }
   };
 })();
+/* === 52. OPENROUTER AUTH HEADER & KEY SANITIZER FIX === */
+(function initOpenRouterAuthFix52() {
+  const FB_KEY_URL_52 = [
+    'https:/',
+    'lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app',
+    'systemConfig',
+    'geminiApiKey.json'
+  ].join('/');
+
+  const DAY_NAMES_52 = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+  let _history52 = [];
+  let _lastUid52 = null;
+  let _busy52 = false;
+
+  function cleanApiKey52(rawVal) {
+    if (!rawVal) return '';
+    let str = '';
+    if (typeof rawVal === 'string') {
+      str = rawVal;
+    } else if (typeof rawVal === 'object') {
+      str = String(rawVal.apiKey || rawVal.key || rawVal.value || rawVal.geminiApiKey || '');
+    }
+    // ตัดช่องว่าง บรรทัดใหม่ และเครื่องหมายฟันหนู "..." หรือ '...' ออกทั้งหมด
+    return str.replace(/[\r\n\t"']/g, '').trim();
+  }
+
+  function safeToday52() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
+  }
+
+  function safeMinsToTime52(m) {
+    if (typeof window.minsToTime === 'function') return window.minsToTime(m);
+    const t = Math.max(0, Math.round(Number(m) || 0));
+    return [String(Math.floor(t / 60)).padStart(2, '0'), String(t % 60).padStart(2, '0')].join(':');
+  }
+
+  function safeTimeToMins52(str) {
+    if (typeof window.timeToMins === 'function') return window.timeToMins(str);
+    const p = String(str || '0:0').split(':').map(Number);
+    return (p[0] || 0) * 60 + (p[1] || 0);
+  }
+
+  async function resolveKey52() {
+    try {
+      const res = await fetch(FB_KEY_URL_52, { method: 'GET', cache: 'no-store' });
+      if (res.ok) {
+        const raw = await res.json();
+        const k = cleanApiKey52(raw);
+        if (k) return k;
+      }
+    } catch (e) {}
+
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.apiKey) {
+      return cleanApiKey52(currentUser.settings.apiKey);
+    }
+    return '';
+  }
+
+  function getFreeSlots52(today) {
+    if (typeof window.getFreeSlotsForDate === 'function') {
+      try {
+        const s = window.getFreeSlotsForDate(today) || [];
+        return s.length ? s.map(p => [safeMinsToTime52(p[0]), safeMinsToTime52(p[1])].join('-')).join(', ') : 'ไม่มีเวลาว่าง';
+      } catch (e) {}
+    }
+    return '06:00-23:00';
+  }
+
+  function buildSystemPrompt52() {
+    const u = (typeof currentUser !== 'undefined' && currentUser) ? currentUser : {};
+    const today = safeToday52();
+    const dow = new Date().getDay();
+    const items = Array.isArray(u.items) ? u.items : [];
+
+    const classes = items.filter(i => i && i.type === 'class').map(c => {
+      const left = Math.max(0, Number(c.maxAbs ?? 3) - Number(c.absentCount || 0));
+      return (c.code ? '[' + c.code + '] ' : '') + c.name +
+        ' (วัน' + (DAY_NAMES_52[Number(c.day)] || c.day) + ' ' + c.start + '-' + c.end +
+        (c.room ? ', ห้อง ' + c.room : '') + (c.sec ? ', Sec ' + c.sec : '') +
+        ', เหลือโควตาขาด ' + left + ' ครั้ง)';
+    }).join(' | ') || 'ไม่มี';
+
+    const makeups = items.filter(i => i && i.type === 'makeup').map(m =>
+      (m.code ? '[' + m.code + '] ' : '') + m.name + ' (' + (m.date || '-') + ' ' + m.start + '-' + m.end + ')'
+    ).join(' | ') || 'ไม่มี';
+
+    const pending = items.filter(i => i && i.type !== 'class' && i.type !== 'makeup' && !i.done).map(t =>
+      '[' + (t.type || 'task') + '] ' + t.name + ' (' + (t.date || today) + ' ' + t.start + '-' + t.end + ')'
+    ).join(' | ') || 'ไม่มี';
+
+    const dq = (u.dailyQuest && u.dailyQuest.date === today)
+      ? ('[' + String(u.dailyQuest.tier || 'easy').toUpperCase() + '] ' + (u.dailyQuest.thTitle || u.dailyQuest.title || '') + ' (' + u.dailyQuest.status + ')')
+      : 'ยังไม่ได้รับเควสวันนี้';
+
+    return [
+      'คุณคือ LifeFlow AI เพื่อนคู่คิดและผู้ช่วยส่วนตัวในแอป LifeFlow ตอบเป็นกันเอง สนุก เข้าใจง่าย กระชับ',
+      'กฎสำคัญ: ห้ามยัดเยียดเวลาอ่านหนังสือหรือตารางเวลาหากผู้ใช้แค่ทักทายหรือคุยเล่น แต่ถ้าผู้ใช้ขอให้ช่วยจัดเวลาอ่านหนังสือ ให้เลือกจากช่วงเวลาว่างวันนี้และระบุรูปแบบ HH:MM-HH:MM เสมอ',
+      '=== ข้อมูลผู้ใช้ปัจจุบัน ===',
+      '• วันเวลา: วัน' + (DAY_NAMES_52[dow] || '') + 'ที่ ' + today,
+      '• ผู้ใช้: ' + (u.name || u.id || 'ผู้ใช้งาน') + ' | Points: ' + (u.points || 0) + ' | HP: ' + (u.hp ?? 100) + '%',
+      '• วิชาเรียน & โควตาขาด: ' + classes,
+      '• คาบชดเชย: ' + makeups,
+      '• งานค้าง: ' + pending,
+      '• เวลาว่างวันนี้: ' + getFreeSlots52(today),
+      '• Daily Quest: ' + dq
+    ].join('\n');
+  }
+
+  async function callOpenRouter52(apiKey, userMsg, sysPrompt) {
+    const orUrl = ['https:/', 'openrouter.ai', 'api', 'v1', 'chat', 'completions'].join('/');
+    const freeModels = [
+      'openrouter/free',
+      'google/gemma-4-26b-a4b-it:free',
+      'google/gemma-4-31b-it:free',
+      'nvidia/nemotron-3.5-lightning:free'
+    ];
+
+    const msgs = [{ role: 'system', content: sysPrompt }]
+      .concat(_history52.slice(-10).map(m => ({ role: m.role === 'model' ? 'assistant' : 'user', content: m.text })))
+      .concat([{ role: 'user', content: userMsg }]);
+
+    const authValue = 'Bearer ' + apiKey;
+    const reqHeaders = new Headers();
+    reqHeaders.append('Content-Type', 'application/json');
+    reqHeaders.append('Authorization', authValue);
+    reqHeaders.append('HTTP-Referer', window.location.origin || 'https://lifeflow.app');
+    reqHeaders.append('X-Title', 'LifeFlow AI Assistant');
+
+    let lastErr = null;
+    for (let i = 0; i < freeModels.length; i++) {
+      const modelId = freeModels[i];
+      try {
+        const res = await fetch(orUrl, {
+          method: 'POST',
+          headers: reqHeaders,
+          body: JSON.stringify({ model: modelId, messages: msgs })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          lastErr = new Error((data?.error?.message || ('OpenRouter HTTP ' + res.status)) + ' [keyLen:' + apiKey.length + ']');
+          continue;
+        }
+        const reply = data?.choices?.[0]?.message?.content?.trim();
+        if (reply) return reply;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error('เชื่อมต่อ OpenRouter ไม่สำเร็จ');
+  }
+
+  function appendScheduleBtn52(el, text) {
+    const m = String(text || '').match(/\b([01]\d|2[0-3]):([0-5]\d)\s*-\s*([01]\d|2[0-3]):([0-5]\d)\b/);
+    if (!m) return;
+    const st = [m[1], m[2]].join(':');
+    const en = [m[3], m[4]].join(':');
+    const sMin = safeTimeToMins52(st);
+    const eMin = safeTimeToMins52(en);
+    if (eMin <= sMin) return;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary btn-sm';
+    btn.style.cssText = 'display:block;margin-top:8px;';
+    btn.textContent = '+ ลงตารางอ่านหนังสือวันนี้ (' + st + '-' + en + ')';
+    btn.onclick = function() {
+      if (typeof currentUser === 'undefined' || !currentUser) return;
+      if (!Array.isArray(currentUser.items)) currentUser.items = [];
+      currentUser.items.push({
+        id: 'ai_' + Date.now(),
+        type: 'reading',
+        name: 'อ่านหนังสือ (AI แนะนำ)',
+        date: safeToday52(),
+        start: st,
+        end: en,
+        hours: Math.max(0.5, Number(((eMin - sMin) / 60).toFixed(1))),
+        done: false
+      });
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+      btn.textContent = '✓ ลงตารางเรียบร้อย';
+      btn.disabled = true;
+    };
+    el.appendChild(btn);
+  }
+
+  window.sendChat = async function(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    if (_busy52) return;
+
+    const input = document.getElementById('chatInput');
+    const box = document.getElementById('chatMsgs');
+    if (!input || !box) return;
+
+    const q = input.value.trim();
+    if (!q) return;
+    input.value = '';
+
+    const uid = (typeof currentUser !== 'undefined' && currentUser?.id) ? String(currentUser.id) : 'guest';
+    if (_lastUid52 !== uid) {
+      _lastUid52 = uid;
+      _history52 = [];
+    }
+
+    const uDiv = document.createElement('div');
+    uDiv.className = 'msg-user';
+    uDiv.textContent = q;
+    box.appendChild(uDiv);
+
+    const aiDiv = document.createElement('div');
+    aiDiv.className = 'msg-ai';
+    aiDiv.textContent = 'กำลังคิดคำตอบ...';
+    box.appendChild(aiDiv);
+    box.scrollTop = box.scrollHeight;
+
+    _busy52 = true;
+    try {
+      const apiKey = await resolveKey52();
+      if (!apiKey) {
+        aiDiv.textContent = 'ไม่พบ API Key ใน Firebase (systemConfig/geminiApiKey) กรุณาตรวจสอบว่าใส่ค่าคีย์ไว้ใน Firebase แล้ว';
+        return;
+      }
+
+      const reply = await callOpenRouter52(apiKey, q, buildSystemPrompt52());
+      _history52.push({ role: 'user', text: q });
+      _history52.push({ role: 'model', text: reply });
+      if (_history52.length > 12) _history52 = _history52.slice(-12);
+
+      aiDiv.textContent = reply;
+      appendScheduleBtn52(aiDiv, reply);
+    } catch (err) {
+      aiDiv.textContent = 'ไม่สามารถเชื่อมต่อ AI ได้: ' + (err?.message || 'เชื่อมต่อไม่สำเร็จ');
+    } finally {
+      _busy52 = false;
+      box.scrollTop = box.scrollHeight;
+    }
+  };
+})();
