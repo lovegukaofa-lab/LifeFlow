@@ -9050,3 +9050,367 @@ window.addEventListener('submit', function(e) {
     scheduleIdleBanter();
   }, 400);
 })();
+/* === 24.7 CLEAN AUTO BANTER, HEADER PARTNER NAME & SETTINGS INPUT (NON-DESTRUCTIVE APPEND) === */
+(function initRpgPartnerAutoAndSettings24_7() {
+  const STYLE_ID = 'lf-rpg-partner-24-7-style';
+  const SETTINGS_CARD_ID = 'lf-rpg-partner-settings-card-24-7';
+  const BUBBLE_ID = 'lf-rpg-speech-bubble-24-6';
+
+  const AUTO_ROASTS = [
+    '{partner} เห็นแล้วนะเนี่ย ทำผิดกฎ/โดนหักแต้มอีกแล้วเหรอ หัดเกรงใจแต้มบ้างสิ!',
+    'แต้มร่วงอีกแล้วจ้า {partner} สงสัยต้องให้ทบทวนวินัยกันใหม่ยาวๆ แล้วมั้ง',
+    'โอ้โห พลาดอีกจนได้นะ {partner} สภาพแบบนี้จะรอดถึงสิ้นวันไหมเนี่ย',
+    'ทำผิดกฎซ้ำแบบนี้ {partner} คงส่ายหัวรอแล้วล่ะ รีบแก้ตัวด่วน!'
+  ];
+
+  const AUTO_CHEERS = [
+    'เยี่ยมเลย! ได้แต้มเพิ่มแล้ว เดี๋ยวเอาไปอวด {partner} ได้เลยนะเนี่ย',
+    'มาถูกทางแล้ว! แต้มขึ้นแบบนี้ {partner} ต้องภูมิใจแน่ๆ...มั้งนะ',
+    'เก่งเกินคาดแฮะ รักษามาตรฐานนี้ไว้ก่อน {partner} จะจับผิดทัน!',
+    'บวกแต้มเข้ากระเป๋าแล้วจ้า ฟอร์มดีแบบนี้ขอให้ยาวไปจนถึง {partner} ชม!'
+  ];
+
+  const AUTO_IDLE = [
+    'นั่งเฝ้าอยู่ตรงนี้นะ ไม่ได้เหม่อ...แค่กำลังคิดอยู่ว่า {partner} จะเข้ามาดูเมื่อไหร่',
+    'เปิดแอปค้างไว้แบบนี้ แปลว่าตั้งใจเรียน หรือแค่อยากคุยกับ {partner} กันแน่?',
+    'ระบบพร้อมทำงาน แต่คนถือเครื่องพร้อมหรือยัง เดี๋ยว {partner} มาตรวจการบ้านนะ',
+    'วันนี้อากาศดีเหมาะกับการไม่ทำผิดกฎนะ...ว่าแต่ {partner} กินอะไรหรือยัง?',
+    'ถ้าแต้มนิ่งนานเกินไป ระวัง {partner} จะหาว่าเราอู้งานนะ!'
+  ];
+
+  let lastPtsSnapshot = null;
+  let lastHpSnapshot = null;
+  let autoLoopTimer = null;
+  let lastAutoEventAt = 0;
+
+  function getUserObj() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) return currentUser;
+      if (window.currentUser) return window.currentUser;
+    } catch (e) {}
+    return null;
+  }
+
+  function getStoredPartnerName() {
+    const u = getUserObj();
+    if (u && typeof u.partnerName === 'string' && u.partnerName.trim()) {
+      return u.partnerName.trim();
+    }
+    try {
+      const uid = u && (u.id || u.uid || u.username || u.name);
+      const key = 'lf_partner_name_24_6_' + (uid ? String(uid) : 'default');
+      const saved = localStorage.getItem(key);
+      if (saved && saved.trim()) return saved.trim();
+    } catch (e) {}
+    return 'RPG PARTNER';
+  }
+
+  function savePartnerNameEverywhere(rawName) {
+    const clean = String(rawName || '').trim().slice(0, 24) || 'RPG PARTNER';
+    const u = getUserObj();
+    try {
+      const uid = u && (u.id || u.uid || u.username || u.name);
+      const key = 'lf_partner_name_24_6_' + (uid ? String(uid) : 'default');
+      localStorage.setItem(key, clean);
+    } catch (e) {}
+    if (u) {
+      u.partnerName = clean;
+      if (typeof window.saveCurrentUser === 'function') {
+        try { window.saveCurrentUser(); } catch (e) {}
+      }
+    }
+    replaceHeaderPartnerName();
+    syncSettingsInput();
+    triggerAutoSpeech('เปลี่ยนชื่อพาร์ทเนอร์เป็น "' + clean + '" เรียบร้อยแล้วนะ!', 'cheer', true);
+  }
+
+  function injectCleanCss() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      /* ซ่อนแถบปุ่มเทสต์เดิมจากหน้าหลัก 24.6 */
+      #lf-rpg-partner-bar-24-6 {
+        display: none !important;
+      }
+      /* จัดตำแหน่งกล่องคำพูดให้ลอยสวยๆ ในกล่องตัวละคร */
+      #${BUBBLE_ID} {
+        margin-top: 10px !important;
+        margin-bottom: 2px !important;
+        font-weight: 500;
+      }
+      /* กล่องตั้งชื่อพาร์ทเนอร์ในหน้าตั้งค่า */
+      #${SETTINGS_CARD_ID} {
+        margin-top: 12px;
+        margin-bottom: 12px;
+        padding: 12px;
+        border-radius: 12px;
+        background: rgba(15, 23, 42, 0.75);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        color: #f8fafc;
+      }
+      #${SETTINGS_CARD_ID} .lf-set-title-24-7 {
+        font-size: 13px;
+        font-weight: 700;
+        margin-bottom: 6px;
+        color: #93c5fd;
+      }
+      #${SETTINGS_CARD_ID} .lf-set-row-24-7 {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      #${SETTINGS_CARD_ID} .lf-set-inp-24-7 {
+        flex: 1;
+        min-width: 0;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: rgba(2, 6, 23, 0.75);
+        color: #ffffff;
+        font-size: 13px;
+      }
+      #${SETTINGS_CARD_ID} .lf-set-save-24-7 {
+        padding: 8px 14px;
+        border-radius: 8px;
+        border: none;
+        background: #2563eb;
+        color: #ffffff;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* 1. แทนที่คำว่า RPG PARTNER ในกล่องตัวละครด้วยชื่อพาร์ทเนอร์ */
+  function replaceHeaderPartnerName() {
+    const box = document.querySelector('#addonRpgCompanionBox');
+    if (!box) return;
+    const pName = getStoredPartnerName();
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT, null, false);
+    let node;
+    while ((node = walker.nextNode())) {
+      const val = node.nodeValue || '';
+      if (val.indexOf('RPG PARTNER') !== -1) {
+        node.nodeValue = val.replace('RPG PARTNER', pName);
+      } else if (node.parentElement && node.parentElement.dataset && node.parentElement.dataset.lfPartnerTitle === '1') {
+        const suffix = val.indexOf('•') !== -1 ? val.slice(val.indexOf('•')) : ' • ตัวละครคู่ใจ';
+        node.nodeValue = pName + ' ' + suffix.trim();
+      }
+      if (val.indexOf('ตัวละครคู่ใจ') !== -1 && node.parentElement) {
+        node.parentElement.dataset.lfPartnerTitle = '1';
+      }
+    }
+  }
+
+  /* 2. แทรกช่องเปลี่ยนชื่อพาร์ทเนอร์ในหน้าตั้งค่า / Modal ตั้งค่า */
+  function injectSettingsPartnerField() {
+    injectCleanCss();
+    if (document.getElementById(SETTINGS_CARD_ID)) {
+      syncSettingsInput();
+      return;
+    }
+
+    // ค้นหาหน้าตั้งค่าหรือ modal ที่เปิดอยู่หรือมีอยู่แล้ว
+    const candidates = Array.from(document.querySelectorAll(
+      '#settingsModal, #settingModal, #profileModal, #userSettingsModal, [id*="setting" i], [id*="Setting"], .modal-content, .settings-section'
+    ));
+
+    let targetContainer = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (!el || el.id === 'addonRpgCompanionBox') continue;
+      const txt = (el.innerText || '');
+      if (/ตั้งค่า|เสียงเตือน|โปรไฟล์|Settings|Profile|Theme/i.test(txt)) {
+        targetContainer = el;
+        break;
+      }
+    }
+
+    if (!targetContainer) return;
+
+    const card = document.createElement('div');
+    card.id = SETTINGS_CARD_ID;
+    card.innerHTML =
+      '<div class="lf-set-title-24-7">ชื่อพาร์ทเนอร์คู่ใจ (แสดงแทน RPG PARTNER)</div>' +
+      '<div class="lf-set-row-24-7">' +
+        '<input type="text" class="lf-set-inp-24-7" maxlength="24" placeholder="ตั้งชื่อพาร์ทเนอร์..." aria-label="ชื่อพาร์ทเนอร์">' +
+        '<button type="button" class="lf-set-save-24-7">บันทึกชื่อ</button>' +
+      '</div>';
+
+    const inp = card.querySelector('.lf-set-inp-24-7');
+    const btn = card.querySelector('.lf-set-save-24-7');
+    const doSave = function() { savePartnerNameEverywhere(inp.value); };
+
+    btn.addEventListener('click', doSave);
+    inp.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        doSave();
+      }
+    });
+
+    targetContainer.appendChild(card);
+    syncSettingsInput();
+  }
+
+  function syncSettingsInput() {
+    const inp = document.querySelector('#' + SETTINGS_CARD_ID + ' .lf-set-inp-24-7');
+    if (inp && document.activeElement !== inp) {
+      const cur = getStoredPartnerName();
+      inp.value = cur === 'RPG PARTNER' ? '' : cur;
+    }
+  }
+
+  /* 3. ระบบเด้งคำพูดอัตโนมัติ (เชียร์ / บ่น / กวนเป็นระยะ) */
+  function formatPartnerLine(tpl) {
+    const pName = getStoredPartnerName();
+    const displayPartner = pName === 'RPG PARTNER' ? 'พาร์ทเนอร์' : pName;
+    return String(tpl || '').replace(/\{partner\}/g, displayPartner);
+  }
+
+  function pickRand(list) {
+    return list[Math.floor(Math.random() * list.length)];
+  }
+
+  function triggerAutoSpeech(text, tone, force) {
+    const now = Date.now();
+    if (!force && now - lastAutoEventAt < 1200) return;
+    lastAutoEventAt = now;
+
+    if (window.__lf24_6) {
+      if (tone === 'cheer' && typeof window.__lf24_6.cheer === 'function') {
+        window.__lf24_6.cheer(text);
+        return;
+      }
+      if (tone === 'roast' && typeof window.__lf24_6.roast === 'function') {
+        window.__lf24_6.roast(text);
+        return;
+      }
+    }
+
+    const bubble = document.getElementById(BUBBLE_ID);
+    if (!bubble) return;
+    bubble.textContent = text;
+    bubble.classList.remove('tone-roast', 'tone-cheer', 'tone-banter');
+    bubble.classList.add('tone-' + (tone || 'banter'), 'is-open');
+    setTimeout(function() {
+      bubble.classList.remove('is-open');
+    }, 4500);
+  }
+
+  function getLivePoints() {
+    const u = getUserObj();
+    if (u) {
+      const keys = ['points', 'score', 'rpgPoints', 'pts', 'totalPoints'];
+      for (let i = 0; i < keys.length; i++) {
+        if (typeof u[keys[i]] === 'number' && !isNaN(u[keys[i]])) return u[keys[i]];
+      }
+    }
+    // สำรอง: อ่านตัวเลข pts จากแถบมุมขวาบนในหน้าจอ
+    const topBadge = document.querySelector('#topRightPts, .pts-badge, [id*="Pts"]');
+    if (topBadge) {
+      const m = (topBadge.innerText || '').match(/(-?\d+)/);
+      if (m) return parseInt(m[1], 10);
+    }
+    return null;
+  }
+
+  function getLiveHp() {
+    const u = getUserObj();
+    if (u && typeof u.rpgHp === 'number') return u.rpgHp;
+    return null;
+  }
+
+  function checkAutoStatusChanges() {
+    replaceHeaderPartnerName();
+    injectSettingsPartnerField();
+
+    const curPts = getLivePoints();
+    if (curPts !== null) {
+      if (lastPtsSnapshot === null) {
+        lastPtsSnapshot = curPts;
+      } else if (curPts > lastPtsSnapshot) {
+        lastPtsSnapshot = curPts;
+        triggerAutoSpeech(formatPartnerLine(pickRand(AUTO_CHEERS)), 'cheer', false);
+      } else if (curPts < lastPtsSnapshot) {
+        lastPtsSnapshot = curPts;
+        triggerAutoSpeech(formatPartnerLine(pickRand(AUTO_ROASTS)), 'roast', false);
+      }
+    }
+
+    const curHp = getLiveHp();
+    if (curHp !== null) {
+      if (lastHpSnapshot !== null && curHp < lastHpSnapshot) {
+        triggerAutoSpeech(formatPartnerLine(pickRand(AUTO_ROASTS)), 'roast', false);
+      }
+      lastHpSnapshot = curHp;
+    }
+  }
+
+  function startPeriodicIdleTalk() {
+    if (autoLoopTimer) clearTimeout(autoLoopTimer);
+    const nextMs = 18000 + Math.floor(Math.random() * 12000); // เด้งอัตโนมัติทุก 18-30 วิขณะเปิดแอป
+    autoLoopTimer = setTimeout(function() {
+      if (!document.hidden) {
+        const bubble = document.getElementById(BUBBLE_ID);
+        if (!bubble || !bubble.classList.contains('is-open')) {
+          triggerAutoSpeech(formatPartnerLine(pickRand(AUTO_IDLE)), 'banter', false);
+        }
+      }
+      startPeriodicIdleTalk();
+    }, nextMs);
+  }
+
+  // ดักปุ่มในหน้าหลัก (เช่น เข้าเรียน +5 / ขาดเรียน / เช็คชื่อ / ทดลองเจ็บ) ให้ตอบสนองทันทีอัตโนมัติ
+  document.addEventListener('click', function(ev) {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('button') : null;
+    if (!btn) return;
+    const label = (btn.innerText || '').trim();
+    if (/เข้าเรียน|เช็คชื่อ|เสร็จแล้ว|รับรางวัล|ส่งภารกิจ|\+\d+/.test(label)) {
+      setTimeout(function() {
+        triggerAutoSpeech(formatPartnerLine(pickRand(AUTO_CHEERS)), 'cheer', false);
+      }, 220);
+    } else if (/ขาดเรียน|ทดลองเจ็บ|ยอมแพ้|ล้มเหลว|หัก\s*-?\d+/.test(label)) {
+      setTimeout(function() {
+        triggerAutoSpeech(formatPartnerLine(pickRand(AUTO_ROASTS)), 'roast', false);
+      }, 220);
+    }
+    setTimeout(injectSettingsPartnerField, 180);
+  }, true);
+
+  const _prevRender24_7 = window.renderRpgCompanionBox;
+  window.renderRpgCompanionBox = function() {
+    const res = typeof _prevRender24_7 === 'function' ? _prevRender24_7.apply(this, arguments) : undefined;
+    try { replaceHeaderPartnerName(); } catch (e) {}
+    return res;
+  };
+
+  if (typeof MutationObserver !== 'undefined' && document.body) {
+    const obs = new MutationObserver(function() {
+      replaceHeaderPartnerName();
+      injectSettingsPartnerField();
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+  }
+
+  setInterval(checkAutoStatusChanges, 1500);
+
+  setTimeout(function() {
+    injectCleanCss();
+    replaceHeaderPartnerName();
+    injectSettingsPartnerField();
+    lastPtsSnapshot = getLivePoints();
+    lastHpSnapshot = getLiveHp();
+    // เด้งทักทายรอบแรกหลังเปิดหน้าเว็บ ~3.5 วินาทีอัตโนมัติ
+    setTimeout(function() {
+      if (!document.hidden) {
+        triggerAutoSpeech(formatPartnerLine(pickRand(AUTO_IDLE)), 'banter', false);
+      }
+    }, 3500);
+    startPeriodicIdleTalk();
+  }, 500);
+})();
