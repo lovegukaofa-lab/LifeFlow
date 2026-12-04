@@ -14295,3 +14295,215 @@ window.addEventListener('submit', function(e) {
     startMakeupAddon33();
   }
 })();
+/* === 34. MAKE-UP CLASS ROOM & SEC CAPTURE + BUDDHIST ERA DATE DISPLAY FIX === */
+(function initMakeupRoomSecAndDateFix34() {
+  function isEn34() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function txt34(th, en) {
+    return isEn34() ? en : th;
+  }
+
+  function formatRoomSec34(item, parens = false) {
+    if (!item) return '';
+    const r = String(item.room ?? '').trim();
+    const s = String(item.sec ?? '').trim();
+    const parts = [];
+    if (r) parts.push(`${txt34('ห้อง', 'Room')} ${r}`);
+    if (s) parts.push(`Sec ${s}`);
+    if (!parts.length) return '';
+    const joined = parts.join(' • ');
+    return parens ? ` (${joined})` : joined;
+  }
+
+  function findMakeupRoomSecInputs() {
+    const secMakeup = document.getElementById('sec-makeup');
+    if (!secMakeup) return { roomInput: null, secInput: null };
+    const allInputs = Array.from(secMakeup.querySelectorAll('input'));
+
+    const roomInput = allInputs.find((inp) => {
+      const meta = `${inp.id} ${inp.className} ${inp.name} ${inp.placeholder}`.toLowerCase();
+      const lbl = inp.closest('div')?.querySelector('label')?.textContent?.toLowerCase() || '';
+      return meta.includes('room') || meta.includes('sc-402') || lbl.includes('ห้องเรียน') || lbl.includes('room');
+    }) || null;
+
+    const secInput = allInputs.find((inp) => {
+      const meta = `${inp.id} ${inp.className} ${inp.name} ${inp.placeholder}`.toLowerCase();
+      const lbl = inp.closest('div')?.querySelector('label')?.textContent?.toLowerCase() || '';
+      return meta.includes('sec') || meta.includes('01') || lbl.includes('กลุ่มเรียน') || lbl.includes('sec');
+    }) || null;
+
+    return { roomInput, secInput };
+  }
+
+  // เก็บค่า Room และ Sec แบบ Real-time ในจังหวะที่ผู้ใช้พิมพ์ ก่อนที่ form.reset() จะล้างค่าทิ้ง
+  let _lastTypedMakeupRoom = '';
+  let _lastTypedMakeupSec = '';
+
+  function bindLiveMakeupInputTracker() {
+    const { roomInput, secInput } = findMakeupRoomSecInputs();
+    if (roomInput && roomInput.dataset.tracked34 !== '1') {
+      roomInput.dataset.tracked34 = '1';
+      roomInput.addEventListener('input', () => { _lastTypedMakeupRoom = roomInput.value.trim(); });
+      roomInput.addEventListener('change', () => { _lastTypedMakeupRoom = roomInput.value.trim(); });
+    }
+    if (secInput && secInput.dataset.tracked34 !== '1') {
+      secInput.dataset.tracked34 = '1';
+      secInput.addEventListener('input', () => { _lastTypedMakeupSec = secInput.value.trim(); });
+      secInput.addEventListener('change', () => { _lastTypedMakeupSec = secInput.value.trim(); });
+    }
+  }
+
+  // ดักจับจังหวะกดปุ่มบันทึก / submit ฟอร์มเรียนชดเชย (Capture Phase) ก่อนที่ฟังก์ชันเดิมจะล้างฟอร์ม
+  function commitRoomSecToNewestMakeup(capturedRoom, capturedSec) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    const makeups = currentUser.items.filter((i) => i && i.type === 'makeup');
+    if (!makeups.length) return;
+
+    // หาตัวล่าสุดที่เพิ่งถูกเพิ่มเข้ามา
+    const newest = makeups[makeups.length - 1];
+    const first = makeups[0];
+    const target = (!newest.room && !newest.sec) ? newest : ((!first.room && !first.sec) ? first : newest);
+
+    if (target) {
+      if (capturedRoom) target.room = capturedRoom;
+      if (capturedSec) target.sec = capturedSec;
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+    }
+  }
+
+  document.addEventListener('submit', function(e) {
+    const secMakeup = document.getElementById('sec-makeup');
+    if (!secMakeup || !secMakeup.contains(e.target)) return;
+
+    const { roomInput, secInput } = findMakeupRoomSecInputs();
+    const capturedRoom = (roomInput ? roomInput.value : _lastTypedMakeupRoom).trim();
+    const capturedSec = (secInput ? secInput.value : _lastTypedMakeupSec).trim();
+
+    if (!capturedRoom && !capturedSec) return;
+
+    setTimeout(() => {
+      commitRoomSecToNewestMakeup(capturedRoom, capturedSec);
+      if (roomInput) roomInput.value = '';
+      if (secInput) secInput.value = '';
+      _lastTypedMakeupRoom = '';
+      _lastTypedMakeupSec = '';
+    }, 30);
+  }, true);
+
+  // แปลงวันที่ให้เทียบได้ทั้งรูปแบบ ค.ศ. (2026-12-06) และ พ.ศ. (2569-12-06)
+  function getDateVariants(dateStr) {
+    const clean = String(dateStr || '').trim().split('T')[0];
+    if (!clean) return [];
+    const variants = [clean];
+    const parts = clean.split('-');
+    if (parts.length === 3 && parts[0].length === 4) {
+      const y = Number(parts[0]);
+      if (!Number.isNaN(y)) {
+        if (y > 2400) {
+          variants.push(`${y - 543}-${parts[1]}-${parts[2]}`);
+        } else {
+          variants.push(`${y + 543}-${parts[1]}-${parts[2]}`);
+        }
+      }
+    }
+    return variants;
+  }
+
+  // บังคับแสดง (ห้อง ... • Sec ...) ในรายการเรียนชดเชยและหน้าหลักให้ครบทุกแถว (รองรับทั้งวันที่ พ.ศ. และ ค.ศ.)
+  function renderMakeupRoomSecBadges34() {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    const makeups = currentUser.items.filter((i) => i && i.type === 'makeup');
+    if (!makeups.length) return;
+
+    const containers = [
+      document.getElementById('list-makeup'),
+      document.getElementById('sec-makeup'),
+      document.getElementById('todayList')
+    ].filter(Boolean);
+
+    containers.forEach((wrap) => {
+      const rows = Array.from(wrap.querySelectorAll('.item-row'));
+      rows.forEach((row) => {
+        const rowText = row.textContent || '';
+        const matched = makeups.find((mk) => {
+          const hasName = mk.name && rowText.includes(mk.name);
+          const hasTime = mk.start && mk.end && rowText.includes(mk.start) && rowText.includes(mk.end);
+          if (!hasName || !hasTime) return false;
+          if (wrap.id === 'todayList') return true;
+          const dateVars = getDateVariants(mk.date);
+          return !dateVars.length || dateVars.some((dv) => rowText.includes(dv));
+        });
+
+        if (!matched) return;
+
+        const strongEl = row.querySelector('strong');
+        if (!strongEl) return;
+
+        const label = formatRoomSec34(matched, true);
+        let badge = row.querySelector('.addon-mk-list-roomsec, .addon-mk-roomsec-dash, .addon-mk-roomsec-34');
+
+        if (!label) {
+          if (badge) badge.remove();
+          return;
+        }
+
+        if (!badge) {
+          badge = document.createElement('span');
+          badge.className = 'addon-mk-roomsec-34';
+          badge.style.cssText = 'color:#93c5fd;font-size:12px;font-weight:600;margin-left:5px;';
+          strongEl.insertAdjacentElement('afterend', badge);
+        }
+        if (badge.textContent !== label) {
+          badge.textContent = label;
+        }
+      });
+    });
+  }
+
+  const _prevRenderAll34 = window.renderAll;
+  window.renderAll = function() {
+    const res = typeof _prevRenderAll34 === 'function' ? _prevRenderAll34.apply(this, arguments) : undefined;
+    bindLiveMakeupInputTracker();
+    renderMakeupRoomSecBadges34();
+    return res;
+  };
+
+  const _prevRenderDashboard34 = window.renderDashboard;
+  window.renderDashboard = function() {
+    const res = typeof _prevRenderDashboard34 === 'function' ? _prevRenderDashboard34.apply(this, arguments) : undefined;
+    renderMakeupRoomSecBadges34();
+    return res;
+  };
+
+  let _obs34Timer = null;
+  const obs34 = new MutationObserver(() => {
+    clearTimeout(_obs34Timer);
+    _obs34Timer = setTimeout(() => {
+      bindLiveMakeupInputTracker();
+      renderMakeupRoomSecBadges34();
+    }, 50);
+  });
+
+  function start34() {
+    bindLiveMakeupInputTracker();
+    renderMakeupRoomSecBadges34();
+    if (document.body) {
+      obs34.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start34);
+  } else {
+    start34();
+  }
+})();
