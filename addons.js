@@ -10019,3 +10019,401 @@ window.addEventListener('submit', function(e) {
     bootstrapLfTodayCountdown();
   }
 })();
+/* === 27. 24-HOUR EPHEMERAL PROOF GALLERY (IG STORY STYLE) & AUTO-PURGE === */
+(function initEphemeralProofGallery27() {
+  const LF_PROOF24H_STYLE_ID = 'lfProof24h27Styles';
+  const LF_PROOF24H_DURATION_MS = 24 * 60 * 60 * 1000; // 86,400,000 ms (24 ชั่วโมง)
+  const LF_PROOF24H_WARN_MS = 2 * 60 * 60 * 1000;     // 7,200,000 ms (2 ชั่วโมง)
+
+  let _addonProof24hPurging = false;
+  let _addonProof24hTimer = null;
+
+  function isAddonProof24hEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function p24Txt(thStr, enStr) {
+    return isAddonProof24hEn() ? enStr : thStr;
+  }
+
+  /* --- 0. สไตล์ CSS เฉพาะตัวขึ้นต้นด้วย lfProof24h27 --- */
+  function injectLfProof24h27Styles() {
+    if (document.getElementById(LF_PROOF24H_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = LF_PROOF24H_STYLE_ID;
+    style.textContent = `
+      .lfProof24h27-notice-bar {
+        background: rgba(56, 189, 248, 0.12);
+        border: 1px solid rgba(56, 189, 248, 0.42);
+        color: #bae6fd;
+        border-radius: 10px;
+        padding: 7px 10px;
+        font-size: 11px;
+        font-weight: 700;
+        text-align: center;
+        margin-bottom: 10px;
+        line-height: 1.4;
+      }
+      .lfProof24h27-grid-badge {
+        position: absolute;
+        top: 5px;
+        left: 5px;
+        z-index: 3;
+        background: rgba(2, 6, 23, 0.84);
+        border: 1px solid rgba(148, 163, 184, 0.45);
+        color: #e2e8f0;
+        font-size: 9px;
+        font-weight: 800;
+        padding: 2px 5px;
+        border-radius: 4px;
+        line-height: 1.2;
+        pointer-events: none;
+        white-space: nowrap;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+      }
+      .lfProof24h27-grid-badge.lfProof24h27-urgent {
+        background: rgba(220, 38, 38, 0.92);
+        border-color: #fecaca;
+        color: #ffffff;
+      }
+      .lfProof24h27-viewer-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        background: rgba(30, 41, 59, 0.9);
+        border: 1px solid #475569;
+        color: #e2e8f0;
+        font-size: 10.5px;
+        font-weight: 800;
+        padding: 3px 8px;
+        border-radius: 999px;
+        margin-bottom: 6px;
+      }
+      .lfProof24h27-viewer-badge.lfProof24h27-urgent {
+        background: rgba(239, 68, 68, 0.22);
+        border-color: #ef4444;
+        color: #fca5a5;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- 1. คำนวณและแนบค่า createdAt / expiresAt อัตโนมัติ --- */
+  function extractTimestampFromLogId(logId) {
+    if (!logId) return null;
+    const match = String(logId).match(/(\d{13})/);
+    if (!match) return null;
+    const ts = Number(match[1]);
+    // ตรวจสอบว่าเป็น Epoch Milliseconds ที่สมเหตุสมผล (ตั้งแต่ปี 2020 เป็นต้นไป)
+    if (!Number.isNaN(ts) && ts >= 1577836800000 && ts <= Date.now() + 86400000) {
+      return ts;
+    }
+    return null;
+  }
+
+  function normalizeProofLogTimestamps(log, fallbackNow) {
+    if (!log || typeof log !== 'object') return false;
+    let changed = false;
+
+    let created = Number(log.createdAt);
+    if (!created || Number.isNaN(created) || created <= 0) {
+      const parsedIdTs = extractTimestampFromLogId(log.id);
+      created = parsedIdTs || fallbackNow;
+      log.createdAt = created;
+      changed = true;
+    }
+
+    let expires = Number(log.expiresAt);
+    if (!expires || Number.isNaN(expires) || expires <= created) {
+      expires = created + LF_PROOF24H_DURATION_MS;
+      log.expiresAt = expires;
+      changed = true;
+    }
+
+    return changed;
+  }
+
+  function stampAllLogsInArray(logsArr) {
+    if (!Array.isArray(logsArr)) return false;
+    const now = Date.now();
+    let anyChanged = false;
+    logsArr.forEach((lg) => {
+      if (normalizeProofLogTimestamps(lg, now)) {
+        anyChanged = true;
+      }
+    });
+    return anyChanged;
+  }
+
+  function filterNonExpiredLogs(logsArr) {
+    if (!Array.isArray(logsArr)) return [];
+    const now = Date.now();
+    return logsArr.filter((lg) => {
+      if (!lg || typeof lg !== 'object') return false;
+      normalizeProofLogTimestamps(lg, now);
+      return now < Number(lg.expiresAt);
+    });
+  }
+
+  /* --- 2. ฟังก์ชันกวาดล้างรูปที่หมดอายุเกิน 24 ชั่วโมง (ห้ามหักแต้มย้อนหลัง) --- */
+  window.lfProof24h27PurgeExpired = function(triggerCloudSave = true) {
+    if (_addonProof24hPurging) return false;
+    if (typeof currentUser === 'undefined' || !currentUser) return false;
+    if (!Array.isArray(currentUser.proofLogs)) return false;
+
+    _addonProof24hPurging = true;
+    let hasModified = false;
+
+    try {
+      const now = Date.now();
+      const prevLen = currentUser.proofLogs.length;
+
+      // แนบ createdAt / expiresAt ให้ครบทุกรายการก่อนคัดกรอง
+      if (stampAllLogsInArray(currentUser.proofLogs)) {
+        hasModified = true;
+      }
+
+      // คัดกรองเฉพาะรูปที่ยังไม่หมดอายุ (Date.now() < expiresAt) โดยไม่แตะต้อง currentUser.points หรือ hp
+      const validLogs = currentUser.proofLogs.filter((lg) => {
+        if (!lg || typeof lg !== 'object') return false;
+        return now < Number(lg.expiresAt);
+      });
+
+      if (validLogs.length !== prevLen) {
+        currentUser.proofLogs = validLogs;
+        hasModified = true;
+      }
+
+      // อัปเดต activeIgUserData หากกำลังดูคลังของตัวเองอยู่
+      if (window.activeIgUserData && window.activeIgUserData.id === currentUser.id) {
+        window.activeIgUserData.proofLogs = currentUser.proofLogs;
+      }
+
+      if (hasModified && triggerCloudSave && typeof window.saveCurrentUser === 'function') {
+        window.saveCurrentUser();
+      }
+    } finally {
+      _addonProof24hPurging = false;
+    }
+
+    return hasModified;
+  };
+
+  /* --- 3. คำนวณข้อความเวลาถอยหลังสไตล์ IG Story --- */
+  function formatRemainingProofTime(expiresAt) {
+    const now = Date.now();
+    const remainMs = Math.max(0, Number(expiresAt || 0) - now);
+    const isUrgent = remainMs < LF_PROOF24H_WARN_MS;
+
+    const totalMins = Math.max(1, Math.ceil(remainMs / 60000));
+    if (remainMs >= 60 * 60 * 1000) {
+      const hrs = Math.floor(remainMs / (60 * 60 * 1000));
+      const label = p24Txt(`⏳ เหลือ ${hrs} ชม.`, `⏳ ${hrs}h left`);
+      return { label, isUrgent, remainMs };
+    } else {
+      const label = p24Txt(`⏳ เหลือ ${totalMins} นาที`, `⏳ ${totalMins}m left`);
+      return { label, isUrgent: true, remainMs };
+    }
+  }
+
+  /* --- 4. ห่อฟังก์ชันเดิมแบบ Non-Destructive --- */
+  // 4.1 ห่อ saveCurrentUser เพื่อแนบ createdAt/expiresAt ให้รูปใหม่ทุกใบ (attendClass, submitProof, completeTodayDailyQuest)
+  const _prevSaveCurrentUser27 = window.saveCurrentUser;
+  window.saveCurrentUser = function() {
+    if (typeof currentUser !== 'undefined' && currentUser && Array.isArray(currentUser.proofLogs)) {
+      stampAllLogsInArray(currentUser.proofLogs);
+      if (!_addonProof24hPurging) {
+        window.lfProof24h27PurgeExpired(false);
+      }
+    }
+    if (typeof _prevSaveCurrentUser27 === 'function') {
+      return _prevSaveCurrentUser27.apply(this, arguments);
+    }
+  };
+
+  // 4.2 ห่อ syncCloudSocialState เพื่อกวาดล้างรูปที่หมดอายุตอนเปิดแอป / ซิงก์ Cloud
+  const _prevSyncCloudSocialState27 = window.syncCloudSocialState;
+  window.syncCloudSocialState = async function() {
+    window.lfProof24h27PurgeExpired(true);
+    const res = typeof _prevSyncCloudSocialState27 === 'function'
+      ? await _prevSyncCloudSocialState27.apply(this, arguments)
+      : undefined;
+    window.lfProof24h27PurgeExpired(true);
+    return res;
+  };
+
+  // 4.3 ห่อ openIgCatalogModal เพื่อกวาดล้างรูปตัวเองและกรองรูปเพื่อนที่หมดอายุเกิน 24 ชม.
+  const _prevOpenIgCatalogModal27 = window.openIgCatalogModal;
+  window.openIgCatalogModal = async function(targetId, targetName) {
+    window.lfProof24h27PurgeExpired(true);
+    const res = typeof _prevOpenIgCatalogModal27 === 'function'
+      ? await _prevOpenIgCatalogModal27.apply(this, arguments)
+      : undefined;
+
+    if (window.activeIgUserData && Array.isArray(window.activeIgUserData.proofLogs)) {
+      stampAllLogsInArray(window.activeIgUserData.proofLogs);
+      window.activeIgUserData.proofLogs = filterNonExpiredLogs(window.activeIgUserData.proofLogs);
+      if (typeof window.renderIgCatalogBody === 'function') {
+        window.renderIgCatalogBody();
+      }
+    }
+    return res;
+  };
+
+  // 4.4 ห่อ renderIgCatalogBody เพื่อกรองรูปหมดอายุ แทรกแถบแจ้งเตือน และติดป้ายนับถอยหลังบนมุมซ้ายบนของรูป
+  const _prevRenderIgCatalogBody27 = window.renderIgCatalogBody;
+  window.renderIgCatalogBody = function() {
+    injectLfProof24h27Styles();
+
+    const u = window.activeIgUserData;
+    if (u && Array.isArray(u.proofLogs)) {
+      stampAllLogsInArray(u.proofLogs);
+      const beforeCount = u.proofLogs.length;
+      u.proofLogs = filterNonExpiredLogs(u.proofLogs);
+
+      if (typeof currentUser !== 'undefined' && currentUser && u.id === currentUser.id) {
+        currentUser.proofLogs = u.proofLogs;
+        if (u.proofLogs.length !== beforeCount && typeof window.saveCurrentUser === 'function') {
+          window.saveCurrentUser();
+        }
+      }
+    }
+
+    if (typeof _prevRenderIgCatalogBody27 === 'function') {
+      _prevRenderIgCatalogBody27.apply(this, arguments);
+    }
+
+    const modal = document.getElementById('igCatalogModal');
+    if (!modal || !u) return;
+
+    // แทรกแถบแจ้งเตือนเล็กๆ ใต้ส่วนโปรไฟล์ในหน้า #igCatalogModal
+    const profileContainer = modal.querySelector('div[style*="max-width:480px"]');
+    if (profileContainer) {
+      profileContainer.querySelectorAll('.lfProof24h27-notice-bar').forEach((el) => el.remove());
+      const noticeBar = document.createElement('div');
+      noticeBar.className = 'lfProof24h27-notice-bar';
+      noticeBar.textContent = p24Txt(
+        '⏳ รูปหลักฐานทั้งหมดจะถูกลบอัตโนมัติเมื่อครบ 24 ชม.',
+        '⏳ All proof photos are automatically deleted after 24 hours.'
+      );
+      profileContainer.appendChild(noticeBar);
+    }
+
+    // ติดป้ายบอกเวลาที่เหลือบนมุมซ้ายบนของแต่ละรูปใน IG Grid
+    const tiles = Array.from(modal.querySelectorAll('div[onclick*="openSingleProofDetail"]'));
+    tiles.forEach((tile) => {
+      const m = (tile.getAttribute('onclick') || '').match(/openSingleProofDetail\((\d+)\)/);
+      if (!m) return;
+      const lg = u.proofLogs?.[Number(m[1])];
+      if (!lg) return;
+
+      tile.querySelectorAll('.lfProof24h27-grid-badge').forEach((el) => el.remove());
+
+      const { label, isUrgent } = formatRemainingProofTime(lg.expiresAt);
+      const badge = document.createElement('div');
+      badge.className = `lfProof24h27-grid-badge${isUrgent ? ' lfProof24h27-urgent' : ''}`;
+      badge.textContent = label;
+
+      // ขยับตำแหน่งลงเล็กน้อยหากมีป้ายสถานะ GPS จาก Section 19 อยู่ที่ top:5px; left:5px
+      const existingLeftBadge = tile.querySelector('.addon-ig-fc-corner');
+      if (existingLeftBadge) {
+        badge.style.top = '24px';
+      }
+
+      tile.appendChild(badge);
+    });
+  };
+
+  // 4.5 ห่อ openSingleProofDetail เพื่อแสดงป้ายบอกเวลาที่เหลือในหน้าดูรูปเดี่ยว (#singleProofViewer)
+  const _prevOpenSingleProofDetail27 = window.openSingleProofDetail;
+  window.openSingleProofDetail = function(idx) {
+    injectLfProof24h27Styles();
+
+    const u = window.activeIgUserData;
+    const lg = u?.proofLogs?.[idx];
+    if (lg) {
+      normalizeProofLogTimestamps(lg, Date.now());
+      if (Date.now() >= Number(lg.expiresAt)) {
+        window.lfProof24h27PurgeExpired(true);
+        if (typeof window.renderIgCatalogBody === 'function') {
+          window.renderIgCatalogBody();
+        }
+        alert(p24Txt(
+          'รูปหลักฐานนี้ครบกำหนด 24 ชั่วโมงและถูกลบออกจากคลังอัตโนมัติแล้ว',
+          'This proof photo has reached 24 hours and was automatically deleted.'
+        ));
+        return;
+      }
+    }
+
+    if (typeof _prevOpenSingleProofDetail27 === 'function') {
+      _prevOpenSingleProofDetail27.apply(this, arguments);
+    }
+
+    const detailModal = document.getElementById('singleProofViewer');
+    if (!detailModal || !lg) return;
+
+    const cardBox = detailModal.firstElementChild;
+    const bodySection = cardBox?.children?.[2];
+    if (!bodySection) return;
+
+    bodySection.querySelectorAll('.lfProof24h27-viewer-wrap').forEach((el) => el.remove());
+
+    const { label, isUrgent } = formatRemainingProofTime(lg.expiresAt);
+    const wrap = document.createElement('div');
+    wrap.className = 'lfProof24h27-viewer-wrap';
+    wrap.innerHTML = `
+      <span class="lfProof24h27-viewer-badge${isUrgent ? ' lfProof24h27-urgent' : ''}">
+        ${label} (${p24Txt('ลบอัตโนมัติเมื่อครบ 24 ชม.', 'Auto-deletes at 24h')})
+      </span>
+    `;
+    bodySection.insertBefore(wrap, bodySection.firstChild);
+  };
+
+  // รองรับการอัปเดตหน้าต่างทันทีเมื่อกดสลับภาษา TH / EN
+  const _prevToggleAddonForceLang27 = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function() {
+    const res = typeof _prevToggleAddonForceLang27 === 'function'
+      ? _prevToggleAddonForceLang27.apply(this, arguments)
+      : undefined;
+    const igModal = document.getElementById('igCatalogModal');
+    if (igModal && igModal.style.display === 'flex' && typeof window.renderIgCatalogBody === 'function') {
+      window.renderIgCatalogBody();
+    }
+    return res;
+  };
+
+  /* --- 5. เริ่มทำงานทันทีเมื่อโหลดสคริปต์ และตรวจสอบทุก 30 วินาที --- */
+  function startEphemeralProofGallery27() {
+    injectLfProof24h27Styles();
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      window.lfProof24h27PurgeExpired(true);
+    }
+
+    if (_addonProof24hTimer) clearInterval(_addonProof24hTimer);
+    _addonProof24hTimer = setInterval(() => {
+      if (typeof currentUser === 'undefined' || !currentUser) return;
+      const purged = window.lfProof24h27PurgeExpired(true);
+
+      // อัปเดตตัวเลขนับถอยหลังบนหน้า IG Grid แบบเรียลไทม์หากเปิดหน้าต่างค้างไว้
+      const igModal = document.getElementById('igCatalogModal');
+      if (igModal && igModal.style.display === 'flex' && typeof window.renderIgCatalogBody === 'function') {
+        if (purged || !document.hidden) {
+          window.renderIgCatalogBody();
+        }
+      }
+    }, 30000);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startEphemeralProofGallery27);
+  } else {
+    startEphemeralProofGallery27();
+  }
+})();
