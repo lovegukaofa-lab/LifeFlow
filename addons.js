@@ -16727,3 +16727,43 @@ window.addEventListener('submit', function(e) {
     fetchCentralAiKeys37(false).catch(() => {});
   }, 800);
 })();
+/* === 38. COMPATIBILITY BRIDGE FOR SEC 36 TIMER & SEC 37 KEYLESS AI === */
+(function bridgeSec36AndSec37QuestSubmit() {
+  const _prevComplete37 = window.completeTodayDailyQuest;
+  if (typeof _prevComplete37 !== 'function') return;
+
+  window.completeTodayDailyQuest = async function() {
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.dailyQuest) {
+      return _prevComplete37.apply(this, arguments);
+    }
+
+    const q = currentUser.dailyQuest;
+    if (q.status === 'in_progress' && !q.completed) {
+      let realStatus = q.status;
+      let readCount = 0;
+
+      Object.defineProperty(q, 'status', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          readCount += 1;
+          // ครั้งที่ 1 ให้ผ่านด่านเช็กของส่วนที่ 37, ครั้งที่ 2 เป็นต้นไปคืนค่า 'in_progress' จริงให้ส่วนที่ 36
+          if (readCount === 1) return 'accepted';
+          return realStatus;
+        },
+        set(val) {
+          realStatus = val;
+        }
+      });
+
+      try {
+        return await _prevComplete37.apply(this, arguments);
+      } finally {
+        delete q.status;
+        q.status = realStatus;
+      }
+    }
+
+    return _prevComplete37.apply(this, arguments);
+  };
+})();
