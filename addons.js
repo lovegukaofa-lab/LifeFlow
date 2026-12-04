@@ -13456,3 +13456,844 @@ window.addEventListener('submit', function(e) {
     lfGuard32Boot();
   }
 })();
+/* === 33. MAKE-UP CLASS ATTENDANCE, EDIT & AUTO-EXPIRY === */
+(function initMakeupClassAttendanceEditAndAutoExpiry() {
+  const DAYS_INFO = [
+    { d: 1, th: 'จันทร์', en: 'Mon' },
+    { d: 2, th: 'อังคาร', en: 'Tue' },
+    { d: 3, th: 'พุธ', en: 'Wed' },
+    { d: 4, th: 'พฤหัสฯ', en: 'Thu' },
+    { d: 5, th: 'ศุกร์', en: 'Fri' },
+    { d: 6, th: 'เสาร์', en: 'Sat' },
+    { d: 0, th: 'อาทิตย์', en: 'Sun' }
+  ];
+
+  function isEn33() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function txt33(th, en) {
+    return isEn33() ? en : th;
+  }
+
+  function safeToday33() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function safeParseDate33(dateStr) {
+    if (typeof window.parseLocalDateSafe === 'function') {
+      return window.parseLocalDateSafe(dateStr);
+    }
+    const clean = String(dateStr || '').trim().split('T')[0];
+    const p = clean.split('-').map(Number);
+    if (p.length === 3 && !p.some(Number.isNaN)) {
+      return new Date(p[0], p[1] - 1, p[2]);
+    }
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+
+  function safeMins33(t) {
+    if (typeof window.timeToMins === 'function') return window.timeToMins(t);
+    const p = String(t || '0:0').split(':').map(Number);
+    return (p[0] || 0) * 60 + (p[1] || 0);
+  }
+
+  function esc33(v) {
+    return String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function formatRoomSec33(item, parens = false) {
+    if (!item) return '';
+    const r = String(item.room ?? '').trim();
+    const s = String(item.sec ?? '').trim();
+    const parts = [];
+    if (r) parts.push(`${txt33('ห้อง', 'Room')} ${r}`);
+    if (s) parts.push(`Sec ${s}`);
+    if (!parts.length) return '';
+    const joined = parts.join(' • ');
+    return parens ? ` (${joined})` : joined;
+  }
+
+  function isDateInCurrentWeek(dateStr) {
+    if (!dateStr) return false;
+    const target = safeParseDate33(dateStr);
+    const now = new Date();
+    const todayLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const dow = todayLocal.getDay();
+    const diffToMonday = dow === 0 ? -6 : 1 - dow;
+
+    const weekStart = new Date(todayLocal.getFullYear(), todayLocal.getMonth(), todayLocal.getDate() + diffToMonday);
+    const weekEnd = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + 6);
+
+    return target.getTime() >= weekStart.getTime() && target.getTime() <= weekEnd.getTime();
+  }
+
+  /* --- 4. ระบบลบคาบเรียนชดเชยออกจากระบบและตารางอัตโนมัติเมื่อเลยเวลาเลิกเรียน --- */
+  window.purgeExpiredMakeupClasses = function(triggerRender = false) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) {
+      return false;
+    }
+
+    const now = new Date();
+    const todayLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+
+    const beforeLen = currentUser.items.length;
+    currentUser.items = currentUser.items.filter((it) => {
+      if (!it || it.type !== 'makeup') return true;
+      if (!it.date) return true;
+
+      const classDate = safeParseDate33(it.date);
+      if (classDate.getTime() < todayLocal.getTime()) {
+        return false; // วันที่นัดผ่านไปแล้ว -> ลบทิ้ง
+      }
+      if (classDate.getTime() === todayLocal.getTime()) {
+        const endMins = safeMins33(it.end);
+        if (endMins > 0 && nowMins >= endMins) {
+          return false; // ถึง/เลยเวลาเลิกเรียนของวันนี้แล้ว -> ลบทิ้ง
+        }
+      }
+      return true;
+    });
+
+    const changed = currentUser.items.length !== beforeLen;
+    if (changed) {
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (triggerRender && typeof window.renderAll === 'function') {
+        window.renderAll();
+      }
+      const gridModal = document.getElementById('timetableGridModal');
+      if (gridModal && gridModal.style.display === 'flex' && typeof window.openTimetableGrid === 'function') {
+        window.openTimetableGrid();
+      }
+    }
+    return changed;
+  };
+
+  /* --- 1.1 ระบบเช็กชื่อเข้าเรียน / ขาดเรียน สำหรับคาบเรียนชดเชย (Makeup Class) --- */
+  let _isAttendingMakeupLock = false;
+  window.attendMakeupClass = async function(id, attended) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    const it = currentUser.items.find((i) => String(i.id) === String(id) && i.type === 'makeup');
+    if (!it) return;
+
+    const today = safeToday33();
+    if (it.lastCheckedDate === today || it.done) {
+      return alert(txt33('คุณเช็คชื่อคาบเรียนชดเชยนี้ไปแล้ว!', 'You have already checked in for this make-up class!'));
+    }
+
+    if (!attended) {
+      if (navigator.vibrate) {
+        try { navigator.vibrate([250, 100, 250]); } catch (e) {}
+      }
+      it.lastCheckedDate = today;
+      it.done = true;
+      currentUser.points = (Number(currentUser.points) || 0) - 10;
+      if (typeof window.changeHp === 'function') {
+        window.changeHp(-15);
+      } else {
+        currentUser.hp = Math.max(0, Math.min(100, (Number(currentUser.hp ?? 100)) - 15));
+      }
+
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+
+      const gridModal = document.getElementById('timetableGridModal');
+      if (gridModal && gridModal.style.display === 'flex' && typeof window.openTimetableGrid === 'function') {
+        window.openTimetableGrid();
+      }
+
+      return alert(txt33(
+        `ขาดเรียนชดเชย ${it.name}! โดนหัก -10 แต้ม และ -15% HP (ไม่กระทบโควตาขาดเรียนของวิชาหลัก)`,
+        `Missed make-up class ${it.name}! Deducted -10 pts and -15% HP (main class absence quota unaffected).`
+      ));
+    }
+
+    if (_isAttendingMakeupLock) return;
+
+    const now = new Date();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    const startMins = safeMins33(it.start);
+    const endMins = safeMins33(it.end);
+    if (nowMins < startMins - 15 || nowMins > Math.max(startMins + 45, endMins)) {
+      return alert(txt33(
+        `หมดเวลาหรือยังไม่ถึงเวลาเช็กชื่อ!\nคาบชดเชย ${it.name} (${it.start}-${it.end}) เช็กชื่อได้เฉพาะช่วงก่อนเริ่ม 15 นาที จนถึงหลังเริ่ม 45 นาทีเท่านั้น`,
+        `Outside check-in window!\nMake-up class ${it.name} (${it.start}-${it.end}) allows check-in from 15 mins before start up to 45 mins after start.`
+      ));
+    }
+
+    let gpsTag = txt33('ไม่ได้เปิดตรวจ GPS', 'GPS check disabled');
+    let captureCoords = null;
+    let distanceToCampus = null;
+    const gps = currentUser.campusGps;
+
+    if (gps && gps.enabled && !Number.isNaN(Number(gps.lat)) && !Number.isNaN(Number(gps.lng))) {
+      if (!navigator.geolocation) {
+        return alert(txt33('อุปกรณ์ไม่รองรับ GPS ไม่สามารถเช็กชื่อได้', 'Device does not support GPS.'));
+      }
+      try {
+        const pos = await new Promise((res, rej) => {
+          navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy: true, timeout: 10000 });
+        });
+        const R = 6371e3;
+        const toRad = (x) => (x * Math.PI) / 180;
+        const dLat = toRad(Number(gps.lat) - pos.coords.latitude);
+        const dLon = toRad(Number(gps.lng) - pos.coords.longitude);
+        const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(pos.coords.latitude)) * Math.cos(toRad(Number(gps.lat))) * Math.sin(dLon / 2) ** 2;
+        const dist = Math.round(R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))));
+        if (dist > Number(gps.radius || 1500)) {
+          return alert(txt33(
+            `เช็กชื่อไม่ผ่าน! คุณอยู่ห่างจาก "${gps.placeName}" ประมาณ ${dist.toLocaleString()} เมตร (อนุญาตไม่เกิน ${Number(gps.radius || 1500).toLocaleString()} เมตร)`,
+            `Check-in failed! You are ${dist.toLocaleString()} m away from "${gps.placeName}" (max ${Number(gps.radius || 1500).toLocaleString()} m).`
+          ));
+        }
+        captureCoords = {
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+          accuracy: Math.round(pos.coords.accuracy || 0),
+          capturedAt: new Date().toISOString()
+        };
+        distanceToCampus = dist;
+        gpsTag = txt33(
+          `ยืนยัน GPS: ${gps.placeName} (ห่าง ${dist} ม.)`,
+          `GPS Verified: ${gps.placeName} (${dist} m away)`
+        );
+      } catch (e) {
+        return alert(txt33(
+          'กรุณาเปิด GPS (Location) และอนุญาตสิทธิ์ตำแหน่งที่ตั้งก่อนกดเข้าเรียนครับ',
+          'Please enable GPS (Location) permission before checking in.'
+        ));
+      }
+    }
+
+    _isAttendingMakeupLock = true;
+    try {
+      const stampLabel = txt33(`เรียนชดเชย: ${it.name}`, `Make-up Class: ${it.name}`);
+      const photoUrl = typeof window.captureLivePhotoWithStamp === 'function'
+        ? await window.captureLivePhotoWithStamp(stampLabel)
+        : '';
+
+      it.lastCheckedDate = today;
+      it.done = true;
+      currentUser.points = (Number(currentUser.points) || 0) + 5;
+      if (typeof window.changeHp === 'function') {
+        window.changeHp(5);
+      } else {
+        currentUser.hp = Math.min(100, (Number(currentUser.hp ?? 100)) + 5);
+      }
+
+      if (!Array.isArray(currentUser.proofLogs)) currentUser.proofLogs = [];
+      currentUser.proofLogs.unshift({
+        id: 'pf_mk_' + Date.now(),
+        type: 'เข้าเรียน',
+        title: `[ชดเชย] ${it.code ? `[${it.code}] ` : ''}${it.name}`,
+        note: `เข้าเรียนชดเชยตรงเวลา (${it.start}-${it.end})`,
+        photo: photoUrl,
+        gpsStatus: gpsTag,
+        captureCoords,
+        distanceToCampus,
+        pts: 5,
+        reports: [],
+        penalized: false,
+        timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+      });
+      if (currentUser.proofLogs.length > 9) {
+        currentUser.proofLogs = currentUser.proofLogs.slice(0, 9);
+      }
+
+      if (typeof window.fireConfetti === 'function') window.fireConfetti();
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+
+      const gridModal = document.getElementById('timetableGridModal');
+      if (gridModal && gridModal.style.display === 'flex' && typeof window.openTimetableGrid === 'function') {
+        window.openTimetableGrid();
+      }
+
+      alert(txt33(
+        `ยืนยันเข้าเรียนชดเชย ${it.name} สำเร็จ! +5 แต้ม (โพสต์ลงคลังหลักฐานแล้ว)`,
+        `Make-up class ${it.name} check-in confirmed! +5 pts (posted to Proof Gallery).`
+      ));
+    } catch (err) {
+      alert(txt33(
+        `ยกเลิกการเช็กชื่อ: ${err} (ต้องถ่ายรูปสดยืนยันเท่านั้นจึงจะได้แต้ม)`,
+        `Check-in cancelled: ${err} (Live photo proof is required).`
+      ));
+    } finally {
+      _isAttendingMakeupLock = false;
+    }
+  };
+
+  /* --- แทรกช่อง ห้องเรียน (Room) & กลุ่มเรียน (Sec) ในฟอร์มเพิ่มเรียนชดเชย (#sec-makeup) --- */
+  function injectRoomSecIntoMakeupForm() {
+    const secMakeup = document.getElementById('sec-makeup');
+    if (!secMakeup) return;
+    const form = secMakeup.querySelector('form');
+    if (!form) return;
+
+    if (!form.querySelector('#addonMakeupRoomInput')) {
+      const submitBtn = form.querySelector('button[type="submit"], button');
+      const submitWrap = submitBtn?.parentElement && submitBtn.parentElement !== form ? submitBtn.parentElement : null;
+
+      const roomBox = document.createElement('div');
+      roomBox.style.cssText = 'min-width:0;';
+      roomBox.innerHTML = `
+        <label for="addonMakeupRoomInput" style="display:block;font-size:12px;color:var(--muted, #94a3b8);margin-bottom:4px;">${txt33('ห้องเรียน (Room)', 'Room')}</label>
+        <input id="addonMakeupRoomInput" type="text" placeholder="${txt33('เช่น SC-402', 'e.g. SC-402')}" style="width:100%;box-sizing:border-box;font-size:16px;" />
+      `;
+
+      const secBox = document.createElement('div');
+      secBox.style.cssText = 'min-width:0;';
+      secBox.innerHTML = `
+        <label for="addonMakeupSecInput" style="display:block;font-size:12px;color:var(--muted, #94a3b8);margin-bottom:4px;">${txt33('กลุ่มเรียน (Sec)', 'Section (Sec)')}</label>
+        <input id="addonMakeupSecInput" type="text" placeholder="${txt33('เช่น 01', 'e.g. 01')}" style="width:100%;box-sizing:border-box;font-size:16px;" />
+      `;
+
+      if (submitWrap) {
+        form.insertBefore(roomBox, submitWrap);
+        form.insertBefore(secBox, submitWrap);
+      } else {
+        form.appendChild(roomBox);
+        form.appendChild(secBox);
+      }
+    }
+
+    if (form.dataset.makeupRoomSecBound === '1') return;
+    form.dataset.makeupRoomSecBound = '1';
+
+    form.addEventListener('submit', function() {
+      if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+      const roomVal = (document.getElementById('addonMakeupRoomInput')?.value || '').trim();
+      const secVal = (document.getElementById('addonMakeupSecInput')?.value || '').trim();
+      const beforeIds = new Set(currentUser.items.map((it) => String(it.id)));
+
+      setTimeout(() => {
+        const added = currentUser.items.find((it) => it.type === 'makeup' && !beforeIds.has(String(it.id)));
+        if (added) {
+          added.room = roomVal;
+          added.sec = secVal;
+          if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+          if (typeof window.renderAll === 'function') window.renderAll();
+        }
+      }, 90);
+    });
+  }
+
+  /* --- 2. หน้าต่าง Modal แก้ไขคาบเรียนชดเชย (openEditMakeupModal) --- */
+  window.openEditMakeupModal = function(id) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    const mk = currentUser.items.find((i) => String(i.id) === String(id) && i.type === 'makeup');
+    if (!mk) {
+      return alert(txt33('ไม่พบข้อมูลคาบเรียนชดเชยนี้', 'Make-up class record not found.'));
+    }
+
+    let modal = document.getElementById('editMakeupModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'editMakeupModal';
+      modal.className = 'ios-full-modal';
+      modal.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.92);backdrop-filter:blur(4px);z-index:10030;display:flex;align-items:center;justify-content:center;padding:16px;';
+      document.body.appendChild(modal);
+    }
+
+    modal.innerHTML = `
+      <div style="background:#0f172a;border:1.5px solid #a855f7;border-radius:16px;width:100%;max-width:420px;padding:18px;color:#fff;position:relative;max-height:88dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;box-shadow:0 18px 40px rgba(0,0,0,0.85);">
+        <button type="button" onclick="document.getElementById('editMakeupModal').style.display='none'" style="position:absolute;top:14px;right:14px;background:#ef4444;color:#fff;border:none;border-radius:8px;padding:5px 10px;font-weight:bold;cursor:pointer;">${txt33('ปิด', 'Close')}</button>
+        <h3 style="margin:0 0 4px;font-size:16px;color:#c084fc;">${txt33('แก้ไขข้อมูลคาบเรียนชดเชย', 'Edit Make-up Class')}</h3>
+        <p style="margin:0 0 12px;font-size:11px;color:#94a3b8;">${txt33('ปรับปรุงวันนัด รหัสวิชา ชื่อวิชา ห้องเรียน Sec หรือเวลาเรียน', 'Update date, course code, name, room, sec, or class times')}</p>
+
+        <div style="display:flex;flex-direction:column;gap:10px;font-size:13px;">
+          <div style="min-width:0;">
+            <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">${txt33('วัน/เดือน/ปี ที่นัด *', 'Scheduled Date *')}</label>
+            <input id="editMkDate" type="date" value="${esc33(mk.date)}" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;font-size:16px;-webkit-appearance:none;">
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1.6fr;gap:8px;">
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">${txt33('รหัสวิชา', 'Course Code')}</label>
+              <input id="editMkCode" type="text" value="${esc33(mk.code)}" placeholder="เช่น LAW301" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;font-size:16px;">
+            </div>
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">${txt33('ชื่อวิชา *', 'Course Name *')}</label>
+              <input id="editMkName" type="text" value="${esc33(mk.name)}" placeholder="ชื่อวิชา" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;font-size:16px;">
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1.3fr 1fr;gap:8px;">
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">${txt33('ห้องเรียน (Room)', 'Room')}</label>
+              <input id="editMkRoom" type="text" value="${esc33(mk.room)}" placeholder="เช่น SC-402" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;font-size:16px;">
+            </div>
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">${txt33('กลุ่มเรียน (Sec)', 'Section (Sec)')}</label>
+              <input id="editMkSec" type="text" value="${esc33(mk.sec)}" placeholder="เช่น 01" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px 10px;border-radius:8px;font-size:16px;">
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">${txt33('เวลาเริ่ม *', 'Start Time *')}</label>
+              <input id="editMkStart" type="time" value="${esc33(mk.start)}" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px;border-radius:8px;font-size:16px;-webkit-appearance:none;">
+            </div>
+            <div style="min-width:0;">
+              <label style="color:#94a3b8;font-size:11px;display:block;margin-bottom:3px;">${txt33('เวลาเลิกเรียน *', 'End Time *')}</label>
+              <input id="editMkEnd" type="time" value="${esc33(mk.end)}" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:8px;border-radius:8px;font-size:16px;-webkit-appearance:none;">
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px;">
+            <button type="button" onclick="document.getElementById('editMakeupModal').style.display='none'" style="background:#1e293b;color:#cbd5e1;font-weight:bold;border:1px solid #334155;padding:10px;border-radius:10px;cursor:pointer;">${txt33('ยกเลิก', 'Cancel')}</button>
+            <button type="button" onclick="saveEditedMakeup('${esc33(mk.id)}')" style="background:#10b981;color:#020617;font-weight:bold;border:none;padding:10px;border-radius:10px;cursor:pointer;">${txt33('บันทึกการแก้ไข', 'Save Changes')}</button>
+          </div>
+        </div>
+      </div>
+    `;
+    modal.style.display = 'flex';
+  };
+
+  window.saveEditedMakeup = function(id) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    const mk = currentUser.items.find((i) => String(i.id) === String(id) && i.type === 'makeup');
+    if (!mk) return;
+
+    const date = (document.getElementById('editMkDate')?.value || '').trim();
+    const code = (document.getElementById('editMkCode')?.value || '').trim();
+    const name = (document.getElementById('editMkName')?.value || '').trim();
+    const room = (document.getElementById('editMkRoom')?.value || '').trim();
+    const sec = (document.getElementById('editMkSec')?.value || '').trim();
+    const start = (document.getElementById('editMkStart')?.value || '').trim();
+    const end = (document.getElementById('editMkEnd')?.value || '').trim();
+
+    if (!date || !name || !start || !end) {
+      return alert(txt33(
+        'กรุณากรอกวันที่ ชื่อวิชา เวลาเริ่ม และเวลาเลิกเรียนให้ครบครับ',
+        'Please fill in date, course name, start time, and end time.'
+      ));
+    }
+
+    const minsDiff = safeMins33(end) - safeMins33(start);
+    if (minsDiff <= 0) {
+      return alert(txt33('เวลาเลิกเรียนต้องมากกว่าเวลาเริ่มเรียนครับ', 'End time must be after start time.'));
+    }
+
+    mk.date = date;
+    mk.code = code;
+    mk.name = name;
+    mk.room = room;
+    mk.sec = sec;
+    mk.start = start;
+    mk.end = end;
+    mk.hours = Number((minsDiff / 60).toFixed(1));
+
+    const modal = document.getElementById('editMakeupModal');
+    if (modal) modal.style.display = 'none';
+
+    window.purgeExpiredMakeupClasses(false);
+    if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    if (typeof window.renderAll === 'function') window.renderAll();
+
+    const gridModal = document.getElementById('timetableGridModal');
+    if (gridModal && gridModal.style.display === 'flex' && typeof window.openTimetableGrid === 'function') {
+      window.openTimetableGrid();
+      if (currentUser.items.some((i) => String(i.id) === String(id)) && typeof window.inspectGridMakeupClass === 'function') {
+        window.inspectGridMakeupClass(id);
+      }
+    }
+
+    alert(txt33(
+      `บันทึกการแก้ไขคาบชดเชย "${name}" เรียบร้อยแล้ว!`,
+      `Saved changes to make-up class "${name}"!`
+    ));
+  };
+
+  /* --- 1.2 ปรับปุ่มของรายการ type === 'makeup' ในหน้าหลัก (#todayList) --- */
+  function patchMakeupButtonsInTodayList() {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    const listEl = document.getElementById('todayList');
+    if (!listEl) return;
+
+    const today = safeToday33();
+    const todayMakeups = currentUser.items.filter((i) => i && i.type === 'makeup' && i.date === today);
+    if (!todayMakeups.length) return;
+
+    const rows = Array.from(listEl.querySelectorAll('.item-row'));
+    rows.forEach((row) => {
+      const rowText = row.textContent || '';
+      const matched = todayMakeups.find((mk) => {
+        const expectedTitle = `${mk.code ? `[${mk.code}] ` : ''}${mk.name}`;
+        return rowText.includes(expectedTitle) && rowText.includes(`${mk.start} - ${mk.end}`);
+      });
+      if (!matched) return;
+
+      const strongEl = row.querySelector('strong');
+      if (strongEl && !row.querySelector('.addon-mk-tag-dash')) {
+        const tag = document.createElement('span');
+        tag.className = 'addon-mk-tag-dash';
+        tag.style.cssText = 'background:rgba(168,85,247,0.2);border:1px solid #a855f7;color:#e9d5ff;font-size:10px;font-weight:800;padding:1px 6px;border-radius:6px;';
+        tag.textContent = txt33('[ชดเชย]', '[Make-up]');
+        strongEl.insertAdjacentElement('beforebegin', tag);
+      }
+
+      const roomSecLabel = formatRoomSec33(matched, true);
+      if (strongEl && roomSecLabel && !row.querySelector('.addon-mk-roomsec-dash')) {
+        const rs = document.createElement('span');
+        rs.className = 'addon-mk-roomsec-dash';
+        rs.style.cssText = 'color:#c084fc;font-size:12px;font-weight:600;';
+        rs.textContent = roomSecLabel;
+        strongEl.insertAdjacentElement('afterend', rs);
+      }
+
+      const actionWrap = row.children[1];
+      if (!actionWrap) return;
+
+      const isChecked = matched.lastCheckedDate === today || matched.done;
+      if (isChecked) {
+        actionWrap.innerHTML = '';
+        return;
+      }
+
+      if (!actionWrap.querySelector('.addon-mk-attend-btn')) {
+        actionWrap.innerHTML = `
+          <button type="button" class="btn btn-ok btn-sm addon-mk-attend-btn" onclick="attendMakeupClass('${esc33(matched.id)}', true)">${txt33('เข้าเรียน (+5)', 'Attend (+5)')}</button>
+          <button type="button" class="btn btn-danger btn-sm addon-mk-absent-btn" onclick="attendMakeupClass('${esc33(matched.id)}', false)">${txt33('ขาดเรียน', 'Absent')}</button>
+        `;
+      }
+    });
+  }
+
+  /* --- 1.3 ปรับปุ่มในหน้ารายการเรียนชดเชย (#sec-makeup / #list-makeup) --- */
+  function patchMakeupSectionList() {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    const listWrap = document.getElementById('list-makeup') || document.getElementById('sec-makeup');
+    if (!listWrap) return;
+
+    const today = safeToday33();
+    const makeups = currentUser.items.filter((i) => i && i.type === 'makeup');
+    const rows = Array.from(listWrap.querySelectorAll('.item-row'));
+
+    rows.forEach((row) => {
+      const rowText = row.textContent || '';
+      const matched = makeups.find((mk) => {
+        const hasName = mk.name && rowText.includes(mk.name);
+        const hasTime = mk.start && mk.end && rowText.includes(mk.start) && rowText.includes(mk.end);
+        const hasDate = !mk.date || rowText.includes(mk.date);
+        return hasName && hasTime && hasDate;
+      });
+      if (!matched) return;
+
+      const strongEl = row.querySelector('strong');
+      const roomSecLabel = formatRoomSec33(matched, true);
+      let rsBadge = row.querySelector('.addon-mk-list-roomsec');
+      if (strongEl && roomSecLabel) {
+        if (!rsBadge) {
+          rsBadge = document.createElement('span');
+          rsBadge.className = 'addon-mk-list-roomsec';
+          rsBadge.style.cssText = 'color:#c084fc;font-size:12px;font-weight:600;';
+          strongEl.insertAdjacentElement('afterend', rsBadge);
+        }
+        rsBadge.textContent = roomSecLabel;
+      } else if (rsBadge && !roomSecLabel) {
+        rsBadge.remove();
+      }
+
+      const actionWrap = row.children[1] || row;
+      // ลบปุ่ม "เริ่มจับเวลา" และ "ใช้ Skip Pass" ออก
+      Array.from(actionWrap.querySelectorAll('button')).forEach((btn) => {
+        const onClickStr = (btn.getAttribute('onclick') || '').toLowerCase();
+        const label = (btn.textContent || '').trim().toLowerCase();
+        if (
+          onClickStr.includes('startfocustimer') ||
+          onClickStr.includes('useskippass') ||
+          label.includes('เริ่มจับเวลา') ||
+          label.includes('start timer') ||
+          label.includes('skip pass')
+        ) {
+          btn.remove();
+        }
+      });
+
+      const isToday = matched.date === today;
+      const isChecked = matched.lastCheckedDate === today || matched.done;
+
+      if (isToday && !isChecked) {
+        if (!actionWrap.querySelector('.addon-mk-sec-attend')) {
+          const attBtn = document.createElement('button');
+          attBtn.type = 'button';
+          attBtn.className = 'btn btn-ok btn-sm addon-mk-sec-attend';
+          attBtn.textContent = txt33('เข้าเรียน (+5)', 'Attend (+5)');
+          attBtn.onclick = () => window.attendMakeupClass(matched.id, true);
+
+          const absBtn = document.createElement('button');
+          absBtn.type = 'button';
+          absBtn.className = 'btn btn-danger btn-sm addon-mk-sec-absent';
+          absBtn.textContent = txt33('ขาดเรียน', 'Absent');
+          absBtn.onclick = () => window.attendMakeupClass(matched.id, false);
+
+          actionWrap.insertBefore(absBtn, actionWrap.firstChild);
+          actionWrap.insertBefore(attBtn, actionWrap.firstChild);
+        }
+      } else {
+        actionWrap.querySelectorAll('.addon-mk-sec-attend, .addon-mk-sec-absent').forEach((b) => b.remove());
+      }
+
+      // เพิ่มปุ่ม "แก้ไข" (สีน้ำเงิน/ฟ้า สไตล์เดียวกับหน้าวิชาเรียน) ให้ทุกรายการ
+      let editBtn = actionWrap.querySelector('.addon-mk-edit-btn');
+      if (!editBtn) {
+        editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'btn btn-sm addon-mk-edit-btn';
+        editBtn.style.cssText = 'background:#1e3a8a;border:1px solid #3b82f6;color:#93c5fd;font-weight:bold;';
+        editBtn.textContent = txt33('แก้ไข', 'Edit');
+        const delBtn = Array.from(actionWrap.querySelectorAll('button')).find((b) =>
+          (b.getAttribute('onclick') || '').toLowerCase().includes('delete') ||
+          (b.textContent || '').trim() === 'ลบ' ||
+          (b.textContent || '').trim().toLowerCase() === 'delete'
+        );
+        if (delBtn) {
+          actionWrap.insertBefore(editBtn, delBtn);
+        } else {
+          actionWrap.appendChild(editBtn);
+        }
+      }
+      editBtn.onclick = () => window.openEditMakeupModal(matched.id);
+    });
+  }
+
+  /* --- 3. แสดงคาบเรียนชดเชยในตารางเรียนรายสัปดาห์ (openTimetableGrid) เฉพาะสัปดาห์ปัจจุบัน --- */
+  window.inspectGridMakeupClass = function(id) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    const mk = currentUser.items.find((i) => String(i.id) === String(id) && i.type === 'makeup');
+    const box = document.getElementById('gridClassDetail');
+    if (!mk || !box) return;
+
+    const today = safeToday33();
+    const isToday = mk.date === today;
+    const checked = mk.lastCheckedDate === today || mk.done;
+    const roomSecLabel = formatRoomSec33(mk, true);
+
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div>
+          <span style="background:rgba(168,85,247,0.22);border:1px solid #a855f7;color:#e9d5ff;font-size:10px;font-weight:800;padding:2px 6px;border-radius:6px;margin-right:4px;">${txt33('[ชดเชย]', '[Make-up]')}</span>
+          <strong style="color:#fff;font-size:13px;">${esc33(mk.code ? `[${mk.code}] ` : '')}${esc33(mk.name)}</strong>
+          ${roomSecLabel ? `<span style="color:#c084fc;font-size:12px;font-weight:bold;">${esc33(roomSecLabel)}</span>` : ''}
+          <div style="color:#94a3b8;margin-top:3px;">
+            ${txt33('วันที่นัด:', 'Date:')} ${esc33(mk.date)} | ${txt33('เวลา', 'Time')} ${esc33(mk.start)} - ${esc33(mk.end)} (${mk.hours || 0} ${txt33('ชม.', 'hrs')})
+          </div>
+        </div>
+        <div class="addon-grid-actions" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm" style="background:#1e3a8a;border:1px solid #3b82f6;color:#93c5fd;font-weight:bold;" onclick="openEditMakeupModal('${esc33(mk.id)}')">${txt33('แก้ไข', 'Edit')}</button>
+          ${isToday && !checked ? `
+            <button type="button" class="btn btn-ok btn-sm" onclick="attendMakeupClass('${esc33(mk.id)}', true)">${txt33('เข้าเรียน (+5)', 'Attend (+5)')}</button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="attendMakeupClass('${esc33(mk.id)}', false)">${txt33('ขาดเรียน', 'Absent')}</button>
+          ` : (checked ? `<span class="badge badge-ok">${txt33('เช็คชื่อแล้ว', 'Checked In')}</span>` : '')}
+        </div>
+      </div>
+    `;
+  };
+
+  const _prevOpenTimetableGrid33 = window.openTimetableGrid;
+  window.openTimetableGrid = function() {
+    window.purgeExpiredMakeupClasses(false);
+    if (typeof _prevOpenTimetableGrid33 === 'function') {
+      _prevOpenTimetableGrid33.apply(this, arguments);
+    }
+
+    const modal = document.getElementById('timetableGridModal');
+    if (!modal || typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+
+    const classes = currentUser.items.filter((i) => i && i.type === 'class');
+    const weekMakeups = currentUser.items.filter((i) => i && i.type === 'makeup' && isDateInCurrentWeek(i.date));
+    if (!weekMakeups.length) return;
+
+    const todayDow = new Date().getDay();
+
+    let minHour = 8;
+    let maxHour = 19;
+    [...classes, ...weekMakeups].forEach((item) => {
+      const sMins = safeMins33(item.start);
+      const eMins = safeMins33(item.end);
+      if (sMins > 0) minHour = Math.min(minHour, Math.floor(sMins / 60));
+      if (eMins > 0) {
+        const endCol = Math.max(Math.floor(sMins / 60), Math.ceil(eMins / 60) - 1);
+        maxHour = Math.max(maxHour, Math.min(23, endCol));
+      }
+    });
+
+    const hours = [];
+    for (let h = minHour; h <= maxHour; h++) hours.push(h);
+
+    const headerCells = hours.map((h) =>
+      `<th style="min-width:68px;padding:8px 4px;border:1px solid #334155;background:#0f172a;color:#94a3b8;font-size:11px;text-align:center;">${String(h).padStart(2, '0')}:00</th>`
+    ).join('');
+
+    const rowsHtml = DAYS_INFO.map((dayObj) => {
+      const isToday = dayObj.d === todayDow;
+      const dayClasses = classes.filter((c) => Number(c.day) === dayObj.d);
+      const dayMakeups = weekMakeups.filter((m) => safeParseDate33(m.date).getDay() === dayObj.d);
+      let cells = '';
+      let skipUntil = -1;
+
+      hours.forEach((h) => {
+        if (h < skipUntil) return;
+        const foundClass = dayClasses.find((c) => Math.floor(safeMins33(c.start) / 60) === h);
+        const foundMakeup = !foundClass
+          ? dayMakeups.find((m) => Math.floor(safeMins33(m.start) / 60) === h)
+          : null;
+
+        if (foundClass) {
+          const startH = Math.floor(safeMins33(foundClass.start) / 60);
+          const endH = Math.ceil(safeMins33(foundClass.end) / 60);
+          const span = Math.max(1, Math.min(endH - startH, (maxHour + 1) - h));
+          skipUntil = h + span;
+
+          const remain = (foundClass.maxAbs || 0) - (foundClass.absentCount || 0);
+          const isRisk = remain <= 1;
+          const bg = isRisk ? 'rgba(239,68,68,0.22)' : 'rgba(16,185,129,0.18)';
+          const border = isRisk ? '#ef4444' : '#10b981';
+
+          const rsPlain = formatRoomSec33(foundClass, false);
+          const rsHtml = rsPlain
+            ? `<div style="font-size:10px;color:#7dd3fc;margin-top:2px;font-weight:600;">${esc33(rsPlain)}</div>`
+            : '';
+
+          cells += `<td colspan="${span}" onclick="inspectGridClass('${esc33(foundClass.id)}')" style="padding:6px;border:1px solid #334155;background:${bg};border-left:3px solid ${border};cursor:pointer;vertical-align:top;">
+            <div style="font-size:11px;font-weight:bold;color:#fff;line-height:1.25;">${esc33(foundClass.code ? `[${foundClass.code}] ` : '')}${esc33(foundClass.name)}</div>
+            <div style="font-size:10px;color:#cbd5e1;margin-top:3px;">${esc33(foundClass.start)}-${esc33(foundClass.end)}</div>
+            ${rsHtml}
+          </td>`;
+        } else if (foundMakeup) {
+          const startH = Math.floor(safeMins33(foundMakeup.start) / 60);
+          const endH = Math.ceil(safeMins33(foundMakeup.end) / 60);
+          const span = Math.max(1, Math.min(endH - startH, (maxHour + 1) - h));
+          skipUntil = h + span;
+
+          const rsPlain = formatRoomSec33(foundMakeup, false);
+          const rsHtml = rsPlain
+            ? `<div style="font-size:10px;color:#f3e8ff;margin-top:2px;font-weight:600;">${esc33(rsPlain)}</div>`
+            : '';
+
+          cells += `<td colspan="${span}" onclick="inspectGridMakeupClass('${esc33(foundMakeup.id)}')" style="padding:6px;border:1px solid #581c87;background:rgba(168,85,247,0.24);border-left:3.5px solid #a855f7;cursor:pointer;vertical-align:top;">
+            <div style="display:inline-block;background:#9333ea;color:#fff;font-size:9px;font-weight:900;padding:1px 5px;border-radius:4px;margin-bottom:2px;">${txt33('[ชดเชย]', '[Make-up]')}</div>
+            <div style="font-size:11px;font-weight:bold;color:#fff;line-height:1.25;">${esc33(foundMakeup.code ? `[${foundMakeup.code}] ` : '')}${esc33(foundMakeup.name)}</div>
+            <div style="font-size:10px;color:#e9d5ff;margin-top:3px;">${esc33(foundMakeup.start)}-${esc33(foundMakeup.end)}</div>
+            ${rsHtml}
+          </td>`;
+        } else {
+          cells += `<td style="border:1px solid #1e293b;background:${isToday ? 'rgba(16,185,129,0.04)' : 'transparent'};"></td>`;
+        }
+      });
+
+      const dayLabel = isEn33() ? dayObj.en : dayObj.th;
+      const todayTag = isToday ? `<div style="font-size:9px;color:#6ee7b7;">${txt33('(วันนี้)', '(Today)')}</div>` : '';
+
+      return `<tr>
+        <th style="position:sticky;left:0;z-index:2;min-width:62px;padding:10px 6px;border:1px solid #334155;background:${isToday ? '#064e3b' : '#0f172a'};color:${isToday ? '#34d399' : '#e2e8f0'};font-size:12px;text-align:center;">
+          ${dayLabel}${todayTag}
+        </th>
+        ${cells}
+      </tr>`;
+    }).join('');
+
+    const tableEl = modal.querySelector('table');
+    if (tableEl) {
+      tableEl.style.minWidth = `${Math.max(860, 70 + hours.length * 70)}px`;
+      tableEl.innerHTML = `
+        <thead>
+          <tr>
+            <th style="position:sticky;left:0;top:0;z-index:3;background:#0f172a;border:1px solid #334155;padding:8px;color:#10b981;font-size:12px;">${txt33('วัน / เวลา', 'Day / Time')}</th>
+            ${headerCells}
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      `;
+    }
+  };
+
+  /* --- Extend / Wrap ฟังก์ชันเดิมแบบ Non-destructive --- */
+  const _prevBootApp33 = window.bootApp;
+  window.bootApp = function() {
+    const res = typeof _prevBootApp33 === 'function' ? _prevBootApp33.apply(this, arguments) : undefined;
+    setTimeout(() => {
+      window.purgeExpiredMakeupClasses(true);
+      injectRoomSecIntoMakeupForm();
+      patchMakeupButtonsInTodayList();
+      patchMakeupSectionList();
+    }, 180);
+    return res;
+  };
+
+  const _prevRenderDashboard33 = window.renderDashboard;
+  window.renderDashboard = function() {
+    window.purgeExpiredMakeupClasses(false);
+    const res = typeof _prevRenderDashboard33 === 'function' ? _prevRenderDashboard33.apply(this, arguments) : undefined;
+    patchMakeupButtonsInTodayList();
+    return res;
+  };
+
+  const _prevRenderAll33 = window.renderAll;
+  window.renderAll = function() {
+    window.purgeExpiredMakeupClasses(false);
+    const res = typeof _prevRenderAll33 === 'function' ? _prevRenderAll33.apply(this, arguments) : undefined;
+    injectRoomSecIntoMakeupForm();
+    patchMakeupButtonsInTodayList();
+    patchMakeupSectionList();
+    return res;
+  };
+
+  const _prevToggleAddonForceLang33 = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function() {
+    const res = typeof _prevToggleAddonForceLang33 === 'function'
+      ? _prevToggleAddonForceLang33.apply(this, arguments)
+      : undefined;
+    patchMakeupButtonsInTodayList();
+    patchMakeupSectionList();
+    const gridModal = document.getElementById('timetableGridModal');
+    if (gridModal && gridModal.style.display === 'flex' && typeof window.openTimetableGrid === 'function') {
+      window.openTimetableGrid();
+    }
+    return res;
+  };
+
+  let _obs33Timer = null;
+  const obs33 = new MutationObserver(() => {
+    clearTimeout(_obs33Timer);
+    _obs33Timer = setTimeout(() => {
+      injectRoomSecIntoMakeupForm();
+      patchMakeupButtonsInTodayList();
+      patchMakeupSectionList();
+    }, 60);
+  });
+
+  function startMakeupAddon33() {
+    window.purgeExpiredMakeupClasses(false);
+    injectRoomSecIntoMakeupForm();
+    patchMakeupButtonsInTodayList();
+    patchMakeupSectionList();
+    if (document.body) {
+      obs33.observe(document.body, { childList: true, subtree: true });
+    }
+    setInterval(() => {
+      window.purgeExpiredMakeupClasses(true);
+    }, 30000);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startMakeupAddon33);
+  } else {
+    startMakeupAddon33();
+  }
+})();
