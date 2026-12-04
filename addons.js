@@ -15067,3 +15067,1092 @@ window.addEventListener('submit', function(e) {
     setTimeout(() => processIncomingPvpQueue35(), 550);
   }
 })();
+/* === 36. DAILY QUEST TIMER, START FLOW, AI PHOTO AUDIT & REWARD CLAWBACK === */
+(function initDailyQuestTimerAiAuditAndClawback() {
+  const DQ36_STYLE_ID = 'dq36TimerAuditStyles';
+  const DQ36_DB_URL = typeof FIREBASE_DB_URL !== 'undefined'
+    ? FIREBASE_DB_URL
+    : 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+
+  const TIER_MIN_SECONDS = {
+    easy: 5 * 60,         // 5 นาที
+    normal: 15 * 60,      // 15 นาที
+    hard: 30 * 60,        // 30 นาที
+    catastrophe: 45 * 60  // 45 นาที
+  };
+
+  const TIER_EXP_VALUES = {
+    easy: 50,
+    normal: 100,
+    hard: 200,
+    catastrophe: 500
+  };
+
+  let _dq36CountdownTimer = null;
+  let _dq36TopBadgeTimer = null;
+  let _dq36IsCompleting = false;
+  let _dq36IsProcessingClawback = false;
+  let _dq36IsSyncing = false;
+
+  function isDq36En() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function dq36Txt(th, en) {
+    return isDq36En() ? en : th;
+  }
+
+  function dq36Today() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function dq36SafeKey(id) {
+    if (typeof safeCloudKey === 'function') return safeCloudKey(id);
+    return encodeURIComponent(String(id || '').trim().toLowerCase()).replace(/\./g, '%2E');
+  }
+
+  function dq36Esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function injectDq36Styles() {
+    if (document.getElementById(DQ36_STYLE_ID)) return;
+    const st = document.createElement('style');
+    st.id = DQ36_STYLE_ID;
+    st.textContent = `
+      .dq36-timer-box {
+        background: linear-gradient(135deg, #020617 0%, #0f172a 100%);
+        border: 1.5px solid #38bdf8;
+        border-radius: 14px;
+        padding: 14px;
+        text-align: center;
+        margin-bottom: 12px;
+        box-shadow: 0 8px 24px rgba(56, 189, 248, 0.16);
+      }
+      .dq36-countdown-digits {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 28px;
+        font-weight: 900;
+        letter-spacing: 2px;
+        color: #38bdf8;
+        margin: 6px 0;
+        text-shadow: 0 0 14px rgba(56, 189, 248, 0.45);
+      }
+      .dq36-top-timer-pill {
+        position: absolute;
+        bottom: -9px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: #0284c7;
+        color: #ffffff;
+        border: 1px solid #bae6fd;
+        border-radius: 999px;
+        padding: 0 5px;
+        font-size: 9px;
+        font-weight: 900;
+        line-height: 1.3;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        white-space: nowrap;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.75);
+        pointer-events: none;
+        z-index: 6;
+      }
+    `;
+    document.head.appendChild(st);
+  }
+
+  /* --- 1. คำนวณระยะเวลาภารกิจอัตโนมัติ (requiredDurationSec) & ฟอร์แมต HH:MM:SS --- */
+  function computeRequiredDurationSec(q) {
+    if (!q) return 300;
+    const existing = Number(q.requiredDurationSec);
+    if (!Number.isNaN(existing) && existing > 0) return Math.round(existing);
+
+    const combinedText = `${q.thTitle || ''} ${q.thDesc || ''} ${q.enTitle || ''} ${q.enDesc || ''}`;
+
+    // จับรูปแบบชั่วโมง (ไทย / อังกฤษ)
+    const hrMatch = combinedText.match(/(\d+(?:\.\d+)?)\s*(?:ชั่วโมง|ชม\.?|hours?|hrs?)/i);
+    if (hrMatch) {
+      const hrs = parseFloat(hrMatch[1]);
+      if (!Number.isNaN(hrs) && hrs > 0) {
+        return Math.round(hrs * 3600);
+      }
+    }
+
+    // จับรูปแบบนาที (ไทย / อังกฤษ)
+    const minMatch = combinedText.match(/(\d+(?:\.\d+)?)\s*(?:นาที|mins?|minutes?)/i);
+    if (minMatch) {
+      const mins = parseFloat(minMatch[1]);
+      if (!Number.isNaN(mins) && mins > 0) {
+        return Math.round(mins * 60);
+      }
+    }
+
+    const tierKey = String(q.tier || 'easy').toLowerCase();
+    return TIER_MIN_SECONDS[tierKey] || 300;
+  }
+
+  function formatDurationHms(totalSec) {
+    const safeSec = Math.max(0, Math.floor(Number(totalSec) || 0));
+    const hh = String(Math.floor(safeSec / 3600)).padStart(2, '0');
+    const mm = String(Math.floor((safeSec % 3600) / 60)).padStart(2, '0');
+    const ss = String(safeSec % 60).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  }
+
+  function formatCompactTimerBadge(totalSec) {
+    const safeSec = Math.max(0, Math.floor(Number(totalSec) || 0));
+    const hrs = Math.floor(safeSec / 3600);
+    const mins = Math.floor((safeSec % 3600) / 60);
+    const secs = safeSec % 60;
+    if (hrs > 0) {
+      return `${hrs}:${String(mins).padStart(2, '0')}h`;
+    }
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
+  function formatHumanDurationLabel(totalSec) {
+    const safeSec = Math.max(0, Math.floor(Number(totalSec) || 0));
+    const hrs = Math.floor(safeSec / 3600);
+    const mins = Math.floor((safeSec % 3600) / 60);
+    if (hrs > 0 && mins > 0) {
+      return dq36Txt(`${hrs} ชั่วโมง ${mins} นาที`, `${hrs} hr ${mins} min`);
+    }
+    if (hrs > 0) {
+      return dq36Txt(`${hrs} ชั่วโมง`, `${hrs} hour(s)`);
+    }
+    return dq36Txt(`${Math.max(1, mins)} นาที`, `${Math.max(1, mins)} minute(s)`);
+  }
+
+  function getRemainingQuestSeconds(q) {
+    if (!q || q.status !== 'in_progress') return 0;
+    const reqSec = computeRequiredDurationSec(q);
+    const startedAt = Number(q.startedAt) || 0;
+    if (!startedAt) return reqSec;
+    const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+    return Math.max(0, reqSec - Math.max(0, elapsedSec));
+  }
+
+  function clearDq36CountdownInterval() {
+    if (_dq36CountdownTimer) {
+      clearInterval(_dq36CountdownTimer);
+      _dq36CountdownTimer = null;
+    }
+  }
+
+  /* --- อัปเดตป้ายเวลาถอยหลังเล็กๆ บนปุ่ม #topRightQuestBtn --- */
+  function updateTopRightQuestCountdownBadge() {
+    const btn = document.getElementById('topRightQuestBtn');
+    if (!btn) return;
+    let pill = document.getElementById('dq36TopTimerPill');
+
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.dailyQuest) {
+      if (pill) pill.remove();
+      return;
+    }
+
+    const q = currentUser.dailyQuest;
+    const isToday = q.date === dq36Today();
+    if (!isToday || q.completed || q.status !== 'in_progress') {
+      if (pill) pill.remove();
+      return;
+    }
+
+    const remain = getRemainingQuestSeconds(q);
+    if (!pill) {
+      pill = document.createElement('span');
+      pill.id = 'dq36TopTimerPill';
+      pill.className = 'dq36-top-timer-pill';
+      btn.appendChild(pill);
+    }
+
+    if (remain > 0) {
+      pill.textContent = `⏳${formatCompactTimerBadge(remain)}`;
+      pill.style.background = '#0284c7';
+      pill.style.borderColor = '#bae6fd';
+    } else {
+      pill.textContent = dq36Txt('พร้อมส่ง!', 'READY');
+      pill.style.background = '#059669';
+      pill.style.borderColor = '#6ee7b7';
+    }
+  }
+
+  function ensureGlobalTopBadgeTicker() {
+    if (_dq36TopBadgeTimer) return;
+    _dq36TopBadgeTimer = setInterval(() => {
+      updateTopRightQuestCountdownBadge();
+    }, 1000);
+  }
+
+  /* --- 1. ปุ่มเริ่มทำภารกิจ (Start Quest) --- */
+  window.startTodayDailyQuestTimer = function() {
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.dailyQuest) return;
+    const q = currentUser.dailyQuest;
+    if (q.completed || q.status === 'completed' || q.status === 'declined' || q.status === 'failed') return;
+
+    const reqSec = computeRequiredDurationSec(q);
+    q.status = 'in_progress';
+    q.startedAt = Date.now();
+    q.requiredDurationSec = reqSec;
+
+    if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    if (typeof window.updateTopRightQuestBadge === 'function') window.updateTopRightQuestBadge();
+    updateTopRightQuestCountdownBadge();
+
+    if (typeof window.showIosInAppBanner === 'function') {
+      window.showIosInAppBanner(
+        dq36Txt('▶️ เริ่มจับเวลาทำภารกิจแล้ว!', '▶️ Quest Timer Started!'),
+        dq36Txt(
+          `ลุยเลย! ระบบกำลังนับถอยหลัง ${formatHumanDurationLabel(reqSec)} จนกว่าจะครบเวลาส่งหลักฐาน`,
+          `Timer running for ${formatHumanDurationLabel(reqSec)} until proof submission unlocks.`
+        )
+      );
+    }
+
+    if (typeof window.renderDailyQuestModalBody === 'function') {
+      window.renderDailyQuestModalBody();
+    }
+  };
+
+  /* --- Extend acceptTodayDailyQuest: รับคำท้าแล้วเข้าสู่สถานะ accepted (ยังไม่เริ่มจับเวลา) --- */
+  const _prevAcceptTodayDailyQuest36 = window.acceptTodayDailyQuest;
+  window.acceptTodayDailyQuest = function() {
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.dailyQuest) return;
+    const q = currentUser.dailyQuest;
+
+    if (typeof _prevAcceptTodayDailyQuest36 === 'function') {
+      _prevAcceptTodayDailyQuest36.apply(this, arguments);
+    } else {
+      q.status = 'accepted';
+      q.acceptedAt = new Date().toISOString();
+    }
+
+    if (q.status === 'accepted') {
+      q.requiredDurationSec = computeRequiredDurationSec(q);
+      q.startedAt = null;
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderDailyQuestModalBody === 'function') window.renderDailyQuestModalBody();
+    }
+  };
+
+  /* --- Extend closeDailyQuestModal เพื่อเคลียร์ Interval กัน Memory Leak --- */
+  const _prevCloseDailyQuestModal36 = window.closeDailyQuestModal;
+  window.closeDailyQuestModal = function() {
+    clearDq36CountdownInterval();
+    if (typeof _prevCloseDailyQuestModal36 === 'function') {
+      return _prevCloseDailyQuestModal36.apply(this, arguments);
+    }
+    const modal = document.getElementById('addonQuestModal');
+    if (modal) modal.style.display = 'none';
+  };
+
+  /* --- Extend renderDailyQuestModalBody แยก 4 ขั้นตอนชัดเจน --- */
+  const _prevRenderDailyQuestModalBody36 = window.renderDailyQuestModalBody;
+  window.renderDailyQuestModalBody = function() {
+    clearDq36CountdownInterval();
+    injectDq36Styles();
+
+    if (typeof _prevRenderDailyQuestModalBody36 === 'function') {
+      _prevRenderDailyQuestModalBody36.apply(this, arguments);
+    }
+
+    const modal = document.getElementById('addonQuestModal');
+    if (!modal || typeof currentUser === 'undefined' || !currentUser || !currentUser.dailyQuest) return;
+
+    const q = currentUser.dailyQuest;
+    if (q.completed || q.status === 'completed' || q.status === 'pending' || q.status === 'declined' || q.status === 'failed') {
+      updateTopRightQuestCountdownBadge();
+      return;
+    }
+
+    const card = modal.querySelector('.dq-modal-card');
+    if (!card) return;
+
+    const reqSec = computeRequiredDurationSec(q);
+    q.requiredDurationSec = reqSec;
+
+    // ลบส่วน UI เก่าของ status 'accepted' ที่มาจากส่วนที่ 22 (ช่องพิมพ์สรุป / ปุ่มส่งรูป / กล่องเตือนเดิม)
+    const oldInput = document.getElementById('dqProofSummaryInput');
+    if (oldInput && oldInput.parentElement) oldInput.parentElement.remove();
+    const oldSubmitBtn = document.getElementById('dqSubmitProofBtn');
+    if (oldSubmitBtn) oldSubmitBtn.remove();
+
+    Array.from(card.children).forEach((child) => {
+      const txt = child.textContent || '';
+      if (txt.includes('กำลังทำภารกิจ (เส้นตาย') || txt.includes('QUEST IN PROGRESS (Deadline')) {
+        child.remove();
+      }
+    });
+    card.querySelectorAll('.dq36-stage-container').forEach((el) => el.remove());
+
+    const stageWrap = document.createElement('div');
+    stageWrap.className = 'dq36-stage-container';
+
+    // ขั้นตอนที่ 2: accepted (กดรับคำท้าแล้ว แต่ยังไม่กดปุ่มเริ่มทำภารกิจ)
+    if (q.status === 'accepted') {
+      stageWrap.innerHTML = `
+        <div style="background:rgba(245,158,11,0.14);border:1.5px solid #f59e0b;border-radius:12px;padding:12px;margin-bottom:12px;color:#fde68a;font-size:12.5px;line-height:1.5;">
+          <div style="font-weight:900;font-size:13.5px;color:#fbbf24;margin-bottom:4px;">
+            ${dq36Txt('📌 รับคำท้าแล้ว — กดปุ่มเริ่มทำเพื่อเริ่มจับเวลาภารกิจ', '📌 Challenge Accepted — Press Start to Begin Quest Timer')}
+          </div>
+          <div>
+            ${dq36Txt(
+              `ระยะเวลาที่ต้องทำภารกิจนี้: <strong>${formatHumanDurationLabel(reqSec)}</strong> (${formatDurationHms(reqSec)})`,
+              `Required Quest Duration: <strong>${formatHumanDurationLabel(reqSec)}</strong> (${formatDurationHms(reqSec)})`
+            )}
+          </div>
+          <div style="font-size:11px;color:#cbd5e1;margin-top:4px;">
+            ${dq36Txt(
+              '* ช่องสรุปผลและกล้องถ่ายรูปส่งหลักฐานจะปลดล็อกอัตโนมัติเมื่อจับเวลาครบกำหนดเท่านั้น',
+              '* Summary input and live camera submission unlock only after the countdown completes.'
+            )}
+          </div>
+        </div>
+        <button id="dq36StartQuestBtn" type="button" onclick="startTodayDailyQuestTimer()" class="btn btn-primary" style="width:100%;padding:13px;font-size:14px;font-weight:900;background:linear-gradient(135deg,#0284c7,#10b981);border:none;color:#ffffff;border-radius:12px;box-shadow:0 6px 20px rgba(16,185,129,0.35);">
+          ${dq36Txt('▶️ เริ่มทำภารกิจ (Start Quest)', '▶️ Start Quest')}
+        </button>
+      `;
+      card.appendChild(stageWrap);
+      updateTopRightQuestCountdownBadge();
+      return;
+    }
+
+    // ขั้นตอนที่ 3 & 4: in_progress (กำลังนับเวลาถอยหลัง หรือ ครบเวลา 00:00:00 แล้ว)
+    if (q.status === 'in_progress') {
+      const renderInProgressContent = () => {
+        if (!document.body.contains(stageWrap) || modal.style.display === 'none') {
+          clearDq36CountdownInterval();
+          return;
+        }
+        const remainSec = getRemainingQuestSeconds(q);
+
+        if (remainSec > 0) {
+          stageWrap.innerHTML = `
+            <div class="dq36-timer-box">
+              <div style="font-size:12px;font-weight:800;color:#7dd3fc;">
+                ${dq36Txt('⏳ เหลือเวลาทำภารกิจอีก', '⏳ Remaining Quest Time')}
+              </div>
+              <div id="dq36CountdownDigits" class="dq36-countdown-digits">${formatDurationHms(remainSec)}</div>
+              <div style="font-size:11px;color:#94a3b8;">
+                ${dq36Txt(
+                  'ระบบกำลังจับเวลาแบบ Real-time (ปิดหน้าต่างหรือสลับแอปได้ เวลาเดินต่อเนื่อง)',
+                  'Real-time timestamp timer active (safe to close modal or switch apps).'
+                )}
+              </div>
+            </div>
+            <button type="button" disabled style="width:100%;padding:12px;font-size:13px;font-weight:800;background:#1e293b;border:1px solid #334155;color:#64748b;border-radius:10px;cursor:not-allowed;">
+              ${dq36Txt(`🔒 ล็อกการส่งหลักฐาน (รอครบ ${formatDurationHms(remainSec)})`, `🔒 Submission Locked (${formatDurationHms(remainSec)} left)`)}
+            </button>
+          `;
+        } else {
+          // ขั้นตอนที่ 4: ครบเวลา 00:00:00 แล้ว -> ปลดล็อกช่องกรอกสรุป + ปุ่มถ่ายรูปสด
+          clearDq36CountdownInterval();
+          stageWrap.innerHTML = `
+            <div style="background:rgba(16,185,129,0.16);border:1.5px solid #10b981;border-radius:12px;padding:10px 12px;font-size:12px;color:#6ee7b7;margin-bottom:12px;line-height:1.45;">
+              <strong>${dq36Txt('✅ ครบเวลาทำภารกิจแล้ว (00:00:00)!', '✅ Quest Timer Completed (00:00:00)!')}</strong><br/>
+              ${dq36Txt(
+                'กรุณาพิมพ์สรุปสิ่งที่ทำอย่างน้อย 15 ตัวอักษร แล้วถ่ายรูปสดหลักฐานจริง (AI จะตรวจสอบความถูกต้องของภาพ)',
+                'Write a summary (min 15 chars) and snap a live photo proof (AI Vision audit active).'
+              )}
+            </div>
+            <div style="margin-bottom:12px;">
+              <label for="dqProofSummaryInput" style="display:block;font-size:12px;color:#94a3b8;margin-bottom:5px;">
+                ${dq36Txt('สรุปสิ่งที่ทำสำเร็จ (อย่างน้อย 15 ตัวอักษร) *', 'Summary of what you completed (min 15 chars) *')}
+              </label>
+              <textarea id="dqProofSummaryInput" rows="3" placeholder="${dq36Txt('เช่น อ่านหนังสือบทที่ 5 จบครบตามเวลาและสรุปโน้ตเรียบร้อยแล้ว...', 'e.g. Completed Chapter 5 review and wrote full study notes...')}" style="width:100%;box-sizing:border-box;background:#020617;border:1px solid #334155;color:#fff;padding:10px;border-radius:10px;font-size:16px;resize:none;"></textarea>
+            </div>
+            <button id="dqSubmitProofBtn" type="button" onclick="completeTodayDailyQuest()" class="btn btn-ok" style="width:100%;padding:12px;font-size:14px;font-weight:800;background:#10b981;color:#020617;border:none;border-radius:10px;">
+              ${dq36Txt('📸 ส่งหลักฐานสำเร็จเควส (ถ่ายรูปสด)', '📸 Submit Proof & Complete Quest')}
+            </button>
+          `;
+        }
+      };
+
+      card.appendChild(stageWrap);
+      renderInProgressContent();
+
+      if (getRemainingQuestSeconds(q) > 0) {
+        _dq36CountdownTimer = setInterval(() => {
+          if (!document.body.contains(stageWrap) || modal.style.display === 'none') {
+            clearDq36CountdownInterval();
+            return;
+          }
+          const rem = getRemainingQuestSeconds(q);
+          const digitsEl = document.getElementById('dq36CountdownDigits');
+          if (rem > 0 && digitsEl) {
+            digitsEl.textContent = formatDurationHms(rem);
+            const lockBtn = stageWrap.querySelector('button[disabled]');
+            if (lockBtn) {
+              lockBtn.textContent = dq36Txt(
+                `🔒 ล็อกการส่งหลักฐาน (รอครบ ${formatDurationHms(rem)})`,
+                `🔒 Submission Locked (${formatDurationHms(rem)} left)`
+              );
+            }
+          } else {
+            renderInProgressContent();
+          }
+        }, 1000);
+      }
+    }
+
+    updateTopRightQuestCountdownBadge();
+  };
+
+  /* --- 2. ด่านที่ 2: ระบบตรวจภาพด้วย AI Vision (Gemini / OpenRouter API Key) --- */
+  async function verifyQuestPhotoWithAiVision(photoDataUrl, questTitleTh, questTitleEn, summaryText) {
+    const apiKey = String(currentUser?.settings?.apiKey || '').trim();
+    if (!apiKey || !photoDataUrl || !photoDataUrl.startsWith('data:image')) {
+      return { verified: true, skipped: true };
+    }
+
+    const base64Match = photoDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (!base64Match) return { verified: true, skipped: true };
+
+    const mimeType = base64Match[1];
+    const base64Data = base64Match[2];
+
+    const auditPrompt = [
+      'You are a strict anti-cheat photo auditor for a student discipline app.',
+      `Quest Name (TH): "${questTitleTh}"`,
+      `Quest Name (EN): "${questTitleEn}"`,
+      `Student Summary: "${summaryText}"`,
+      'Inspect the attached photo carefully:',
+      '1. Does this photo show genuine, relevant evidence matching the quest (e.g., study notes, books, solved problems, tidy desk, water bottle, workout gear/environment)?',
+      '2. Reject immediately if the photo is just a plain face selfie without work/study context, pitch black/dark/blurry wall/ceiling, or completely unrelated to the quest.',
+      'Reply ONLY with strict JSON in this exact format (no markdown): {"valid": true/false, "reasonTh": "เหตุผลสั้นๆ ภาษาไทย", "reasonEn": "Short reason in English"}'
+    ].join('\n');
+
+    try {
+      let rawText = '';
+
+      if (apiKey.startsWith('sk-or-')) {
+        const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiKey}`
+          },
+          body: JSON.stringify({
+            model: 'google/gemini-2.0-flash-001',
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: auditPrompt },
+                  { type: 'image_url', image_url: { url: photoDataUrl } }
+                ]
+              }
+            ]
+          })
+        });
+        const data = await res.json();
+        rawText = data?.choices?.[0]?.message?.content || '';
+      } else if (!apiKey.startsWith('gsk_')) {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { text: auditPrompt },
+                    { inlineData: { mimeType, data: base64Data } }
+                  ]
+                }
+              ]
+            })
+          }
+        );
+        const data = await res.json();
+        rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      } else {
+        // Groq text-only key: ข้ามการตรวจภาพเพื่อไม่ให้ค้าง
+        return { verified: true, skipped: true };
+      }
+
+      if (!rawText) return { verified: true, skipped: true };
+
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) return { verified: true, skipped: true };
+
+      const parsed = JSON.parse(jsonMatch[0]);
+      if (parsed && parsed.valid === false) {
+        return {
+          verified: false,
+          reasonTh: parsed.reasonTh || 'ภาพถ่ายไม่สอดคล้องกับภารกิจที่กำหนด (เช่น ภาพมืด เซลฟี่เปล่า หรือไม่เห็นหลักฐานจริง)',
+          reasonEn: parsed.reasonEn || 'Photo does not match the quest requirements (e.g., selfie, dark/blurry, or unrelated object).'
+        };
+      }
+      return { verified: true, skipped: false };
+    } catch (e) {
+      // หากเครือข่าย AI ขัดข้อง ให้ผ่านไปให้ระบบเพื่อนใน IG Grid ตรวจสอบต่อได้
+      return { verified: true, skipped: true };
+    }
+  }
+
+  /* --- 2. Override completeTodayDailyQuest เพิ่มด่านตรวจเวลาซ้ำ + AI Vision Audit + ฝัง metadata รางวัล --- */
+  window.completeTodayDailyQuest = async function() {
+    if (_dq36IsCompleting) return;
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.dailyQuest) return;
+
+    const q = currentUser.dailyQuest;
+    if (q.completed || q.status === 'completed') return;
+
+    // ด่านที่ 1: ตรวจสถานะและเวลาซ้ำระดับ Logic (กันแฮกเรียกฟังก์ชันข้ามขั้นตอน)
+    const reqSec = computeRequiredDurationSec(q);
+    if (q.status !== 'in_progress' || !q.startedAt) {
+      alert(dq36Txt(
+        '⛔ ยังไม่ได้กดเริ่มทำภารกิจ! กรุณากดปุ่ม "▶️ เริ่มทำภารกิจ (Start Quest)" และรอให้ครบเวลาก่อนส่งหลักฐาน',
+        '⛔ Quest timer not started! Press "Start Quest" and complete the countdown before submitting.'
+      ));
+      return;
+    }
+
+    const remainSec = getRemainingQuestSeconds(q);
+    if (remainSec > 0) {
+      alert(dq36Txt(
+        `⏳ ยังทำภารกิจไม่ครบเวลาที่กำหนด! เหลือเวลาอีก ${formatDurationHms(remainSec)}`,
+        `⏳ Required duration not reached yet! ${formatDurationHms(remainSec)} remaining.`
+      ));
+      return;
+    }
+
+    const summaryEl = document.getElementById('dqProofSummaryInput');
+    const summaryText = (summaryEl?.value || '').trim();
+    if (summaryText.length < 15) {
+      alert(dq36Txt(
+        'กรุณาพิมพ์สรุปสิ่งที่ทำอย่างน้อย 15 ตัวอักษรเพื่อยืนยันหลักฐานครับ!',
+        'Please write a completion summary of at least 15 characters!'
+      ));
+      summaryEl?.focus();
+      return;
+    }
+
+    if (/^(.)\1{6,}$/.test(summaryText.replace(/\s/g, ''))) {
+      alert(dq36Txt(
+        'ระบบตรวจพบการพิมพ์ข้อความซ้ำมั่วๆ กรุณาพิมพ์สรุปผลลัพธ์จริงครับ!',
+        'Spam/repeated characters detected. Please write a genuine summary!'
+      ));
+      return;
+    }
+
+    const btn = document.getElementById('dqSubmitProofBtn');
+    const origBtnText = btn ? btn.textContent : '';
+    _dq36IsCompleting = true;
+    if (btn) btn.disabled = true;
+
+    try {
+      const stampLabel = isDq36En() ? `Quest: ${q.enTitle}` : `เควส: ${q.thTitle}`;
+      let photoUrl = '';
+      if (typeof window.captureLivePhotoWithStamp === 'function') {
+        photoUrl = await window.captureLivePhotoWithStamp(stampLabel);
+      } else {
+        throw new Error(dq36Txt('ไม่พบระบบถ่ายรูปสด', 'Live camera module unavailable'));
+      }
+
+      // ด่านที่ 2: ตรวจภาพด้วย AI Vision (หากผู้ใช้ใส่ Gemini หรือ OpenRouter API Key ในตั้งค่า)
+      if (btn) {
+        btn.textContent = dq36Txt('🤖 AI กำลังตรวจสอบหลักฐานภาพถ่าย...', '🤖 AI Auditing Photo Proof...');
+      }
+
+      const aiCheck = await verifyQuestPhotoWithAiVision(
+        photoUrl,
+        q.thTitle || '',
+        q.enTitle || '',
+        summaryText
+      );
+
+      if (!aiCheck.verified) {
+        alert(dq36Txt(
+          `❌ AI ตรวจพบว่ารูปถ่ายไม่ผ่านเกณฑ์หลักฐาน!\nเหตุผล: ${aiCheck.reasonTh}\n\nกรุณาถ่ายรูปหลักฐานจริงที่สอดคล้องกับภารกิจใหม่อีกครั้ง`,
+          `❌ AI Photo Audit Rejected!\nReason: ${aiCheck.reasonEn}\n\nPlease capture a genuine photo matching the quest.`
+        ));
+        return;
+      }
+
+      const tierKey = String(q.tier || 'easy').toLowerCase();
+      const isCatastrophe = tierKey === 'catastrophe';
+      const defaultPtsMap = { easy: 15, normal: 30, hard: 60, catastrophe: 150 };
+      const defaultHpMap = { easy: 10, normal: 15, hard: 25, catastrophe: 100 };
+
+      const rewardPts = Number(q.rewardPts) || defaultPtsMap[tierKey] || 15;
+      const rewardHp = Number(q.rewardHp) || defaultHpMap[tierKey] || 10;
+      const rewardSkip = isCatastrophe ? 1 : (Number(q.rewardSkip) || 0);
+
+      q.completed = true;
+      q.status = 'completed';
+      q.completedAt = new Date().toISOString();
+      q.proofNote = summaryText;
+
+      // มอบรางวัลตามระดับความยาก
+      currentUser.points = (Number(currentUser.points) || 0) + rewardPts;
+      if (isCatastrophe) {
+        currentUser.hp = 100;
+        if (!currentUser.inv) currentUser.inv = { skip: 0, freeze: 0 };
+        currentUser.inv.skip = (Number(currentUser.inv.skip) || 0) + rewardSkip;
+      } else if (typeof window.changeHp === 'function') {
+        window.changeHp(rewardHp);
+      } else {
+        currentUser.hp = Math.min(100, (Number(currentUser.hp) || 0) + rewardHp);
+      }
+
+      const clearedShame = !!currentUser.shameBanner;
+      if (clearedShame) {
+        currentUser.shameBanner = '';
+      }
+
+      // ฝังข้อมูลรางวัลลง proofLogs เพื่อใช้ตรวจสอบและริบรางวัลคืนย้อนหลัง
+      if (!Array.isArray(currentUser.proofLogs)) currentUser.proofLogs = [];
+      currentUser.proofLogs.unshift({
+        id: 'pf_dq_' + Date.now(),
+        type: dq36Txt('เควสประจำวัน', 'Daily Quest'),
+        isDailyQuestProof: true,
+        questId: q.id,
+        questDate: q.date,
+        questTier: tierKey,
+        rewardPts,
+        rewardHp,
+        rewardSkip,
+        title: isDq36En() ? q.enTitle : q.thTitle,
+        note: summaryText,
+        photo: photoUrl,
+        gpsStatus: aiCheck.skipped
+          ? dq36Txt('ยืนยันภาพถ่ายสด (Daily Quest)', 'Live Photo Verified (Daily Quest)')
+          : dq36Txt('ผ่านการตรวจภาพ AI Vision (Daily Quest)', 'AI Vision Verified (Daily Quest)'),
+        pts: rewardPts,
+        reports: [],
+        penalized: false,
+        timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+      });
+      if (currentUser.proofLogs.length > 9) {
+        currentUser.proofLogs = currentUser.proofLogs.slice(0, 9);
+      }
+
+      if (typeof window.fireConfetti === 'function') window.fireConfetti();
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+
+      if (typeof window.updateTopRightQuestBadge === 'function') window.updateTopRightQuestBadge();
+      updateTopRightQuestCountdownBadge();
+      if (typeof window.renderDailyQuestModalBody === 'function') window.renderDailyQuestModalBody();
+
+      const bonusMsg = isCatastrophe
+        ? dq36Txt(' + ฟื้นฟู HP 100% + บัตร Skip Pass 1 ใบ!', ' + Full 100% HP + 1 Skip Pass!')
+        : dq36Txt(` +${rewardHp}% HP!`, ` +${rewardHp}% HP!`);
+      const shameClearedMsg = clearedShame
+        ? dq36Txt('\n🔓 ปลดล็อกป้ายประจานออกจากโปรไฟล์เรียบร้อยแล้ว!', '\n🔓 Public Shame Banner removed from your profile!')
+        : '';
+
+      alert(dq36Txt(
+        `🎉 สำเร็จเควสประจำวัน! รับ +${rewardPts} แต้ม${bonusMsg}${shameClearedMsg}`,
+        `🎉 Daily Quest Completed! Earned +${rewardPts} pts${bonusMsg}${shameClearedMsg}`
+      ));
+    } catch (err) {
+      alert(dq36Txt(
+        `ยกเลิกการส่งหลักฐาน: ${err} (ต้องถ่ายรูปสดยืนยันเท่านั้นจึงจะสำเร็จเควส)`,
+        `Submission cancelled: ${err} (Live photo proof is required to complete the quest)`
+      ));
+    } finally {
+      _dq36IsCompleting = false;
+      if (btn) {
+        btn.disabled = false;
+        if (origBtnText) btn.textContent = origBtnText;
+      }
+    }
+  };
+
+  /* --- 3. ระบบเพื่อนแจ้งโกงเควสในหน้า IG Grid (#singleProofViewer) ด้วย PATCH เฉพาะ proofLogs --- */
+  function isDailyQuestLogEntry(lg) {
+    if (!lg) return false;
+    if (lg.isDailyQuestProof === true) return true;
+    const idStr = String(lg.id || '');
+    const typeStr = String(lg.type || '');
+    return (
+      idStr.startsWith('pf_dq_') ||
+      typeStr.includes('เควสประจำวัน') ||
+      typeStr.toLowerCase().includes('daily quest')
+    );
+  }
+
+  window.reportFriendQuestFraud = async function(friendId, logIdx) {
+    const reason = prompt(dq36Txt(
+      '🚨 ระบุเหตุผลที่แจ้งโกงเควส (เช่น ส่งรูปเซลฟี่เปล่า / รูปไม่ตรงกับภารกิจ / เอารูปมั่วมาลง):',
+      '🚨 Enter reason for reporting quest fraud (e.g., plain selfie / unrelated photo / fake proof):'
+    ));
+    if (!reason || !reason.trim()) return;
+
+    const btn = document.getElementById('dq36ReportQuestFraudBtn');
+    const origText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = dq36Txt('กำลังส่งแจ้งโกง & สั่งริบรางวัลคืน...', 'Submitting Fraud Report & Clawback...');
+    }
+
+    try {
+      const targetKey = dq36SafeKey(friendId);
+      const res = await fetch(`${DQ36_DB_URL}/users/${targetKey}/proofLogs.json`);
+      const cloudLogs = await res.json();
+
+      if (!Array.isArray(cloudLogs) || !cloudLogs[logIdx]) {
+        alert(dq36Txt('ไม่พบข้อมูลโพสต์หลักฐานเควสนี้บนเซิร์ฟเวอร์', 'Quest proof log not found on server.'));
+        return;
+      }
+
+      const targetLog = cloudLogs[logIdx];
+      if (targetLog.factCheckStatus === 'quest_fraud_confirmed' || targetLog.pendingQuestClawback) {
+        alert(dq36Txt('โพสต์เควสนี้ถูกแจ้งโกงและตั้งคิวริบรางวัลคืนไปแล้วครับ', 'This quest proof has already been flagged for clawback.'));
+        return;
+      }
+
+      const reporterId = (typeof currentUser !== 'undefined' && currentUser?.id) ? currentUser.id : 'friend';
+      if (!Array.isArray(targetLog.reports)) targetLog.reports = [];
+      targetLog.reports.push(`${reporterId} [QUEST FRAUD]: ${reason.trim()}`);
+
+      const tierKey = String(targetLog.questTier || 'easy').toLowerCase();
+      const clawbackPts = Math.abs(Number(targetLog.rewardPts ?? targetLog.pts)) || 15;
+      const clawbackHp = Math.abs(Number(targetLog.rewardHp)) || 10;
+      const clawbackSkip = tierKey === 'catastrophe' ? Math.max(1, Number(targetLog.rewardSkip) || 1) : (Number(targetLog.rewardSkip) || 0);
+      const clawbackExp = TIER_EXP_VALUES[tierKey] || 50;
+
+      targetLog.factCheckStatus = 'quest_fraud_confirmed';
+      targetLog.penalized = true;
+      targetLog.pendingQuestClawback = {
+        applied: false,
+        reportedBy: reporterId,
+        reason: reason.trim(),
+        questId: targetLog.questId || '',
+        questDate: targetLog.questDate || '',
+        questTier: tierKey,
+        rewardPts: clawbackPts,
+        penaltyExtraPts: 30,
+        rewardHp: clawbackHp,
+        rewardSkip: clawbackSkip,
+        rewardExp: clawbackExp,
+        createdAt: new Date().toISOString()
+      };
+
+      // ยิง PATCH เฉพาะฟิลด์ proofLogs ไปที่ ${FIREBASE_DB_URL}/users/${targetKey}.json (ห้าม PUT ทับก้อนผู้ใช้ทั้งก้อน)
+      await fetch(`${DQ36_DB_URL}/users/${targetKey}.json`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ proofLogs: cloudLogs })
+      });
+
+      if (window.activeIgUserData && Array.isArray(window.activeIgUserData.proofLogs)) {
+        window.activeIgUserData.proofLogs = cloudLogs;
+      }
+
+      alert(dq36Txt(
+        `🚨 แจ้งโกงเควสสำเร็จ!\nระบบตั้งคิวริบรางวัลคืนทั้งหมด (-${clawbackPts} แต้ม + ค่าปรับ -30 แต้ม, ริบ HP/Skip/EXP, ล็อกสิทธิ์ PvP และแขวนป้ายประจาน) ทันทีที่เจ้าของบัญชีซิงก์ข้อมูล!`,
+        `🚨 Quest Fraud Reported!\nFull reward clawback (-${clawbackPts} pts + -30 penalty, HP/Skip/EXP revoked, PvP locked, and Shame Banner pinned) queued for owner sync!`
+      ));
+
+      const viewer = document.getElementById('singleProofViewer');
+      if (viewer) viewer.style.display = 'none';
+      if (typeof window.renderIgCatalogBody === 'function') window.renderIgCatalogBody();
+    } catch (err) {
+      alert(dq36Txt(
+        'เกิดข้อผิดพลาดในการเชื่อมต่อ Cloud กรุณาลองใหม่อีกครั้ง',
+        'Cloud connection error. Please try again.'
+      ));
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        if (origText) btn.textContent = origText;
+      }
+    }
+  };
+
+  /* --- Extend openSingleProofDetail เพิ่มปุ่มแจ้งโกงเควสสำหรับเพื่อน --- */
+  const _prevOpenSingleProofDetail36 = window.openSingleProofDetail;
+  window.openSingleProofDetail = function(idx) {
+    if (typeof _prevOpenSingleProofDetail36 === 'function') {
+      _prevOpenSingleProofDetail36.apply(this, arguments);
+    }
+
+    const detailModal = document.getElementById('singleProofViewer');
+    const u = window.activeIgUserData;
+    const lg = u?.proofLogs?.[idx];
+    if (!detailModal || !u || !lg) return;
+    if (!isDailyQuestLogEntry(lg)) return;
+
+    const isMe = typeof currentUser !== 'undefined' && currentUser && u.id === currentUser.id;
+    const cardBox = detailModal.firstElementChild;
+    const bodySection = cardBox?.children?.[2];
+    if (!bodySection) return;
+
+    bodySection.querySelectorAll('.dq36-quest-fraud-box').forEach((el) => el.remove());
+
+    const isFraudConfirmed = lg.factCheckStatus === 'quest_fraud_confirmed' || !!lg.pendingQuestClawback;
+    const box = document.createElement('div');
+    box.className = 'dq36-quest-fraud-box';
+    box.style.cssText = 'margin-top:8px;';
+
+    if (isFraudConfirmed) {
+      const reasonTxt = lg.pendingQuestClawback?.reason ? ` (${dq36Esc(lg.pendingQuestClawback.reason)})` : '';
+      box.innerHTML = `
+        <div style="background:rgba(225,29,72,0.22);border:1.5px solid #f43f5e;color:#fecdd3;font-size:11.5px;font-weight:800;padding:9px 10px;border-radius:10px;line-height:1.4;">
+          ${dq36Txt(
+            `🚨 ถูกจับได้ว่าโกงเควสประจำวัน! ริบรางวัลคืนทั้งหมด + ค่าปรับ -30 แต้มแล้ว${reasonTxt}`,
+            `🚨 Quest Fraud Confirmed! All rewards + -30 pts penalty clawed back${reasonTxt}`
+          )}
+        </div>
+      `;
+      const genericRepBtn = document.getElementById('reportCheatPhotoBtn');
+      if (genericRepBtn) genericRepBtn.style.display = 'none';
+      bodySection.appendChild(box);
+      return;
+    }
+
+    if (!isMe) {
+      // ซ่อนปุ่มรายงานทั่วไป (-15 แต้ม) เพื่อให้เพื่อนใช้ปุ่มแจ้งโกงเควสริบรางวัลคืนทั้งหมด
+      const genericRepBtn = document.getElementById('reportCheatPhotoBtn');
+      if (genericRepBtn) genericRepBtn.style.display = 'none';
+
+      box.innerHTML = `
+        <button
+          id="dq36ReportQuestFraudBtn"
+          type="button"
+          onclick="reportFriendQuestFraud('${dq36Esc(u.id)}', ${idx})"
+          style="width:100%;background:linear-gradient(135deg,#dc2626,#9f1239);color:#ffffff;border:1px solid #fda4af;font-weight:900;font-size:12px;padding:11px 10px;border-radius:10px;cursor:pointer;box-shadow:0 4px 14px rgba(225,29,72,0.45);line-height:1.35;"
+        >
+          ${dq36Txt(
+            '🚨 แจ้งโกงเควส: รูปไม่ตรงกับภารกิจ (ริบรางวัลคืน + ประจาน)',
+            '🚨 Report Quest Fraud: Photo Mismatch (Clawback + Shame)'
+          )}
+        </button>
+      `;
+      bodySection.appendChild(box);
+    }
+  };
+
+  /* --- Extend renderIgCatalogBody แสดงป้ายแจ้งเตือนโกงเควสบน Thumbnail --- */
+  const _prevRenderIgCatalogBody36 = window.renderIgCatalogBody;
+  window.renderIgCatalogBody = function() {
+    if (typeof _prevRenderIgCatalogBody36 === 'function') {
+      _prevRenderIgCatalogBody36.apply(this, arguments);
+    }
+
+    const modal = document.getElementById('igCatalogModal');
+    const u = window.activeIgUserData;
+    if (!modal || !u || !Array.isArray(u.proofLogs)) return;
+
+    const tiles = Array.from(modal.querySelectorAll('div[onclick*="openSingleProofDetail"]'));
+    tiles.forEach((tile) => {
+      const m = (tile.getAttribute('onclick') || '').match(/openSingleProofDetail\((\d+)\)/);
+      if (!m) return;
+      const lg = u.proofLogs[Number(m[1])];
+      if (!lg || !isDailyQuestLogEntry(lg)) return;
+
+      if (lg.factCheckStatus === 'quest_fraud_confirmed' || lg.pendingQuestClawback) {
+        const imgEl = tile.querySelector('img');
+        if (imgEl) imgEl.style.filter = 'grayscale(85%) brightness(0.5)';
+        tile.querySelectorAll('.addon-ig-fc-corner').forEach((el) => el.remove());
+
+        const tag = document.createElement('div');
+        tag.className = 'addon-ig-fc-corner';
+        tag.style.cssText = 'position:absolute;top:5px;left:5px;background:#e11d48;color:#fff;font-size:9px;font-weight:900;padding:2px 5px;border-radius:4px;z-index:3;';
+        tag.textContent = dq36Txt('🚨 โกงเควส!', '🚨 QUEST FRAUD');
+        tile.appendChild(tag);
+      }
+    });
+  };
+
+  /* --- 3. ประมวลผลคิว pendingQuestClawback บนเครื่องเจ้าของบัญชีอัตโนมัติ --- */
+  function processPendingQuestClawbackOnOwner() {
+    if (_dq36IsProcessingClawback) return;
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.proofLogs)) return;
+
+    _dq36IsProcessingClawback = true;
+    try {
+      let triggeredCount = 0;
+      let totalClawbackPts = 0;
+      let totalClawbackHp = 0;
+      let totalClawbackSkip = 0;
+      let totalClawbackExp = 0;
+      let hadCatastropheFraud = false;
+      let markTodayQuestFailed = false;
+
+      const today = dq36Today();
+
+      currentUser.proofLogs.forEach((lg) => {
+        if (!lg || lg.factCheckStatus !== 'quest_fraud_confirmed') return;
+        const cb = lg.pendingQuestClawback;
+        if (!cb || cb.applied === true) return;
+
+        cb.applied = true;
+        cb.appliedAt = new Date().toISOString();
+        lg.penalized = true;
+
+        const tierKey = String(cb.questTier || lg.questTier || 'easy').toLowerCase();
+        const revPts = Math.abs(Number(cb.rewardPts ?? lg.rewardPts ?? lg.pts)) || 15;
+        const extraPen = Math.abs(Number(cb.penaltyExtraPts ?? 30)) || 30;
+        const revHp = Math.abs(Number(cb.rewardHp ?? lg.rewardHp)) || 10;
+        const revSkip = tierKey === 'catastrophe' ? Math.max(1, Number(cb.rewardSkip ?? lg.rewardSkip) || 1) : (Number(cb.rewardSkip ?? lg.rewardSkip) || 0);
+        const revExp = Math.abs(Number(cb.rewardExp)) || TIER_EXP_VALUES[tierKey] || 50;
+
+        totalClawbackPts += (revPts + extraPen);
+        totalClawbackHp += revHp;
+        totalClawbackSkip += revSkip;
+        totalClawbackExp += revExp;
+        if (tierKey === 'catastrophe') hadCatastropheFraud = true;
+
+        if (
+          currentUser.dailyQuest &&
+          ((cb.questId && currentUser.dailyQuest.id === cb.questId) ||
+            (cb.questDate && currentUser.dailyQuest.date === cb.questDate) ||
+            currentUser.dailyQuest.date === today)
+        ) {
+          markTodayQuestFailed = true;
+        }
+
+        triggeredCount += 1;
+      });
+
+      if (triggeredCount > 0) {
+        // 1. ริบแต้มคืนทั้งหมด + ค่าปรับโกงเพิ่มอีก -30 แต้ม
+        currentUser.points = (Number(currentUser.points) || 0) - totalClawbackPts;
+
+        // 2. ริบ HP คืน & ริบบัตร Skip Pass คืน
+        if (hadCatastropheFraud) {
+          currentUser.hp = 1;
+        } else if (typeof window.changeHp === 'function') {
+          window.changeHp(-totalClawbackHp);
+        } else {
+          currentUser.hp = Math.max(0, Math.min(100, (Number(currentUser.hp ?? 100)) - totalClawbackHp));
+        }
+
+        if (totalClawbackSkip > 0) {
+          if (!currentUser.inv) currentUser.inv = { skip: 0, freeze: 0 };
+          currentUser.inv.skip = Math.max(0, (Number(currentUser.inv.skip) || 0) - totalClawbackSkip);
+        }
+
+        // 3. ริบ EXP คืนตามระดับเควส
+        if (typeof currentUser.exp === 'number') {
+          currentUser.exp = Math.max(0, currentUser.exp - totalClawbackExp);
+        } else if (typeof currentUser.rpgExp === 'number') {
+          currentUser.rpgExp = Math.max(0, currentUser.rpgExp - totalClawbackExp);
+        }
+        currentUser.questExpPenalty = (Number(currentUser.questExpPenalty) || 0) + totalClawbackExp;
+
+        // 4. ปรับสถานะเควสวันนี้เป็น failed (completed = false) -> ล็อกสิทธิ์ร้านค้า PvP กลับทันที
+        if (markTodayQuestFailed && currentUser.dailyQuest) {
+          currentUser.dailyQuest.status = 'failed';
+          currentUser.dailyQuest.completed = false;
+          currentUser.dailyQuest.failedAt = new Date().toISOString();
+        }
+
+        // 5. แขวนป้ายประจานสีแดงเพลิงบนโปรไฟล์ทันที
+        currentUser.shameBanner = dq36Txt(
+          '🚨 ถูกจับได้ว่าโกงเควสประจำวัน! ส่งรูปไม่ตรงกับภารกิจ โดนริบรางวัลคืนทั้งหมด + ปรับแต้ม!',
+          '🚨 CAUGHT CHEATING ON DAILY QUEST! Submitted fake proof — all rewards revoked + penalty applied!'
+        );
+
+        const bannerTitle = dq36Txt(
+          `🚨 ริบรางวัลเควสคืนทั้งหมด (-${totalClawbackPts} แต้ม / -${totalClawbackExp} EXP)`,
+          `🚨 Quest Rewards Clawed Back (-${totalClawbackPts} pts / -${totalClawbackExp} EXP)`
+        );
+        const bannerBody = dq36Txt(
+          'เพื่อนตรวจพบว่าส่งรูปไม่ตรงกับภารกิจ ระบบริบแต้ม HP Skip Pass EXP คืนทั้งหมด ล็อกสิทธิ์ PvP และแขวนป้ายประจานแล้ว!',
+          'Friend reported invalid quest proof. Points, HP, Skip Pass & EXP revoked, PvP locked, and Shame Banner pinned!'
+        );
+
+        if (typeof window.showIosInAppBanner === 'function') {
+          window.showIosInAppBanner(bannerTitle, bannerBody);
+        }
+
+        if (typeof window.updateTopRightQuestBadge === 'function') window.updateTopRightQuestBadge();
+        updateTopRightQuestCountdownBadge();
+
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+        if (typeof window.renderAll === 'function') window.renderAll();
+      }
+    } finally {
+      _dq36IsProcessingClawback = false;
+    }
+  }
+
+  /* --- Extend saveCurrentUser & syncCloudSocialState แบบ Non-destructive --- */
+  const _prevSaveCurrentUser36 = window.saveCurrentUser;
+  window.saveCurrentUser = function() {
+    processPendingQuestClawbackOnOwner();
+    if (typeof _prevSaveCurrentUser36 === 'function') {
+      return _prevSaveCurrentUser36.apply(this, arguments);
+    }
+  };
+
+  const _prevSyncCloudSocialState36 = window.syncCloudSocialState;
+  window.syncCloudSocialState = async function() {
+    if (_dq36IsSyncing) return;
+    _dq36IsSyncing = true;
+    try {
+      const res = typeof _prevSyncCloudSocialState36 === 'function'
+        ? await _prevSyncCloudSocialState36.apply(this, arguments)
+        : undefined;
+
+      if (typeof currentUser !== 'undefined' && currentUser?.id) {
+        try {
+          const r = await fetch(`${DQ36_DB_URL}/users/${dq36SafeKey(currentUser.id)}/proofLogs.json`);
+          const cloudLogs = await r.json();
+          if (Array.isArray(cloudLogs)) {
+            const localLogs = Array.isArray(currentUser.proofLogs) ? currentUser.proofLogs : [];
+            currentUser.proofLogs = cloudLogs.map((cLog) => {
+              const localMatch = localLogs.find((l) => l && cLog && l.id === cLog.id);
+              if (localMatch?.pendingQuestClawback?.applied && cLog?.pendingQuestClawback) {
+                return {
+                  ...cLog,
+                  factCheckStatus: 'quest_fraud_confirmed',
+                  penalized: true,
+                  pendingQuestClawback: {
+                    ...cLog.pendingQuestClawback,
+                    applied: true
+                  }
+                };
+              }
+              return cLog;
+            });
+          }
+        } catch (fetchErr) {}
+      }
+
+      processPendingQuestClawbackOnOwner();
+      updateTopRightQuestCountdownBadge();
+      return res;
+    } finally {
+      _dq36IsSyncing = false;
+    }
+  };
+
+  /* --- เริ่มต้นระบบส่วนที่ 36 --- */
+  function startSection36() {
+    injectDq36Styles();
+    ensureGlobalTopBadgeTicker();
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      if (currentUser.dailyQuest && !currentUser.dailyQuest.requiredDurationSec) {
+        currentUser.dailyQuest.requiredDurationSec = computeRequiredDurationSec(currentUser.dailyQuest);
+      }
+      processPendingQuestClawbackOnOwner();
+      updateTopRightQuestCountdownBadge();
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startSection36);
+  } else {
+    startSection36();
+  }
+})();
