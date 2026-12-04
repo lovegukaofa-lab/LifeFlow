@@ -11319,3 +11319,379 @@ window.addEventListener('submit', function(e) {
     lfIos28Boot();
   }
 })();
+/* === 29. IOS SAFARI IMMEDIATE ROOM & SEC CAPTURE FIX === */
+(function lf28InitImmediateRoomSecCapture() {
+  const LF28_BADGE_CLASS = 'lf28-room-sec-badge';
+  const LF28_STYLE_ID = 'lf28RoomSecStyles';
+
+  window._lf28DraftRoom = window._lf28DraftRoom || '';
+  window._lf28DraftSec = window._lf28DraftSec || '';
+  let lf28LockedRoom = '';
+  let lf28LockedSec = '';
+  let lf28LockTimestamp = 0;
+  let lf28LastSavedClassId = null;
+
+  function lf28IsEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function lf28FormatTag(roomVal, secVal) {
+    const r = String(roomVal || '').trim();
+    const s = String(secVal || '').trim();
+    if (!r && !s) return '';
+    const isEn = lf28IsEn();
+    const parts = [];
+    if (r) parts.push(`${isEn ? 'Room' : 'ห้อง'} ${r}`);
+    if (s) parts.push(`Sec ${s}`);
+    return `(${parts.join(' • ')})`;
+  }
+
+  function lf28InjectStyles() {
+    if (document.getElementById(LF28_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = LF28_STYLE_ID;
+    style.textContent = `
+      .${LF28_BADGE_CLASS} {
+        display: inline-block;
+        margin-left: 6px;
+        padding: 1px 6px;
+        border-radius: 6px;
+        font-size: 11px;
+        font-weight: 800;
+        color: #38bdf8;
+        background: rgba(56, 189, 248, 0.14);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        vertical-align: middle;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- 1. ดักจับค่าแบบ Real-time และ Pre-submit (Capture Phase) --- */
+  function lf28ReadLiveInputs() {
+    const roomEl = document.getElementById('addonClassRoomInput');
+    const secEl = document.getElementById('addonClassSecInput');
+    if (roomEl && typeof roomEl.value === 'string') {
+      const v = roomEl.value.trim();
+      if (v !== '' || document.activeElement === roomEl) {
+        window._lf28DraftRoom = v;
+      }
+    }
+    if (secEl && typeof secEl.value === 'string') {
+      const v = secEl.value.trim();
+      if (v !== '' || document.activeElement === secEl) {
+        window._lf28DraftSec = v;
+      }
+    }
+  }
+
+  function lf28LockCurrentDraft() {
+    lf28ReadLiveInputs();
+    const r = String(window._lf28DraftRoom || '').trim();
+    const s = String(window._lf28DraftSec || '').trim();
+    if (r || s) {
+      lf28LockedRoom = r;
+      lf28LockedSec = s;
+      lf28LockTimestamp = Date.now();
+    }
+  }
+
+  function lf28GetActiveDraft() {
+    lf28ReadLiveInputs();
+    // ใช้ค่าที่ล็อกไว้ก่อน form.reset() หากเพิ่งกดบันทึกไม่เกิน 8 วินาที
+    if ((lf28LockedRoom || lf28LockedSec) && (Date.now() - lf28LockTimestamp < 8000)) {
+      return { room: lf28LockedRoom, sec: lf28LockedSec };
+    }
+    return {
+      room: String(window._lf28DraftRoom || '').trim(),
+      sec: String(window._lf28DraftSec || '').trim()
+    };
+  }
+
+  function lf28ClearDraftCache() {
+    window._lf28DraftRoom = '';
+    window._lf28DraftSec = '';
+    lf28LockedRoom = '';
+    lf28LockedSec = '';
+    lf28LockTimestamp = 0;
+  }
+
+  function lf28IsClassFormTarget(target) {
+    if (!target || !(target instanceof Element)) return false;
+    const form = target.closest('form');
+    if (form && (form.querySelector('#addonClassRoomInput') || form.querySelector('#addonClassSecInput'))) {
+      return true;
+    }
+    const container = target.closest('div, section, form');
+    if (container && (container.querySelector('#addonClassRoomInput') || container.querySelector('#addonClassSecInput'))) {
+      const btn = target.closest('button, input[type="submit"]');
+      if (btn) return true;
+    }
+    return false;
+  }
+
+  // ดักพิมพ์แบบ Real-time
+  ['input', 'change', 'keyup', 'blur'].forEach((evtName) => {
+    document.addEventListener(evtName, (e) => {
+      const id = e.target?.id;
+      if (id === 'addonClassRoomInput' || id === 'addonClassSecInput') {
+        lf28ReadLiveInputs();
+      }
+    }, true);
+  });
+
+  // ดัก Pre-submit (Capture Phase) ก่อนที่ form.reset() ของโค้ดหลักจะทำงานบน iOS Safari
+  ['pointerdown', 'touchstart', 'mousedown', 'click'].forEach((evtName) => {
+    document.addEventListener(evtName, (e) => {
+      if (lf28IsClassFormTarget(e.target)) {
+        lf28LockCurrentDraft();
+      }
+    }, true);
+  });
+
+  document.addEventListener('submit', (e) => {
+    if (lf28IsClassFormTarget(e.target)) {
+      lf28LockCurrentDraft();
+    }
+  }, true);
+
+  /* --- 2. ผูกค่า Room & Sec เข้ากับรายวิชาใหม่ทันที (Zero-Delay Hook) --- */
+  function lf28AttachRoomSecToNewClasses() {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) {
+      return false;
+    }
+
+    const draft = lf28GetActiveDraft();
+    let attached = false;
+
+    // วนตรวจจากรายการล่าสุดย้อนกลับ เพื่อจับรายวิชาใหม่ที่เพิ่งถูกเพิ่มเข้ามา
+    for (let i = currentUser.items.length - 1; i >= 0; i--) {
+      const item = currentUser.items[i];
+      if (!item || item.type !== 'class') continue;
+
+      const hasRoom = Boolean(String(item.room || '').trim());
+      const hasSec = Boolean(String(item.sec || '').trim());
+
+      if (!hasRoom && !hasSec && (draft.room || draft.sec)) {
+        if (draft.room) item.room = draft.room;
+        if (draft.sec) item.sec = draft.sec;
+        lf28LastSavedClassId = item.id;
+        attached = true;
+        break;
+      }
+
+      // หากรายวิชาล่าสุดมีค่าครบแล้วให้หยุดค้นหา
+      if (hasRoom || hasSec) break;
+    }
+
+    if (attached) {
+      lf28ClearDraftCache();
+    }
+    return attached;
+  }
+
+  /* --- 3. ป้องกันการเขียนทับค่าว่าง (Guard Object Properties) --- */
+  function lf28ProtectClassItemFields() {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) {
+      return;
+    }
+
+    currentUser.items.forEach((item) => {
+      if (!item || item.type !== 'class' || item._lf28Guarded) return;
+
+      let _roomVal = String(item.room || '').trim();
+      let _secVal = String(item.sec || '').trim();
+
+      try {
+        Object.defineProperty(item, 'room', {
+          configurable: true,
+          enumerable: true,
+          get() {
+            return _roomVal;
+          },
+          set(nextVal) {
+            const cleaned = String(nextVal ?? '').trim();
+            // ป้องกัน setTimeout เดิมเอาค่าว่างหลัง form.reset() มาทับค่าที่เพิ่งบันทึกสำเร็จ
+            if (cleaned === '' && _roomVal !== '' && item.id === lf28LastSavedClassId) {
+              return;
+            }
+            _roomVal = cleaned;
+          }
+        });
+
+        Object.defineProperty(item, 'sec', {
+          configurable: true,
+          enumerable: true,
+          get() {
+            return _secVal;
+          },
+          set(nextVal) {
+            const cleaned = String(nextVal ?? '').trim();
+            if (cleaned === '' && _secVal !== '' && item.id === lf28LastSavedClassId) {
+              return;
+            }
+            _secVal = cleaned;
+          }
+        });
+
+        item._lf28Guarded = true;
+      } catch (e) {}
+    });
+  }
+
+  /* --- 4. บังคับอัปเดต DOM ทันทีหลัง renderAll() เสร็จ --- */
+  window.lf28SyncRoomSecBadges = function() {
+    lf28InjectStyles();
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) {
+      return;
+    }
+
+    const classItems = currentUser.items.filter((it) => it && it.type === 'class' && (it.room || it.sec));
+    if (!classItems.length) return;
+
+    // 4.1 อัปเดตในหน้ารายการ "1. การเข้าเรียน" และหน้าหลัก (#todayList)
+    const candidateContainers = [
+      document.getElementById('todayList'),
+      document.getElementById('classList'),
+      document.getElementById('attendanceList'),
+      document.getElementById('scheduleList')
+    ].filter(Boolean);
+
+    // ค้นหาจากทุกการ์ดที่มีปุ่มเช็คชื่อหรือแก้ไขรายวิชา
+    const rowNodes = new Set();
+    candidateContainers.forEach((box) => {
+      box.querySelectorAll('div, li').forEach((el) => {
+        if (el.children.length > 0 && el.textContent.trim().length > 0) {
+          rowNodes.add(el);
+        }
+      });
+    });
+
+    classItems.forEach((cls) => {
+      const tagText = lf28FormatTag(cls.room, cls.sec);
+      if (!tagText) return;
+      const titleStr = String(cls.title || cls.name || '').trim();
+      if (!titleStr) return;
+
+      // อัปเดตป้ายที่มีอยู่แล้วให้ตรงภาษาปัจจุบัน (TH / EN)
+      document.querySelectorAll(`.${LF28_BADGE_CLASS}[data-lf28-id="${cls.id}"]`).forEach((b) => {
+        if (b.textContent !== tagText) b.textContent = tagText;
+      });
+
+      // ค้นหา Element ที่แสดงชื่อวิชานี้ใน #todayList และรายการเข้าเรียน
+      rowNodes.forEach((node) => {
+        const html = node.innerHTML || '';
+        const text = node.textContent || '';
+        // ตรวจสอบว่าเป็นแถวของวิชานี้ (จับคู่จาก ID ใน onclick หรือชื่อวิชา + เวลา)
+        const matchesId = cls.id && html.includes(String(cls.id));
+        const matchesTitle = text.includes(titleStr) && (!cls.start || text.includes(cls.start));
+
+        if (!matchesId && !matchesTitle) return;
+        // หลีกเลี่ยงกล่องแม่ชั้นนอกสุด ให้เจาะจงที่กล่องรายการย่อย
+        if (node.querySelectorAll('button').length > 4) return;
+        if (text.includes(tagText) || text.includes(`Sec ${cls.sec}`) && cls.room && text.includes(cls.room)) {
+          return;
+        }
+
+        // หา element หัวข้อชื่อวิชาเพื่อแทรกป้ายต่อท้ายทันที
+        const titleEl = Array.from(node.querySelectorAll('strong, b, span, div')).find((el) => {
+          const t = el.textContent.trim();
+          return el.children.length === 0 && t === titleStr;
+        });
+
+        if (titleEl && !titleEl.parentElement.querySelector(`.${LF28_BADGE_CLASS}`)) {
+          const badge = document.createElement('span');
+          badge.className = LF28_BADGE_CLASS;
+          badge.setAttribute('data-lf28-id', String(cls.id || ''));
+          badge.textContent = tagText;
+          titleEl.insertAdjacentElement('afterend', badge);
+        }
+      });
+
+      // 4.2 อัปเดตในตาราง Grid (Timetable Grid)
+      const gridCells = document.querySelectorAll('[onclick*="inspectGridClass"], .grid-class-card, [data-class-id]');
+      gridCells.forEach((cell) => {
+        const onclickAttr = cell.getAttribute('onclick') || '';
+        const dataId = cell.getAttribute('data-class-id') || '';
+        const isMatch = (cls.id && (onclickAttr.includes(String(cls.id)) || dataId === String(cls.id))) ||
+                        (cell.textContent.includes(titleStr) && (!cls.start || cell.textContent.includes(cls.start)));
+
+        if (!isMatch) return;
+        if (cell.textContent.includes(tagText)) return;
+
+        const existingGridBadge = cell.querySelector(`.${LF28_BADGE_CLASS}`);
+        if (existingGridBadge) {
+          existingGridBadge.textContent = tagText;
+          return;
+        }
+
+        const badge = document.createElement('div');
+        badge.className = LF28_BADGE_CLASS;
+        badge.style.marginLeft = '0';
+        badge.style.marginTop = '2px';
+        badge.style.fontSize = '10px';
+        badge.setAttribute('data-lf28-id', String(cls.id || ''));
+        badge.textContent = tagText;
+        cell.appendChild(badge);
+      });
+    });
+  };
+
+  /* --- 5. ห่อหุ้ม window.saveCurrentUser และ window.renderAll แบบ Non-Destructive --- */
+  const _lf28PrevSaveCurrentUser = window.saveCurrentUser;
+  window.saveCurrentUser = function() {
+    lf28AttachRoomSecToNewClasses();
+    lf28ProtectClassItemFields();
+    const res = typeof _lf28PrevSaveCurrentUser === 'function'
+      ? _lf28PrevSaveCurrentUser.apply(this, arguments)
+      : undefined;
+    setTimeout(() => {
+      if (typeof window.lf28SyncRoomSecBadges === 'function') {
+        window.lf28SyncRoomSecBadges();
+      }
+    }, 0);
+    return res;
+  };
+
+  const _lf28PrevRenderAll = window.renderAll;
+  window.renderAll = function() {
+    lf28AttachRoomSecToNewClasses();
+    lf28ProtectClassItemFields();
+    const res = typeof _lf28PrevRenderAll === 'function'
+      ? _lf28PrevRenderAll.apply(this, arguments)
+      : undefined;
+    window.lf28SyncRoomSecBadges();
+    // รันซ้ำอีกครั้งหลัง Microtask เผื่อ Add-on ส่วนอื่นวาด DOM ต่อท้าย
+    setTimeout(() => {
+      window.lf28SyncRoomSecBadges();
+    }, 30);
+    return res;
+  };
+
+  // รองรับการอัปเดตภาษาของป้าย (ห้อง ... • Sec ...) ทันทีเมื่อกดปุ่มสลับภาษา TH / EN
+  const _lf28PrevToggleAddonForceLang = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function() {
+    const res = typeof _lf28PrevToggleAddonForceLang === 'function'
+      ? _lf28PrevToggleAddonForceLang.apply(this, arguments)
+      : undefined;
+    window.lf28SyncRoomSecBadges();
+    return res;
+  };
+
+  // เริ่มทำงานทันทีที่โหลดสคริปต์
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      lf28ProtectClassItemFields();
+      window.lf28SyncRoomSecBadges();
+    });
+  } else {
+    lf28ProtectClassItemFields();
+    window.lf28SyncRoomSecBadges();
+  }
+})();
