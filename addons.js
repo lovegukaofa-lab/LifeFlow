@@ -8548,3 +8548,103 @@ window.addEventListener('submit', function(e) {
 
   setTimeout(refreshMotionFromState, 650);
 })();
+/* === 24.5 AUTO BLINK OVERLAY ON RPG SPRITE (NON-DESTRUCTIVE APPEND) === */
+(function initRpgSpriteAutoBlink24_5() {
+  const STYLE_ID = 'lf-rpg-sprite-blink-24-5-style';
+  const WRAP_CLASS = 'lf-sprite-blink-wrap-24-5';
+  const EYELID_CLASS = 'lf-sprite-eyelid-24-5';
+  let blinkTimer = null;
+
+  function injectBlinkCss() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      .${WRAP_CLASS} {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        line-height: 0;
+        pointer-events: none;
+      }
+      .${WRAP_CLASS} > .rpg-sprite-img {
+        pointer-events: auto;
+      }
+      .${EYELID_CLASS} {
+        position: absolute;
+        left: 28%;
+        width: 44%;
+        top: 29%;
+        height: 0%;
+        background: #1b1824;
+        border-radius: 2px;
+        opacity: 0;
+        pointer-events: none;
+        transform-origin: top center;
+        transition: height 65ms ease-in-out, opacity 65ms ease-in-out;
+        z-index: 2;
+      }
+      .${EYELID_CLASS}.is-blinking {
+        height: 8%;
+        opacity: 0.92;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function ensureBlinkOverlay() {
+    injectBlinkCss();
+    const img = document.querySelector('#addonRpgCompanionBox .rpg-sprite-img');
+    if (!img || !img.parentNode) return null;
+
+    let wrap = img.closest('.' + WRAP_CLASS);
+    if (!wrap) {
+      wrap = document.createElement('span');
+      wrap.className = WRAP_CLASS;
+      img.parentNode.insertBefore(wrap, img);
+      wrap.appendChild(img);
+    }
+
+    let lid = wrap.querySelector('.' + EYELID_CLASS);
+    if (!lid) {
+      lid = document.createElement('span');
+      lid.className = EYELID_CLASS;
+      lid.setAttribute('aria-hidden', 'true');
+      wrap.appendChild(lid);
+    }
+    return lid;
+  }
+
+  function runSingleBlink() {
+    const lid = ensureBlinkOverlay();
+    if (!lid) return;
+    lid.classList.remove('is-blinking');
+    void lid.offsetWidth;
+    lid.classList.add('is-blinking');
+    setTimeout(function() {
+      if (lid) lid.classList.remove('is-blinking');
+    }, 150);
+  }
+
+  function scheduleNextBlink() {
+    if (blinkTimer) clearTimeout(blinkTimer);
+    const delay = 2600 + Math.floor(Math.random() * 2400); // กระพริบทุก ~2.6 - 5 วินาที
+    blinkTimer = setTimeout(function() {
+      runSingleBlink();
+      scheduleNextBlink();
+    }, delay);
+  }
+
+  const _prevRender24_5 = window.renderRpgCompanionBox;
+  window.renderRpgCompanionBox = function() {
+    const res = typeof _prevRender24_5 === 'function' ? _prevRender24_5.apply(this, arguments) : undefined;
+    try { ensureBlinkOverlay(); } catch (e) {}
+    return res;
+  };
+
+  setTimeout(function() {
+    ensureBlinkOverlay();
+    scheduleNextBlink();
+  }, 700);
+})();
