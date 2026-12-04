@@ -16767,7 +16767,7 @@ window.addEventListener('submit', function(e) {
     return _prevComplete37.apply(this, arguments);
   };
 })();
-/* === 39. AI ASSISTANT CHAT SAFE HANDLER & GEMINI MODEL FALLBACK === */
+/* === 39. AI ASSISTANT CHAT SAFE HANDLER & GEMINI AQ-KEY SUPPORT === */
 (function fixAiAssistantChat39() {
   const DB_URL_39 = typeof FIREBASE_DB_URL !== 'undefined'
     ? FIREBASE_DB_URL
@@ -16898,14 +16898,17 @@ window.addEventListener('submit', function(e) {
         const data = await res.json();
         ans = data?.choices?.[0]?.message?.content || `Groq Error: ${data?.error?.message || 'เชื่อมต่อไม่ได้'}`;
       } else {
-        const models = ['gemini-2.0-flash', 'gemini-flash-latest'];
+        const models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
         let lastErrMsg = 'เชื่อมต่อ Gemini ไม่ได้';
         for (const modelName of models) {
           const res = await fetch(
             `https://googleapis.com{modelName}:generateContent?key=${encodeURIComponent(apiKey)}`,
             {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': apiKey
+              },
               body: JSON.stringify({
                 contents: [{ role: 'user', parts: [{ text: `${sysPrompt}\nคำถาม: ${q}` }] }]
               })
@@ -16918,7 +16921,7 @@ window.addEventListener('submit', function(e) {
             break;
           }
           if (data?.error?.message) {
-            lastErrMsg = `Gemini Error: ${data.error.message}`;
+            lastErrMsg = `Gemini Error (${modelName}): ${data.error.message}`;
           }
         }
         if (!ans) ans = lastErrMsg;
