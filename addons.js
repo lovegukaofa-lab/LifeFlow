@@ -11695,3 +11695,714 @@ window.addEventListener('submit', function(e) {
     window.lf28SyncRoomSecBadges();
   }
 })();
+/* === 30. INDEPENDENT RPG LEVEL, EXP, SCALING MAX HP & COMPANION UI ENGINE === */
+(function lfExp30InitRpgLevelEngine() {
+  const LF_EXP30_STYLE_ID = 'lfExp30Styles';
+  const LF_EXP30_BANNER_ID = 'lfExp30LevelUpBanner';
+
+  let _lfExp30Busy = false;
+  let _lfExp30LastHpPct = null;
+  let _lfExp30BannerTimer = null;
+
+  function lfExp30IsEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function lfExp30Txt(thStr, enStr) {
+    return lfExp30IsEn() ? enStr : thStr;
+  }
+
+  function lfExp30TodayKey() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function lfExp30YesterdayKey() {
+    const d = new Date();
+    d.setDate(d.getDate() - 1);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  /* ============================================================================
+     1. โครงสร้างข้อมูลและสูตรคำนวณ (Data Schema & Formula)
+     ============================================================================ */
+  window.lfExp30RequiredExpForLevel = function(lv) {
+    const safeLv = Math.max(1, Math.floor(Number(lv) || 1));
+    return safeLv * 100;
+  };
+
+  window.lfExp30GetMaxHp = function(lv) {
+    const safeLv = Math.max(1, Math.floor(Number(lv) || 1));
+    return 100 + (safeLv - 1) * 20;
+  };
+
+  window.lfExp30GetRankTitle = function(lv) {
+    const safeLv = Math.max(1, Math.floor(Number(lv) || 1));
+    if (safeLv >= 20) {
+      return {
+        tier: 'sovereign',
+        icon: '👑',
+        label: lfExp30Txt('ราชันย์ไร้พ่าย', 'Discipline Sovereign')
+      };
+    }
+    if (safeLv >= 10) {
+      return {
+        tier: 'master',
+        icon: '🔮',
+        label: lfExp30Txt('จอมเวทผู้คุมเวลา', 'Time Master')
+      };
+    }
+    if (safeLv >= 5) {
+      return {
+        tier: 'warrior',
+        icon: '⚔️',
+        label: lfExp30Txt('นักรบแห่งความสม่ำเสมอ', 'Disciplined Warrior')
+      };
+    }
+    return {
+      tier: 'novice',
+      icon: '🌱',
+      label: lfExp30Txt('ผู้เริ่มต้นฝึกวินัย', 'Novice')
+    };
+  };
+
+  // ตรวจสอบความถูกต้องของ Schema ป้องกัน NaN / Undefined และซิงก์ actualHp <-> hp%
+  window.lfExp30NormalizeUserStats = function(userObj) {
+    const u = userObj || (typeof currentUser !== 'undefined' ? currentUser : null);
+    if (!u || typeof u !== 'object') return false;
+
+    let changed = false;
+
+    let lv = Math.floor(Number(u.level));
+    if (!Number.isFinite(lv) || lv < 1) {
+      lv = 1;
+      u.level = 1;
+      changed = true;
+    }
+
+    let exp = Math.floor(Number(u.exp));
+    if (!Number.isFinite(exp) || exp < 0) {
+      exp = 0;
+      u.exp = 0;
+      changed = true;
+    }
+
+    let streak = Math.floor(Number(u.expStreakDays));
+    if (!Number.isFinite(streak) || streak < 0) {
+      streak = 0;
+      u.expStreakDays = 0;
+      changed = true;
+    }
+
+    const maxHp = window.lfExp30GetMaxHp(lv);
+    let rawHpPct = Number(u.hp);
+    if (!Number.isFinite(rawHpPct)) {
+      rawHpPct = 100;
+      u.hp = 100;
+      changed = true;
+    }
+    rawHpPct = Math.max(0, Math.min(100, rawHpPct));
+
+    let actualHp = Number(u.actualHp);
+    if (!Number.isFinite(actualHp) || actualHp < 0) {
+      actualHp = Math.round((rawHpPct / 100) * maxHp);
+      u.actualHp = actualHp;
+      changed = true;
+    }
+
+    // หากระบบอื่น (เช่น PvP หรือการโดนหัก HP) ปรับค่า currentUser.hp% เปลี่ยนไป ให้คำนวณ actualHp ตามสัดส่วน
+    if (_lfExp30LastHpPct !== null && Math.abs(rawHpPct - _lfExp30LastHpPct) >= 1) {
+      const expectedPct = Math.round((actualHp / maxHp) * 100);
+      if (Math.abs(rawHpPct - expectedPct) >= 1) {
+        actualHp = Math.max(0, Math.min(maxHp, Math.round((rawHpPct / 100) * maxHp)));
+        u.actualHp = actualHp;
+        changed = true;
+      }
+    }
+
+    actualHp = Math.max(0, Math.min(maxHp, Math.round(actualHp)));
+    if (u.actualHp !== actualHp) {
+      u.actualHp = actualHp;
+      changed = true;
+    }
+
+    const syncedPct = Math.max(0, Math.min(100, Math.round((actualHp / maxHp) * 100)));
+    if (u.hp !== syncedPct) {
+      u.hp = syncedPct;
+      changed = true;
+    }
+    _lfExp30LastHpPct = syncedPct;
+
+    return changed;
+  };
+
+  /* ============================================================================
+     2. CSS & แบนเนอร์แจ้งเตือน Level Up
+     ============================================================================ */
+  function lfExp30InjectStyles() {
+    if (document.getElementById(LF_EXP30_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = LF_EXP30_STYLE_ID;
+    style.textContent = `
+      .lfExp30-header-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin-bottom: 6px;
+      }
+      .lfExp30-rank-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10.5px;
+        font-weight: 800;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(16, 185, 129, 0.16);
+        border: 1px solid rgba(16, 185, 129, 0.45);
+        color: #6ee7b7;
+        white-space: nowrap;
+      }
+      .lfExp30-rank-badge.tier-warrior {
+        background: rgba(56, 189, 248, 0.16);
+        border-color: rgba(56, 189, 248, 0.45);
+        color: #7dd3fc;
+      }
+      .lfExp30-rank-badge.tier-master {
+        background: rgba(168, 85, 247, 0.18);
+        border-color: rgba(168, 85, 247, 0.5);
+        color: #d8b4fe;
+      }
+      .lfExp30-rank-badge.tier-sovereign {
+        background: linear-gradient(90deg, rgba(245, 158, 11, 0.25), rgba(234, 179, 8, 0.25));
+        border-color: #fbbf24;
+        color: #fde68a;
+      }
+      .lfExp30-pts-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10.5px;
+        font-weight: 900;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(245, 158, 11, 0.16);
+        border: 1px solid rgba(245, 158, 11, 0.45);
+        color: #fcd34d;
+        white-space: nowrap;
+      }
+      .lfExp30-streak-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 10px;
+        font-weight: 800;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: rgba(249, 115, 22, 0.16);
+        border: 1px solid rgba(249, 115, 22, 0.42);
+        color: #fdba74;
+        white-space: nowrap;
+      }
+      .lfExp30-bars-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        width: 100%;
+        margin-top: 4px;
+      }
+      .lfExp30-bar-group {
+        width: 100%;
+      }
+      .lfExp30-bar-label {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 10.5px;
+        font-weight: 800;
+        margin-bottom: 2px;
+        color: #e2e8f0;
+      }
+      .lfExp30-bar-track {
+        width: 100%;
+        height: 8px;
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        border-radius: 999px;
+        overflow: hidden;
+      }
+      .lfExp30-bar-fill-hp {
+        height: 100%;
+        background: linear-gradient(90deg, #ef4444, #f87171);
+        border-radius: 999px;
+        transition: width 0.35s ease;
+      }
+      .lfExp30-bar-fill-hp.is-healthy {
+        background: linear-gradient(90deg, #f43f5e, #fb7185);
+      }
+      .lfExp30-bar-fill-exp {
+        height: 100%;
+        background: linear-gradient(90deg, #10b981, #fbbf24);
+        border-radius: 999px;
+        transition: width 0.35s ease;
+      }
+      #${LF_EXP30_BANNER_ID} {
+        position: fixed;
+        top: max(16px, env(safe-area-inset-top, 16px));
+        left: 50%;
+        transform: translateX(-50%) translateY(-16px);
+        z-index: 100000;
+        width: min(92vw, 390px);
+        background: linear-gradient(135deg, #064e3b, #0f172a 55%, #78350f);
+        border: 2px solid #fbbf24;
+        border-radius: 16px;
+        padding: 12px 16px;
+        color: #fef3c7;
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.75), 0 0 20px rgba(251, 191, 36, 0.35);
+        text-align: center;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.25s ease, transform 0.25s ease;
+      }
+      #${LF_EXP30_BANNER_ID}.is-visible {
+        opacity: 1;
+        transform: translateX(-50%) translateY(0);
+        pointer-events: auto;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function lfExp30ShowLevelUpBanner(newLevel, maxHp, rankObj) {
+    lfExp30InjectStyles();
+    let banner = document.getElementById(LF_EXP30_BANNER_ID);
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = LF_EXP30_BANNER_ID;
+      document.body.appendChild(banner);
+    }
+
+    banner.innerHTML = `
+      <div style="font-size:11px; font-weight:900; letter-spacing:1px; color:#fbbf24; text-transform:uppercase;">
+        ✨ ${lfExp30Txt('อัปเลเวลสำเร็จ! (LEVEL UP)', 'LEVEL UP!')} ✨
+      </div>
+      <div style="font-size:18px; font-weight:900; color:#ffffff; margin:2px 0;">
+        Lv.${newLevel} • ${rankObj.icon} ${rankObj.label}
+      </div>
+      <div style="font-size:12px; font-weight:700; color:#6ee7b7;">
+        ${lfExp30Txt(
+          `Max HP +20 (เต็ม ${maxHp}/${maxHp}) & ฟื้นฟูเลือดเต็ม 100%!`,
+          `Max HP +20 (Full ${maxHp}/${maxHp}) & 100% Full Heal!`
+        )}
+      </div>
+    `;
+
+    requestAnimationFrame(() => {
+      banner.classList.add('is-visible');
+    });
+
+    if (_lfExp30BannerTimer) clearTimeout(_lfExp30BannerTimer);
+    _lfExp30BannerTimer = setTimeout(() => {
+      banner.classList.remove('is-visible');
+    }, 4500);
+  }
+
+  /* ============================================================================
+     3. ระบบให้รางวัล EXP, คำนวณ Streak Bonus และจัดการ Level Up
+     ============================================================================ */
+  function lfExp30UpdateDailyStreak() {
+    if (typeof currentUser === 'undefined' || !currentUser) return 0;
+    const today = lfExp30TodayKey();
+    const yesterday = lfExp30YesterdayKey();
+    const lastDate = String(currentUser.lastExpStreakDate || '');
+
+    if (lastDate === today) {
+      return Math.max(1, Number(currentUser.expStreakDays) || 1);
+    }
+    if (lastDate === yesterday) {
+      currentUser.expStreakDays = (Math.floor(Number(currentUser.expStreakDays)) || 0) + 1;
+    } else {
+      currentUser.expStreakDays = 1;
+    }
+    currentUser.lastExpStreakDate = today;
+    return currentUser.expStreakDays;
+  }
+
+  window.lfExp30GetStreakBonusRate = function() {
+    if (typeof currentUser === 'undefined' || !currentUser) return 0;
+    const days = Math.max(0, Math.floor(Number(currentUser.expStreakDays) || 0));
+    if (days <= 1) return 0;
+    // เพิ่มวันละ +5% สูงสุด +50%
+    return Math.min(0.50, (days - 1) * 0.05);
+  };
+
+  window.lfExp30GrantExp = function(baseAmount, reasonLabel = '') {
+    if (typeof currentUser === 'undefined' || !currentUser) return null;
+    const base = Math.max(0, Math.floor(Number(baseAmount) || 0));
+    if (base <= 0) return null;
+
+    window.lfExp30NormalizeUserStats(currentUser);
+    lfExp30UpdateDailyStreak();
+
+    const bonusRate = window.lfExp30GetStreakBonusRate();
+    const gainedExp = Math.round(base * (1 + bonusRate));
+
+    currentUser.exp = (Math.floor(Number(currentUser.exp)) || 0) + gainedExp;
+    let currentLv = Math.max(1, Math.floor(Number(currentUser.level) || 1));
+    let leveledUpCount = 0;
+
+    while (currentUser.exp >= window.lfExp30RequiredExpForLevel(currentLv)) {
+      const req = window.lfExp30RequiredExpForLevel(currentLv);
+      currentUser.exp -= req;
+      currentLv += 1;
+      leveledUpCount += 1;
+    }
+
+    currentUser.level = currentLv;
+
+    if (leveledUpCount > 0) {
+      const newMaxHp = window.lfExp30GetMaxHp(currentLv);
+      currentUser.actualHp = newMaxHp;
+      currentUser.hp = 100;
+      _lfExp30LastHpPct = 100;
+
+      const rankObj = window.lfExp30GetRankTitle(currentLv);
+      lfExp30ShowLevelUpBanner(currentLv, newMaxHp, rankObj);
+
+      try {
+        if (typeof window.fireConfetti === 'function') {
+          window.fireConfetti();
+        }
+      } catch (e) {}
+
+      try {
+        if (typeof window.triggerRpgCompanionCelebrate === 'function') {
+          window.triggerRpgCompanionCelebrate();
+        }
+      } catch (e) {}
+    } else {
+      window.lfExp30NormalizeUserStats(currentUser);
+    }
+
+    if (!_lfExp30Busy) {
+      _lfExp30Busy = true;
+      try {
+        if (typeof window.saveCurrentUser === 'function') {
+          window.saveCurrentUser();
+        }
+      } finally {
+        _lfExp30Busy = false;
+      }
+    }
+
+    window.lfExp30RenderCompanionUI();
+    return { gainedExp, leveledUpCount, level: currentUser.level, exp: currentUser.exp, reason: reasonLabel };
+  };
+
+  /* ============================================================================
+     4. การอัปเดต UI กล่องตัวละคร (#addonRpgCompanionBox)
+     ============================================================================ */
+  window.lfExp30RenderCompanionUI = function() {
+    lfExp30InjectStyles();
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+
+    window.lfExp30NormalizeUserStats(currentUser);
+
+    const box = document.getElementById('addonRpgCompanionBox');
+    if (!box) return;
+
+    const lv = Math.max(1, Math.floor(Number(currentUser.level) || 1));
+    const curExp = Math.max(0, Math.floor(Number(currentUser.exp) || 0));
+    const reqExp = window.lfExp30RequiredExpForLevel(lv);
+    const expPct = Math.max(0, Math.min(100, Math.round((curExp / reqExp) * 100)));
+
+    const maxHp = window.lfExp30GetMaxHp(lv);
+    const actualHp = Math.max(0, Math.min(maxHp, Math.round(Number(currentUser.actualHp) || 0)));
+    const hpPct = Math.max(0, Math.min(100, Math.round((actualHp / maxHp) * 100)));
+
+    const pts = Math.floor(Number(currentUser.points) || 0);
+    const streakDays = Math.max(0, Math.floor(Number(currentUser.expStreakDays) || 0));
+    const bonusPct = Math.round(window.lfExp30GetStreakBonusRate() * 100);
+    const rankObj = window.lfExp30GetRankTitle(lv);
+
+    // 4.1 อัปเดตตัวเลข Lv. เดิมในกล่องตัวละครให้ใช้ currentUser.level จริงแทน Math.floor(pts / 20) + 1
+    const textWalker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT, null);
+    let node;
+    while ((node = textWalker.nextNode())) {
+      const val = node.nodeValue || '';
+      if (/Lv\.\s*\d+/i.test(val)) {
+        const replaced = val.replace(/Lv\.\s*\d+/i, `Lv.${lv}`);
+        if (replaced !== val) {
+          node.nodeValue = replaced;
+        }
+      }
+    }
+
+    // 4.2 ซ่อนแถบ PTS เดิมในกล่องตัวละคร (ถ้ามี) เพื่อไม่ให้สับสนกับหลอด EXP ใหม่
+    box.querySelectorAll('div, span').forEach((el) => {
+      if (el.closest('.lfExp30-bars-wrap') || el.closest('.lfExp30-header-row')) return;
+      const txt = (el.textContent || '').trim();
+      if (/^(PTS|Points)\s*[:：]?\s*-?\d+/i.test(txt) && el.children.length === 0) {
+        const row = el.parentElement;
+        if (row && row !== box && row.textContent.trim().length < 40) {
+          row.style.display = 'none';
+        } else {
+          el.style.display = 'none';
+        }
+      }
+      if (/^HP\s*[:：]?\s*\d+\s*%/i.test(txt) && el.children.length === 0) {
+        const row = el.parentElement;
+        if (row && row !== box && row.textContent.trim().length < 30) {
+          row.style.display = 'none';
+        } else {
+          el.style.display = 'none';
+        }
+      }
+    });
+
+    // 4.3 แทรกหรืออัปเดตแถบฉายา + ป้าย PTS Badge มุมบน
+    let headerRow = box.querySelector('.lfExp30-header-row');
+    if (!headerRow) {
+      headerRow = document.createElement('div');
+      headerRow.className = 'lfExp30-header-row';
+      box.insertBefore(headerRow, box.firstChild);
+    }
+
+    headerRow.innerHTML = `
+      <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+        <span class="lfExp30-rank-badge tier-${rankObj.tier}">
+          ${rankObj.icon} Lv.${lv} ${rankObj.label}
+        </span>
+        ${streakDays > 1 ? `
+          <span class="lfExp30-streak-pill" title="Daily EXP Streak Bonus">
+            🔥 ${streakDays}d (+${bonusPct}% EXP)
+          </span>
+        ` : ''}
+      </div>
+      <span class="lfExp30-pts-pill">
+        🪙 ${pts.toLocaleString()} PTS
+      </span>
+    `;
+
+    // 4.4 แทรกหรืออัปเดตหลอด HP (actualHp / maxHp (hp%)) และหลอด EXP (currentExp / requiredExp)
+    let barsWrap = box.querySelector('.lfExp30-bars-wrap');
+    if (!barsWrap) {
+      barsWrap = document.createElement('div');
+      barsWrap.className = 'lfExp30-bars-wrap';
+      box.appendChild(barsWrap);
+    }
+
+    barsWrap.innerHTML = `
+      <div class="lfExp30-bar-group">
+        <div class="lfExp30-bar-label">
+          <span>❤️ HP: ${actualHp} / ${maxHp} (${hpPct}%)</span>
+          <span style="color:${hpPct <= 30 ? '#f87171' : '#94a3b8'};">
+            ${hpPct <= 30 ? lfExp30Txt('⚠️ บาดเจ็บ', '⚠️ Critical') : lfExp30Txt('พร้อมลุย', 'Ready')}
+          </span>
+        </div>
+        <div class="lfExp30-bar-track">
+          <div class="lfExp30-bar-fill-hp ${hpPct > 30 ? 'is-healthy' : ''}" style="width:${hpPct}%;"></div>
+        </div>
+      </div>
+      <div class="lfExp30-bar-group">
+        <div class="lfExp30-bar-label">
+          <span style="color:#6ee7b7;">✨ EXP: ${curExp.toLocaleString()} / ${reqExp.toLocaleString()} (${expPct}%)</span>
+          <span style="color:#fcd34d;">Lv.${lv} ➔ ${lv + 1}</span>
+        </div>
+        <div class="lfExp30-bar-track">
+          <div class="lfExp30-bar-fill-exp" style="width:${expPct}%;"></div>
+        </div>
+      </div>
+    `;
+  };
+
+  /* ============================================================================
+     5. แหล่งที่มาของการได้รับ EXP (Auto EXP Hooks แบบ Non-Destructive)
+     ============================================================================ */
+  // 5.1 เข้าเรียนตรงเวลา (attendClass = true): รับ +25 EXP
+  const _lfExp30PrevAttendClass = window.attendClass;
+  if (typeof _lfExp30PrevAttendClass === 'function') {
+    window.attendClass = async function(id) {
+      const targetItem = (typeof currentUser !== 'undefined' && Array.isArray(currentUser?.items))
+        ? currentUser.items.find((it) => String(it.id) === String(id))
+        : null;
+      const wasDone = Boolean(targetItem?.done);
+
+      const res = await _lfExp30PrevAttendClass.apply(this, arguments);
+
+      const nowDone = Boolean(targetItem?.done);
+      if (!wasDone && nowDone) {
+        window.lfExp30GrantExp(25, 'attendClass');
+      }
+      return res;
+    };
+  }
+
+  // 5.2 ส่งงาน / อ่านหนังสือ / โฟกัส (submitProof): รับ +40 EXP
+  const _lfExp30PrevSubmitProof = window.submitProof;
+  if (typeof _lfExp30PrevSubmitProof === 'function') {
+    window.submitProof = async function() {
+      const prevLogsLen = (typeof currentUser !== 'undefined' && Array.isArray(currentUser?.proofLogs))
+        ? currentUser.proofLogs.length
+        : 0;
+      const prevPts = Number(currentUser?.points || 0);
+
+      const res = await _lfExp30PrevSubmitProof.apply(this, arguments);
+
+      const newLogsLen = (typeof currentUser !== 'undefined' && Array.isArray(currentUser?.proofLogs))
+        ? currentUser.proofLogs.length
+        : 0;
+      const newPts = Number(currentUser?.points || 0);
+
+      if (newLogsLen > prevLogsLen || newPts > prevPts) {
+        window.lfExp30GrantExp(40, 'submitProof');
+      }
+      return res;
+    };
+  }
+
+  // 5.3 สำเร็จเควสประจำวัน (completeTodayDailyQuest): ง่าย +50 | ปานกลาง +100 | ยาก +200 | ภัยพิบัติ +500 EXP
+  const _lfExp30PrevCompleteDailyQuest = window.completeTodayDailyQuest;
+  if (typeof _lfExp30PrevCompleteDailyQuest === 'function') {
+    window.completeTodayDailyQuest = async function() {
+      const dqState = (typeof currentUser !== 'undefined' && currentUser)
+        ? (currentUser.dailyQuestState || currentUser.todayDailyQuest || {})
+        : {};
+      const wasCompleted = Boolean(dqState.completed || dqState.status === 'completed');
+      const rawTier = String(
+        dqState.tier || dqState.difficulty || dqState.quest?.tier || dqState.quest?.difficulty || 'easy'
+      ).toLowerCase();
+
+      const res = await _lfExp30PrevCompleteDailyQuest.apply(this, arguments);
+
+      const afterState = (typeof currentUser !== 'undefined' && currentUser)
+        ? (currentUser.dailyQuestState || currentUser.todayDailyQuest || {})
+        : {};
+      const isNowCompleted = Boolean(afterState.completed || afterState.status === 'completed');
+
+      if (!wasCompleted && isNowCompleted) {
+        let tierExp = 50;
+        if (rawTier.includes('catastrophe') || rawTier.includes('disaster') || rawTier.includes('ภัยพิบัติ')) {
+          tierExp = 500;
+        } else if (rawTier.includes('hard') || rawTier.includes('ยาก')) {
+          tierExp = 200;
+        } else if (rawTier.includes('normal') || rawTier.includes('medium') || rawTier.includes('ปานกลาง')) {
+          tierExp = 100;
+        }
+        window.lfExp30GrantExp(tierExp, `dailyQuest:${rawTier}`);
+      }
+      return res;
+    };
+  }
+
+  // 5.4 ชนะการโจมตี PvP (launchPvpAttackOnFriend): รับ +30 EXP (ไม่นับรวมการขโมยแต้มจาก Point Leech)
+  const _lfExp30PrevLaunchPvpAttack = window.launchPvpAttackOnFriend;
+  if (typeof _lfExp30PrevLaunchPvpAttack === 'function') {
+    window.launchPvpAttackOnFriend = async function() {
+      const prevPts = Number(currentUser?.points || 0);
+      const prevLogsLen = Array.isArray(currentUser?.pvpAttackLogs) ? currentUser.pvpAttackLogs.length : 0;
+
+      const res = await _lfExp30PrevLaunchPvpAttack.apply(this, arguments);
+
+      const newPts = Number(currentUser?.points || 0);
+      const newLogsLen = Array.isArray(currentUser?.pvpAttackLogs) ? currentUser.pvpAttackLogs.length : 0;
+
+      // เมื่อโจมตีสำเร็จ แต้มจะถูกหักค่าไอเทม (newPts < prevPts) หรือมีการบันทึก Log การโจมตีสำเร็จ
+      if (res === true || newPts < prevPts || newLogsLen > prevLogsLen) {
+        window.lfExp30GrantExp(30, 'pvpAttackVictory');
+      }
+      return res;
+    };
+  }
+
+  /* ============================================================================
+     6. ห่อ saveCurrentUser, renderAll และ toggleAddonForceLang (ป้องกัน Infinite Loop)
+     ============================================================================ */
+  const _lfExp30PrevSaveCurrentUser = window.saveCurrentUser;
+  window.saveCurrentUser = function() {
+    if (_lfExp30Busy) {
+      return typeof _lfExp30PrevSaveCurrentUser === 'function'
+        ? _lfExp30PrevSaveCurrentUser.apply(this, arguments)
+        : undefined;
+    }
+
+    _lfExp30Busy = true;
+    let res;
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) {
+        window.lfExp30NormalizeUserStats(currentUser);
+      }
+      res = typeof _lfExp30PrevSaveCurrentUser === 'function'
+        ? _lfExp30PrevSaveCurrentUser.apply(this, arguments)
+        : undefined;
+    } finally {
+      _lfExp30Busy = false;
+    }
+    window.lfExp30RenderCompanionUI();
+    return res;
+  };
+
+  const _lfExp30PrevRenderAll = window.renderAll;
+  window.renderAll = function() {
+    if (_lfExp30Busy) {
+      return typeof _lfExp30PrevRenderAll === 'function'
+        ? _lfExp30PrevRenderAll.apply(this, arguments)
+        : undefined;
+    }
+
+    _lfExp30Busy = true;
+    let res;
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) {
+        window.lfExp30NormalizeUserStats(currentUser);
+      }
+      res = typeof _lfExp30PrevRenderAll === 'function'
+        ? _lfExp30PrevRenderAll.apply(this, arguments)
+        : undefined;
+    } finally {
+      _lfExp30Busy = false;
+    }
+    window.lfExp30RenderCompanionUI();
+    setTimeout(() => {
+      window.lfExp30RenderCompanionUI();
+    }, 40);
+    return res;
+  };
+
+  const _lfExp30PrevToggleLang = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function() {
+    const res = typeof _lfExp30PrevToggleLang === 'function'
+      ? _lfExp30PrevToggleLang.apply(this, arguments)
+      : undefined;
+    window.lfExp30RenderCompanionUI();
+    return res;
+  };
+
+  // เริ่มทำงานเมื่อโหลดสคริปต์
+  function lfExp30Boot() {
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      window.lfExp30NormalizeUserStats(currentUser);
+    }
+    window.lfExp30RenderCompanionUI();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', lfExp30Boot);
+  } else {
+    lfExp30Boot();
+  }
+})();
