@@ -1097,3 +1097,466 @@
     setTimeout(initAllHooksAndUi, 250);
   }
 })();
+/* === 45. WORK & SPECIAL EVENT LIVE PHOTO CHECK-IN & PROOF LOGS (IG GRID) === */
+(function initWorkLivePhotoCheckIn() {
+  const WORK_CHECKIN_POINTS = 15;
+  const EVENT_CHECKIN_POINTS = 25;
+
+  function isEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function getTodayIsoDate() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function formatTimeNow24() {
+    const d = new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function formatDateTimeDisplay() {
+    const d = new Date();
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const yyyy = d.getFullYear();
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
+  }
+
+  function isWorkOrEventItem(item) {
+    return item && (item.type === 'work' || item.type === 'work_event');
+  }
+
+  function hasCheckedInToday(item) {
+    if (!item) return false;
+    const today = getTodayIsoDate();
+    if (item.type === 'work_event') {
+      return Boolean(item.done || item.lastCheckedInDate === today);
+    }
+    return item.lastCheckedInDate === today;
+  }
+
+  /* --- Fallback เปิดกล้องสดกรณีเรียก captureLivePhotoWithStamp --- */
+  async function captureWorkProofPhoto(labelTitle) {
+    if (typeof window.captureLivePhotoWithStamp === 'function') {
+      return await window.captureLivePhotoWithStamp(labelTitle);
+    }
+
+    // Fallback กรณียังไม่โหลดฟังก์ชันจาก Part 1 (ถ่ายสดจากกล้องเท่านั้น ไม่อนุญาตอัปโหลดไฟล์)
+    return new Promise((resolve) => {
+      const en = isEn();
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'image/*';
+      input.setAttribute('capture', 'environment');
+      input.style.display = 'none';
+      document.body.appendChild(input);
+
+      input.onchange = () => {
+        const file = input.files?.[0];
+        input.remove();
+        if (!file) return resolve(null);
+
+        const reader = new FileReader();
+        reader.onload = () => {
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement('canvas');
+            const maxW = 960;
+            const scale = img.width > maxW ? maxW / img.width : 1;
+            canvas.width = Math.round(img.width * scale);
+            canvas.height = Math.round(img.height * scale);
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+            // ประทับเวลาและชื่อสถานที่ทำงานลงบนภาพ
+            ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
+            ctx.fillRect(0, canvas.height - 54, canvas.width, 54);
+            ctx.fillStyle = '#38bdf8';
+            ctx.font = 'bold 16px sans-serif';
+            ctx.fillText(`💼 ${labelTitle}`, 14, canvas.height - 30);
+            ctx.fillStyle = '#f8fafc';
+            ctx.font = '13px sans-serif';
+            ctx.fillText(`📍 Verified Work Check-in • ${formatDateTimeDisplay()}`, 14, canvas.height - 10);
+
+            resolve(canvas.toDataURL('image/jpeg', 0.82));
+          };
+          img.onerror = () => resolve(null);
+          img.src = reader.result;
+        };
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(file);
+      };
+
+      input.click();
+    });
+  }
+
+  /* --- ฟังก์ชันหลัก: บังคับถ่ายรูปสดยืนยันสถานที่ทำงานก่อนให้แต้ม + บันทึกลง proofLogs --- */
+  window.verifyWorkCheckInWithPhoto = async function(itemId) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return false;
+
+    const item = currentUser.items.find((it) => String(it.id) === String(itemId));
+    if (!item || !isWorkOrEventItem(item)) return false;
+
+    const en = isEn();
+    const today = getTodayIsoDate();
+
+    if (hasCheckedInToday(item)) {
+      if (typeof window.showIosInAppBanner === 'function') {
+        window.showIosInAppBanner(
+          en ? 'You already checked in for this shift today!' : 'คุณเช็กอินเข้างานรายการนี้ของวันนี้ไปแล้ว!',
+          'info'
+        );
+      }
+      return true;
+    }
+
+    const isEvent = item.type === 'work_event';
+    const stampLabel = isEvent
+      ? `${en ? 'Event' : 'อีเว้นท์'}: ${item.title}`
+      : `${en ? 'Work' : 'เข้างาน'}: ${item.title}`;
+
+    if (typeof window.showIosInAppBanner === 'function') {
+      window.showIosInAppBanner(
+        en
+          ? '📸 Live camera required to verify workplace before earning points.'
+          : '📸 กรุณาถ่ายรูปสดยืนยันสถานที่ทำงานก่อนรับแต้ม',
+        'warning'
+      );
+    }
+
+    // 1. เรียกใช้ฟังก์ชันถ่ายรูปสดพร้อมประทับเวลาจาก Part 1
+    let photoDataUrl = null;
+    try {
+      photoDataUrl = await captureWorkProofPhoto(stampLabel);
+    } catch (e) {
+      photoDataUrl = null;
+    }
+
+    // หากยกเลิกหรือไม่ถ่ายรูป -> ไม่อนุญาตให้เช็กอินและไม่ได้รับแต้ม
+    if (!photoDataUrl || typeof photoDataUrl !== 'string' || !photoDataUrl.startsWith('data:image')) {
+      if (typeof window.showIosInAppBanner === 'function') {
+        window.showIosInAppBanner(
+          en
+            ? '❌ Check-in cancelled: Live workplace photo is required.'
+            : '❌ ยกเลิกการเช็กอิน: ต้องถ่ายรูปสดยืนยันสถานที่ทำงานเท่านั้น',
+          'error'
+        );
+      }
+      return false;
+    }
+
+    // 2. บันทึกรูปภาพลงใน currentUser.proofLogs เพื่อให้แสดงในคลังรูปหลักฐาน (IG Grid)
+    if (!Array.isArray(currentUser.proofLogs)) currentUser.proofLogs = [];
+
+    const earnedPoints = isEvent ? EVENT_CHECKIN_POINTS : WORK_CHECKIN_POINTS;
+    const nowTime = formatTimeNow24();
+    const proofEntry = {
+      id: 'proof_work_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      itemId: item.id,
+      type: item.type,
+      category: isEvent ? 'work_event' : 'work',
+      title: isEvent ? `✨ ${item.title}` : `💼 ${item.title}`,
+      subject: item.title,
+      date: today,
+      time: nowTime,
+      timestamp: Date.now(),
+      dateTimeText: formatDateTimeDisplay(),
+      image: photoDataUrl,
+      photo: photoDataUrl,
+      points: earnedPoints,
+      verified: true
+    };
+    currentUser.proofLogs.unshift(proofEntry);
+
+    // 3. อัปเดตสถานะงานและเพิ่มแต้มวินัยให้ผู้ใช้
+    item.lastCheckedInDate = today;
+    item.lastCheckedInTime = nowTime;
+    item.verifiedPhotoId = proofEntry.id;
+    if (isEvent) {
+      item.done = true;
+    }
+
+    if (typeof currentUser.points === 'number') {
+      currentUser.points += earnedPoints;
+    } else if (typeof currentUser.score === 'number') {
+      currentUser.score += earnedPoints;
+    } else {
+      currentUser.points = earnedPoints;
+    }
+
+    if (typeof saveCurrentUser === 'function') saveCurrentUser();
+    if (typeof renderAll === 'function') renderAll();
+    injectWorkCheckInButtons();
+
+    const successMsg = en
+      ? `✅ Workplace verified! +${earnedPoints} pts saved to Proof Gallery.`
+      : `✅ ยืนยันสถานที่ทำงานสำเร็จ! รับ +${earnedPoints} แต้ม และบันทึกลงคลังรูปหลักฐานแล้ว`;
+
+    if (typeof window.showIosInAppBanner === 'function') {
+      window.showIosInAppBanner(successMsg, 'success');
+    }
+    if (typeof window.speak === 'function') {
+      try {
+        window.speak(
+          en
+            ? `Work check-in verified. You earned ${earnedPoints} points.`
+            : `ยืนยันสถานที่ทำงานเรียบร้อย รับเพิ่ม ${earnedPoints} แต้ม`
+        );
+      } catch (e) {}
+    }
+
+    return true;
+  };
+
+  /* --- Hook ครอบ toggleDone เดิม เพื่อกันการติ๊กงาน/อีเว้นท์ข้ามขั้นตอนถ่ายรูปสด --- */
+  const _prevToggleDone45 = window.toggleDone;
+  window.toggleDone = function(idxOrId) {
+    if (typeof currentUser !== 'undefined' && currentUser && Array.isArray(currentUser.items)) {
+      let targetItem = null;
+      if (typeof idxOrId === 'number') {
+        targetItem = currentUser.items[idxOrId];
+      } else {
+        targetItem =
+          currentUser.items.find((it) => String(it.id) === String(idxOrId)) ||
+          currentUser.items[Number(idxOrId)];
+      }
+
+      if (targetItem && isWorkOrEventItem(targetItem)) {
+        if (!hasCheckedInToday(targetItem)) {
+          // บังคับเข้าสู่ขั้นตอนถ่ายรูปสดแทนการติ๊กถูกธรรมดา
+          window.verifyWorkCheckInWithPhoto(targetItem.id);
+        } else {
+          const en = isEn();
+          if (typeof window.showIosInAppBanner === 'function') {
+            window.showIosInAppBanner(
+              en ? '✅ Already verified with live photo today.' : '✅ ยืนยันรูปถ่ายเข้างานวันนี้เรียบร้อยแล้ว',
+              'info'
+            );
+          }
+        }
+        return;
+      }
+    }
+
+    if (typeof _prevToggleDone45 === 'function') {
+      return _prevToggleDone45.apply(this, arguments);
+    }
+  };
+
+  /* --- ฉีดปุ่ม "📸 ถ่ายรูปเข้างาน (+แต้ม)" ลงในการ์ดงาน/อีเว้นท์ใน Dashboard & หน้าทำงาน --- */
+  function injectWorkCheckInButtons() {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    const en = isEn();
+    const today = getTodayIsoDate();
+
+    // 1) ปุ่มเช็กอินในแบนเนอร์อีเว้นท์วันนี้ (#addon44DashboardEventBox)
+    const eventBanner = document.getElementById('addon44DashboardEventBox');
+    if (eventBanner) {
+      const todayEvents = currentUser.items.filter((it) => it && it.type === 'work_event' && it.date === today);
+      const rows = Array.from(eventBanner.children).slice(1);
+      rows.forEach((row, idx) => {
+        const ev = todayEvents[idx];
+        if (!ev || row.querySelector('.addon45-checkin-btn')) return;
+
+        const checked = hasCheckedInToday(ev);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'addon45-checkin-btn';
+        btn.style.cssText = checked
+          ? 'padding:5px 10px;border-radius:999px;border:1px solid #10b981;background:rgba(16,185,129,0.2);color:#34d399;font-size:11px;font-weight:800;cursor:default;'
+          : 'padding:5px 10px;border-radius:999px;border:none;background:linear-gradient(135deg,#f59e0b,#ea580c);color:#fff;font-size:11px;font-weight:800;cursor:pointer;box-shadow:0 2px 8px rgba(245,158,11,0.35);';
+        btn.textContent = checked
+          ? en ? '✅ Verified' : '✅ ยืนยันแล้ว'
+          : en ? `📸 Photo Check-in (+${EVENT_CHECKIN_POINTS})` : `📸 ถ่ายรูปเช็กอิน (+${EVENT_CHECKIN_POINTS})`;
+        if (!checked) {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            window.verifyWorkCheckInWithPhoto(ev.id);
+          });
+        }
+        row.appendChild(btn);
+      });
+    }
+
+    // 2) ปุ่มเช็กอินในรายการงานที่บันทึกไว้ (#addon44SavedWorkList)
+    const savedList = document.getElementById('addon44SavedWorkList');
+    if (savedList) {
+      const actionContainers = savedList.querySelectorAll('button[onclick*="deleteWorkOrEventItem"]');
+      actionContainers.forEach((delBtn) => {
+        const parent = delBtn.parentElement;
+        if (!parent || parent.querySelector('.addon45-checkin-btn')) return;
+
+        const match = String(delBtn.getAttribute('onclick') || '').match(/deleteWorkOrEventItem\('([^']+)'\)/);
+        const itemId = match ? match[1] : '';
+        const item = currentUser.items.find((it) => String(it.id) === itemId);
+        if (!item) return;
+
+        const checked = hasCheckedInToday(item);
+        const pts = item.type === 'work_event' ? EVENT_CHECKIN_POINTS : WORK_CHECKIN_POINTS;
+
+        const checkBtn = document.createElement('button');
+        checkBtn.type = 'button';
+        checkBtn.className = 'addon44-btn-secondary addon45-checkin-btn';
+        checkBtn.style.cssText = checked
+          ? 'color:#34d399;border-color:rgba(16,185,129,0.45);background:rgba(16,185,129,0.12);margin-right:4px;'
+          : 'color:#38bdf8;border-color:rgba(56,189,248,0.5);background:rgba(14,165,233,0.16);margin-right:4px;';
+        checkBtn.textContent = checked
+          ? en ? '✅ Checked In' : '✅ เข้างานแล้ว'
+          : en ? `📸 Check-in (+${pts})` : `📸 ถ่ายรูปเข้างาน (+${pts})`;
+
+        if (!checked) {
+          checkBtn.addEventListener('click', () => window.verifyWorkCheckInWithPhoto(item.id));
+        }
+        parent.insertBefore(checkBtn, delBtn);
+      });
+    }
+
+    // 3) เปลี่ยนปุ่มติ๊กงานใน #todayList ของรายการงาน/อีเว้นท์ให้เป็นปุ่มบังคับถ่ายรูปสด
+    const todayList = document.getElementById('todayList');
+    if (todayList) {
+      const workAndEvents = currentUser.items.filter(isWorkOrEventItem);
+      const cards = Array.from(todayList.children).filter((el) => el.id !== 'addon44DashboardEventBox');
+      cards.forEach((card) => {
+        const cardText = card.textContent || '';
+        const matchedItem = workAndEvents.find(
+          (it) => it.title && cardText.includes(it.title) && it.time && cardText.includes(it.time)
+        );
+        if (!matchedItem) return;
+
+        const checked = hasCheckedInToday(matchedItem);
+        const pts = matchedItem.type === 'work_event' ? EVENT_CHECKIN_POINTS : WORK_CHECKIN_POINTS;
+        const toggleBtn = card.querySelector('button, input[type="checkbox"]');
+        if (toggleBtn && !toggleBtn.dataset.addon45Bound) {
+          toggleBtn.dataset.addon45Bound = '1';
+          if (toggleBtn.tagName === 'BUTTON') {
+            toggleBtn.textContent = checked
+              ? en ? '✅ Verified' : '✅ ยืนยันแล้ว'
+              : en ? `📸 Photo (+${pts})` : `📸 ถ่ายรูปเข้างาน (+${pts})`;
+            toggleBtn.style.background = checked ? 'rgba(16,185,129,0.2)' : 'linear-gradient(135deg,#0284c7,#2563eb)';
+            toggleBtn.style.color = checked ? '#34d399' : '#fff';
+          }
+          toggleBtn.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            window.verifyWorkCheckInWithPhoto(matchedItem.id);
+          };
+        }
+      });
+    }
+  }
+
+  /* --- Hook ครอบ renderAll & toggleAddonForceLang --- */
+  const _prevRenderAll45 = window.renderAll;
+  window.renderAll = function() {
+    const res = typeof _prevRenderAll45 === 'function' ? _prevRenderAll45.apply(this, arguments) : undefined;
+    setTimeout(injectWorkCheckInButtons, 30);
+    return res;
+  };
+
+  const _prevBootApp45 = window.bootApp;
+  window.bootApp = function(user) {
+    const res = typeof _prevBootApp45 === 'function' ? _prevBootApp45.apply(this, arguments) : undefined;
+    setTimeout(injectWorkCheckInButtons, 300);
+    return res;
+  };
+
+  const _prevToggleAddonForceLang45 = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function() {
+    const res = typeof _prevToggleAddonForceLang45 === 'function'
+      ? _prevToggleAddonForceLang45.apply(this, arguments)
+      : undefined;
+    setTimeout(injectWorkCheckInButtons, 80);
+    return res;
+  };
+
+  if (typeof currentUser !== 'undefined' && currentUser && currentUser.id) {
+    setTimeout(injectWorkCheckInButtons, 300);
+  }
+})();
+/* === 46. FORCE OVERRIDE WORK FORM (DOM OBSERVER & EXACT CONTAINER MATCH) === */
+(function forceOverrideWorkFormContainer() {
+  function findWorkContainer() {
+    // 1. ลองหาจาก ID มาตรฐานก่อน
+    const byId = document.getElementById('sec-work') || document.getElementById('workSection');
+    if (byId) return byId;
+
+    // 2. ค้นหาจากหัวข้อ "เพิ่มงานที่ต้องทำ" ในหน้าปัจจุบัน
+    const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4, div'));
+    const targetHeading = headings.find((el) => {
+      if (el.children.length > 0) return false;
+      const txt = (el.textContent || '').trim();
+      return txt.includes('เพิ่มงานที่ต้องทำ') || txt.includes('Assignments/Tasks');
+    });
+
+    if (targetHeading) {
+      // ไล่ขึ้นไปหากล่อง Card หรือ Section ที่ครอบฟอร์มนี้ทั้งหมด
+      return targetHeading.closest('.card, section, [id*="sec"], [id*="work"]') || targetHeading.parentElement;
+    }
+    return null;
+  }
+
+  function applyForceWorkUi() {
+    const container = findWorkContainer();
+    if (!container) return;
+
+    // ซ่อนทุก element ลูกของกล่องนี้ ยกเว้นฟอร์มใหม่ของเรา (#addon44WorkWrapper)
+    Array.from(container.children).forEach((child) => {
+      if (child.id === 'addon44WorkWrapper') {
+        child.style.display = 'block';
+        return;
+      }
+      child.style.setProperty('display', 'none', 'important');
+    });
+
+    // หากยังไม่มีฟอร์มใหม่ ให้บังคับสร้างทันที
+    if (!document.getElementById('addon44WorkWrapper')) {
+      // จำลอง id="sec-work" ให้กล่องนี้เพื่อให้ฟังก์ชันส่วนที่ 44 ทำงานร่วมกันได้ 100%
+      if (!container.id) container.id = 'sec-work';
+      if (typeof window.renderCleanWorkForm === 'function') {
+        window.renderCleanWorkForm();
+      }
+    }
+  }
+
+  // รันทันทีและเฝ้าดูการเปลี่ยนแปลงของหน้าจอ (เช่น ตอนกดสลับเมนูจาก 1 -> 4. ทำงาน)
+  const observer = new MutationObserver(() => {
+    const container = findWorkContainer();
+    if (container && !document.getElementById('addon44WorkWrapper')) {
+      applyForceWorkUi();
+    }
+  });
+
+  function startObserver() {
+    applyForceWorkUi();
+    if (document.body) {
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startObserver);
+  } else {
+    startObserver();
+  }
+
+  setInterval(applyForceWorkUi, 1000);
+})();
