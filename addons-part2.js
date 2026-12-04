@@ -3,9 +3,22 @@
    โหลดต่อจาก app.js และ addons.js
    ========================================================================== */
 
-/* === 44. [ชื่อฟีเจอร์ใหม่ของคุณ] === */
-(function initAddonPart2Template() {
-  // ฟังก์ชันเช็กภาษาปัจจุบัน (อ้างอิงร่วมกับ addons.js และระบบหลัก)
+/* === 44. WORK SCHEDULE, SPECIAL EVENTS, PRE-WORK REMINDER & BIO WORK MODAL === */
+(function initWorkScheduleAndSpecialEvents() {
+  const REMINDER_STORAGE_KEY = 'lifeflow_work_reminders_v1';
+  const CHECK_INTERVAL_MS = 30000; // ตรวจสอบทุกๆ 30 วินาที
+  let _workBgTimer = null;
+
+  const DAY_DEFS = [
+    { key: 'Mon', th: 'จ.', thFull: 'จันทร์', en: 'Mon', enFull: 'Monday', jsDay: 1 },
+    { key: 'Tue', th: 'อ.', thFull: 'อังคาร', en: 'Tue', enFull: 'Tuesday', jsDay: 2 },
+    { key: 'Wed', th: 'พ.', thFull: 'พุธ', en: 'Wed', enFull: 'Wednesday', jsDay: 3 },
+    { key: 'Thu', th: 'พฤ.', thFull: 'พฤหัสบดี', en: 'Thu', enFull: 'Thursday', jsDay: 4 },
+    { key: 'Fri', th: 'ศ.', thFull: 'ศุกร์', en: 'Fri', enFull: 'Friday', jsDay: 5 },
+    { key: 'Sat', th: 'ส.', thFull: 'เสาร์', en: 'Sat', enFull: 'Saturday', jsDay: 6 },
+    { key: 'Sun', th: 'อา.', thFull: 'อาทิตย์', en: 'Sun', enFull: 'Sunday', jsDay: 0 }
+  ];
+
   function isEn() {
     if (typeof window._forceAddonLang === 'string') {
       return window._forceAddonLang.toLowerCase() === 'en';
@@ -16,21 +29,1071 @@
     return false;
   }
 
-  // ฟังก์ชันเริ่มต้นทำงานเมื่อแอปพร้อม
-  function onAppReady() {
-    // ใส่โค้ดหรือ Event Listener ของฟีเจอร์ใหม่ตรงนี้
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
-  // Hook เข้ากับ bootApp เดิมอย่างปลอดภัย (ไม่ทับของเก่า)
+  function getTodayIsoDate() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function getTodayDayKey() {
+    const jsDay = new Date().getDay();
+    const found = DAY_DEFS.find((d) => d.jsDay === jsDay);
+    return found ? found.key : 'Mon';
+  }
+
+  function parseTimeToMinutes(hhmm) {
+    const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return null;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+    return h * 60 + min;
+  }
+
+  function formatDateDisplay(isoDate) {
+    const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return isoDate || '';
+    return `${m[3]}/${m[2]}/${m[1]}`;
+  }
+
+  function formatDaysLabel(daysArr) {
+    if (!Array.isArray(daysArr) || daysArr.length === 0) return '-';
+    const en = isEn();
+    if (daysArr.length === 7) return en ? 'Every day' : 'ทุกวัน (จ.-อา.)';
+    return DAY_DEFS
+      .filter((d) => daysArr.includes(d.key))
+      .map((d) => (en ? d.en : d.th))
+      .join(', ');
+  }
+
+  function formatSpecificDatesLabel(datesArr) {
+    if (!Array.isArray(datesArr) || datesArr.length === 0) return '';
+    return datesArr.slice().sort().map(formatDateDisplay).join(', ');
+  }
+
+  /* --- Helper ส่งแจ้งเตือน + Banner + เสียงพูดตามระดับผู้ใช้ --- */
+  function triggerWorkAlert(title, body, speakText, tone = 'info') {
+    if (typeof window.pushSystemRoastNotification === 'function') {
+      try {
+        window.pushSystemRoastNotification(title, body);
+      } catch (e) {}
+    } else if ('Notification' in window && Notification.permission === 'granted') {
+      try {
+        new Notification(title, { body });
+      } catch (e) {}
+    }
+
+    if (typeof window.showIosInAppBanner === 'function') {
+      try {
+        window.showIosInAppBanner(`${title}: ${body}`, tone);
+      } catch (e) {}
+    }
+
+    if (speakText && typeof window.speak === 'function') {
+      try {
+        window.speak(speakText);
+      } catch (e) {}
+    }
+  }
+
+  function getSentRemindersMap() {
+    try {
+      const raw = localStorage.getItem(REMINDER_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function markReminderSent(key) {
+    const map = getSentRemindersMap();
+    const today = getTodayIsoDate();
+    // ล้างคีย์เก่าที่ไม่ใช่วันนี้เพื่อไม่ให้ localStorage บวม
+    Object.keys(map).forEach((k) => {
+      if (!k.startsWith(today + '|')) delete map[k];
+    });
+    map[key] = Date.now();
+    try {
+      localStorage.setItem(REMINDER_STORAGE_KEY, JSON.stringify(map));
+    } catch (e) {}
+  }
+
+  function hasReminderSent(key) {
+    const map = getSentRemindersMap();
+    return Boolean(map[key]);
+  }
+
+  /* --- 1. ปรับปรุงหน้า "4. ทำงาน (Assignments)" (#sec-work) --- */
+  function injectWorkSectionStyles() {
+    if (document.getElementById('addon44-work-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'addon44-work-styles';
+    style.textContent = `
+      /* ซ่อนช่อง Room / Sec ที่อาจถูกฉีดจากส่วนอื่นในหน้าทำงานอย่างเด็ดขาด */
+      #sec-work .addon-room-sec-row,
+      #sec-work [data-addon-room-sec],
+      #sec-work #workRoomInput,
+      #sec-work #workSecInput {
+        display: none !important;
+      }
+      .addon44-card {
+        background: var(--card, #1e293b);
+        border: 1px solid var(--border, rgba(148,163,184,0.22));
+        border-radius: 16px;
+        padding: 14px;
+        margin-bottom: 12px;
+      }
+      .addon44-label {
+        display: block;
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--text, #f8fafc);
+        margin-bottom: 6px;
+      }
+      .addon44-input {
+        width: 100%;
+        box-sizing: border-box;
+        min-height: 42px;
+        padding: 9px 12px;
+        border-radius: 11px;
+        border: 1px solid var(--border, rgba(148,163,184,0.3));
+        background: var(--bg, #0f172a);
+        color: var(--text, #f8fafc);
+        font-size: 14px;
+        -webkit-appearance: none;
+        appearance: none;
+      }
+      .addon44-day-grid {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 6px;
+      }
+      .addon44-day-chip {
+        padding: 8px 2px;
+        border-radius: 10px;
+        border: 1px solid var(--border, rgba(148,163,184,0.28));
+        background: var(--bg, #0f172a);
+        color: var(--muted, #94a3b8);
+        font-size: 12px;
+        font-weight: 700;
+        text-align: center;
+        cursor: pointer;
+        user-select: none;
+        transition: all 0.15s ease;
+      }
+      .addon44-day-chip.active {
+        background: linear-gradient(135deg, #0ea5e9, #2563eb);
+        color: #ffffff;
+        border-color: #38bdf8;
+        box-shadow: 0 2px 8px rgba(14,165,233,0.35);
+      }
+      .addon44-date-tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: rgba(14,165,233,0.16);
+        border: 1px solid rgba(56,189,248,0.4);
+        color: #38bdf8;
+        font-size: 11px;
+        font-weight: 700;
+      }
+      .addon44-event-box {
+        margin-top: 12px;
+        padding: 12px;
+        border-radius: 13px;
+        border: 1px dashed rgba(245,158,11,0.5);
+        background: rgba(245,158,11,0.07);
+      }
+      .addon44-btn-primary {
+        width: 100%;
+        min-height: 44px;
+        margin-top: 14px;
+        border: none;
+        border-radius: 12px;
+        background: linear-gradient(135deg, #0284c7, #2563eb);
+        color: #fff;
+        font-size: 14px;
+        font-weight: 800;
+        cursor: pointer;
+      }
+      .addon44-btn-secondary {
+        padding: 7px 11px;
+        border-radius: 10px;
+        border: 1px solid var(--border, rgba(148,163,184,0.3));
+        background: var(--bg, #0f172a);
+        color: var(--text, #f8fafc);
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .addon44-time-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  let _selectedWorkDays = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
+  let _selectedSpecificDates = [];
+  let _workDateMode = 'weekly'; // 'weekly' | 'specific'
+
+  function renderCleanWorkForm() {
+    const secWork = document.getElementById('sec-work');
+    if (!secWork) return;
+
+    injectWorkSectionStyles();
+    const en = isEn();
+
+    // ซ่อนองค์ประกอบเดิมทั้งหมดใน #sec-work ยกเว้นส่วนหัวข้อหลัก (ถ้ามี)
+    Array.from(secWork.children).forEach((child) => {
+      if (child.id === 'addon44WorkWrapper') return;
+      if (child.matches('h1, h2, h3, .sec-header, .section-title')) {
+        child.textContent = en ? '💼 4. Work & Special Events' : '💼 4. ทำงาน & อีเว้นท์พิเศษ';
+        return;
+      }
+      child.style.display = 'none';
+    });
+
+    let wrapper = document.getElementById('addon44WorkWrapper');
+    if (!wrapper) {
+      wrapper = document.createElement('div');
+      wrapper.id = 'addon44WorkWrapper';
+      secWork.appendChild(wrapper);
+    }
+
+    const dayChipsHtml = DAY_DEFS.map((d) => {
+      const active = _selectedWorkDays.has(d.key) ? 'active' : '';
+      return `<button type="button" class="addon44-day-chip ${active}" data-day="${d.key}">${en ? d.en : d.th}</button>`;
+    }).join('');
+
+    const specificTagsHtml = _selectedSpecificDates.length
+      ? _selectedSpecificDates
+          .slice()
+          .sort()
+          .map(
+            (dt) => `<span class="addon44-date-tag">${formatDateDisplay(dt)} <b style="cursor:pointer" data-del-date="${dt}">×</b></span>`
+          )
+          .join(' ')
+      : `<span style="font-size:11px;color:var(--muted,#94a3b8);">${en ? 'No specific dates added yet' : 'ยังไม่ได้เลือกวันที่เฉพาะเจาะจง'}</span>`;
+
+    wrapper.innerHTML = `
+      <div class="addon44-card">
+        <div style="font-size:15px;font-weight:800;margin-bottom:12px;color:var(--text,#f8fafc);">
+          ${en ? '💼 Add Work Schedule & Special Event' : '💼 เพิ่มตารางทำงาน & อีเว้นท์พิเศษ'}
+        </div>
+
+        <!-- 1. ชื่องาน / ตำแหน่งงาน -->
+        <div style="margin-bottom:12px;">
+          <label class="addon44-label" for="addon44WorkTitle">
+            ${en ? '1. Work Title / Position *' : '1. ชื่องาน / ตำแหน่งงาน *'}
+          </label>
+          <input id="addon44WorkTitle" class="addon44-input" type="text"
+            placeholder="${en ? 'e.g. Barista Part-time, Office Shift' : 'เช่น พนักงานพาร์ทไทม์, เข้าเวรออฟฟิศ'}" />
+        </div>
+
+        <!-- 2. วันทำงานประจำสัปดาห์ หรือ วันที่เฉพาะเจาะจง -->
+        <div style="margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+            <label class="addon44-label" style="margin:0;">
+              ${en ? '2. Work Days' : '2. วันทำงาน'}
+            </label>
+            <div style="display:flex;gap:6px;">
+              <button type="button" id="addon44ModeWeekly" class="addon44-btn-secondary"
+                style="${_workDateMode === 'weekly' ? 'border-color:#38bdf8;color:#38bdf8;' : ''}">
+                ${en ? 'Weekly (Mon-Sun)' : 'ประจำสัปดาห์ (จ.-อา.)'}
+              </button>
+              <button type="button" id="addon44ModeSpecific" class="addon44-btn-secondary"
+                style="${_workDateMode === 'specific' ? 'border-color:#38bdf8;color:#38bdf8;' : ''}">
+                ${en ? 'Specific Dates' : 'วันที่เฉพาะเจาะจง'}
+              </button>
+            </div>
+          </div>
+
+          <div id="addon44WeeklyBox" style="display:${_workDateMode === 'weekly' ? 'block' : 'none'};">
+            <div class="addon44-day-grid" id="addon44DayGrid">${dayChipsHtml}</div>
+          </div>
+
+          <div id="addon44SpecificBox" style="display:${_workDateMode === 'specific' ? 'block' : 'none'};">
+            <div style="display:flex;gap:8px;margin-bottom:8px;">
+              <input id="addon44SpecificDateInput" class="addon44-input" type="date" style="flex:1;" />
+              <button type="button" id="addon44AddSpecificDateBtn" class="addon44-btn-secondary" style="white-space:nowrap;">
+                ${en ? '+ Add Date' : '+ เพิ่มวัน'}
+              </button>
+            </div>
+            <div id="addon44SpecificDateTags" style="display:flex;flex-wrap:wrap;gap:6px;">${specificTagsHtml}</div>
+          </div>
+        </div>
+
+        <!-- 3. เวลาเข้าทำงาน และ เวลาเลิกงาน -->
+        <div class="addon44-time-row" style="margin-bottom:10px;">
+          <div>
+            <label class="addon44-label" for="addon44WorkStart">
+              ${en ? '3. Start Time *' : '3. เวลาเข้าทำงาน *'}
+            </label>
+            <input id="addon44WorkStart" class="addon44-input" type="time" value="09:00" />
+          </div>
+          <div>
+            <label class="addon44-label" for="addon44WorkEnd">
+              ${en ? 'End Time *' : 'เวลาเลิกงาน *'}
+            </label>
+            <input id="addon44WorkEnd" class="addon44-input" type="time" value="18:00" />
+          </div>
+        </div>
+
+        <!-- 4. อีเว้นท์พิเศษ (Special Event - ไม่บังคับ) -->
+        <div class="addon44-event-box">
+          <div style="font-size:13px;font-weight:800;color:#f59e0b;margin-bottom:8px;">
+            ${en ? '✨ 4. Special Event (Optional)' : '✨ 4. อีเว้นท์พิเศษ (ไม่บังคับกรอก)'}
+          </div>
+
+          <div style="margin-bottom:8px;">
+            <label class="addon44-label" for="addon44EventName">
+              ${en ? 'Event Name / Note' : 'ชื่ออีเว้นท์ / รายละเอียดอีเว้นท์'}
+            </label>
+            <input id="addon44EventName" class="addon44-input" type="text"
+              placeholder="${en ? 'e.g. Company Townhall, Client Meeting' : 'เช่น ประชุมใหญ่บริษัท, ออกบูธพิเศษ'}" />
+          </div>
+
+          <div style="margin-bottom:8px;">
+            <label class="addon44-label" for="addon44EventDate">
+              ${en ? 'Event Date' : 'วันที่จัดอีเว้นท์'}
+            </label>
+            <input id="addon44EventDate" class="addon44-input" type="date" />
+          </div>
+
+          <div class="addon44-time-row">
+            <div>
+              <label class="addon44-label" for="addon44EventStart">
+                ${en ? 'Event Start Time' : 'เวลาเริ่มอีเว้นท์'}
+              </label>
+              <input id="addon44EventStart" class="addon44-input" type="time" />
+            </div>
+            <div>
+              <label class="addon44-label" for="addon44EventEnd">
+                ${en ? 'Event End Time' : 'เวลาจบอีเว้นท์'}
+              </label>
+              <input id="addon44EventEnd" class="addon44-input" type="time" />
+            </div>
+          </div>
+        </div>
+
+        <button type="button" id="addon44SaveWorkBtn" class="addon44-btn-primary">
+          ${en ? '💾 Save Work & Event' : '💾 บันทึกตารางทำงาน / อีเว้นท์'}
+        </button>
+      </div>
+
+      <!-- รายการตารางงานและอีเว้นท์ที่บันทึกไว้ -->
+      <div id="addon44SavedWorkList"></div>
+    `;
+
+    // ผูก Events ของฟอร์ม
+    document.getElementById('addon44ModeWeekly')?.addEventListener('click', () => {
+      _workDateMode = 'weekly';
+      renderCleanWorkForm();
+    });
+
+    document.getElementById('addon44ModeSpecific')?.addEventListener('click', () => {
+      _workDateMode = 'specific';
+      renderCleanWorkForm();
+    });
+
+    document.getElementById('addon44DayGrid')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.addon44-day-chip');
+      if (!btn) return;
+      const dayKey = btn.getAttribute('data-day');
+      if (!dayKey) return;
+      if (_selectedWorkDays.has(dayKey)) {
+        _selectedWorkDays.delete(dayKey);
+        btn.classList.remove('active');
+      } else {
+        _selectedWorkDays.add(dayKey);
+        btn.classList.add('active');
+      }
+    });
+
+    document.getElementById('addon44AddSpecificDateBtn')?.addEventListener('click', () => {
+      const inp = document.getElementById('addon44SpecificDateInput');
+      const val = String(inp?.value || '').trim();
+      if (!val) return;
+      if (!_selectedSpecificDates.includes(val)) {
+        _selectedSpecificDates.push(val);
+      }
+      renderCleanWorkForm();
+    });
+
+    document.getElementById('addon44SpecificDateTags')?.addEventListener('click', (e) => {
+      const del = e.target.getAttribute('data-del-date');
+      if (!del) return;
+      _selectedSpecificDates = _selectedSpecificDates.filter((d) => d !== del);
+      renderCleanWorkForm();
+    });
+
+    document.getElementById('addon44SaveWorkBtn')?.addEventListener('click', handleSaveWorkAndEvent);
+
+    renderSavedWorkListInSection();
+  }
+
+  function handleSaveWorkAndEvent() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    if (!Array.isArray(currentUser.items)) currentUser.items = [];
+
+    const en = isEn();
+    const title = String(document.getElementById('addon44WorkTitle')?.value || '').trim();
+    const startTime = String(document.getElementById('addon44WorkStart')?.value || '').trim();
+    const endTime = String(document.getElementById('addon44WorkEnd')?.value || '').trim();
+
+    const eventName = String(document.getElementById('addon44EventName')?.value || '').trim();
+    const eventDate = String(document.getElementById('addon44EventDate')?.value || '').trim();
+    const eventStart = String(document.getElementById('addon44EventStart')?.value || '').trim();
+    const eventEnd = String(document.getElementById('addon44EventEnd')?.value || '').trim();
+
+    const hasEventInput = Boolean(eventName || eventDate || eventStart || eventEnd);
+
+    // ตรวจสอบความถูกต้องของข้อมูล
+    if (!title && !hasEventInput) {
+      alert(en ? 'Please enter a Work Title.' : 'กรุณากรอกชื่องาน / ตำแหน่งงาน');
+      return;
+    }
+
+    if (title) {
+      if (_workDateMode === 'weekly' && _selectedWorkDays.size === 0) {
+        alert(en ? 'Please select at least 1 work day.' : 'กรุณาเลือกวันทำงานอย่างน้อย 1 วัน');
+        return;
+      }
+      if (_workDateMode === 'specific' && _selectedSpecificDates.length === 0) {
+        alert(en ? 'Please add at least 1 specific date.' : 'กรุณาเพิ่มวันที่ทำงานอย่างน้อย 1 วัน');
+        return;
+      }
+      if (!startTime || !endTime) {
+        alert(en ? 'Please select both Start Time and End Time.' : 'กรุณาระบุเวลาเข้าทำงานและเวลาเลิกงาน');
+        return;
+      }
+
+      const workItem = {
+        id: 'work_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        type: 'work',
+        title,
+        workMode: _workDateMode,
+        days: _workDateMode === 'weekly' ? Array.from(_selectedWorkDays) : [],
+        specificDates: _workDateMode === 'specific' ? _selectedSpecificDates.slice().sort() : [],
+        startTime,
+        endTime,
+        time: `${startTime} - ${endTime}`,
+        done: false,
+        createdAt: Date.now()
+      };
+      currentUser.items.push(workItem);
+    }
+
+    if (hasEventInput) {
+      if (!eventName || !eventDate || !eventStart || !eventEnd) {
+        alert(
+          en
+            ? 'Please fill all Special Event fields (Event Name, Date, Start Time, End Time).'
+            : 'หากกรอกอีเว้นท์พิเศษ กรุณากรอกให้ครบทั้ง ชื่ออีเว้นท์, วันที่, เวลาเริ่ม และเวลาจบ'
+        );
+        return;
+      }
+
+      const eventItem = {
+        id: 'wevent_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        type: 'work_event',
+        title: eventName,
+        parentWorkTitle: title || '',
+        date: eventDate,
+        startTime: eventStart,
+        endTime: eventEnd,
+        time: `${eventStart} - ${eventEnd}`,
+        done: false,
+        createdAt: Date.now()
+      };
+      currentUser.items.push(eventItem);
+    }
+
+    if (typeof saveCurrentUser === 'function') saveCurrentUser();
+    if (typeof renderAll === 'function') renderAll();
+
+    // รีเซ็ตเฉพาะช่องอีเว้นท์และชื่องาน
+    const titleEl = document.getElementById('addon44WorkTitle');
+    const evNameEl = document.getElementById('addon44EventName');
+    const evDateEl = document.getElementById('addon44EventDate');
+    const evStartEl = document.getElementById('addon44EventStart');
+    const evEndEl = document.getElementById('addon44EventEnd');
+    if (titleEl) titleEl.value = '';
+    if (evNameEl) evNameEl.value = '';
+    if (evDateEl) evDateEl.value = '';
+    if (evStartEl) evStartEl.value = '';
+    if (evEndEl) evEndEl.value = '';
+
+    renderSavedWorkListInSection();
+    runWorkAndEventBackgroundChecks();
+
+    if (typeof window.showIosInAppBanner === 'function') {
+      window.showIosInAppBanner(
+        en ? 'Saved work schedule successfully!' : 'บันทึกตารางทำงานเรียบร้อยแล้ว!',
+        'success'
+      );
+    }
+  }
+
+  function renderSavedWorkListInSection() {
+    const container = document.getElementById('addon44SavedWorkList');
+    if (!container || typeof currentUser === 'undefined' || !currentUser) return;
+    const en = isEn();
+    const items = Array.isArray(currentUser.items) ? currentUser.items : [];
+    const works = items.filter((it) => it && it.type === 'work');
+    const events = items.filter((it) => it && it.type === 'work_event');
+
+    if (!works.length && !events.length) {
+      container.innerHTML = `
+        <div class="addon44-card" style="text-align:center;color:var(--muted,#94a3b8);font-size:13px;">
+          ${en ? 'No work schedules or special events yet.' : 'ยังไม่มีรายการตารางทำงานหรืออีเว้นท์พิเศษ'}
+        </div>
+      `;
+      return;
+    }
+
+    let html = `<div class="addon44-card">
+      <div style="font-size:14px;font-weight:800;margin-bottom:10px;color:var(--text,#f8fafc);">
+        ${en ? '📋 Active Work Schedules & Events' : '📋 ตารางทำงานและอีเว้นท์ที่บันทึกไว้'}
+      </div>`;
+
+    works.forEach((w) => {
+      const dayText =
+        w.workMode === 'specific'
+          ? formatSpecificDatesLabel(w.specificDates)
+          : formatDaysLabel(w.days);
+      html += `
+        <div style="padding:10px;border-radius:12px;border:1px solid var(--border,rgba(148,163,184,0.22));margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div style="min-width:0;">
+            <div style="font-size:13px;font-weight:800;color:#38bdf8;">💼 ${esc(w.title)}</div>
+            <div style="font-size:11px;color:var(--muted,#94a3b8);margin-top:2px;">
+              🗓️ ${esc(dayText)} • ⏰ ${esc(w.startTime)} - ${esc(w.endTime)}
+            </div>
+          </div>
+          <button type="button" class="addon44-btn-secondary" style="color:#f87171;border-color:rgba(248,113,113,0.4);"
+            onclick="window.deleteWorkOrEventItem('${esc(w.id)}')">
+            ${en ? 'Delete' : 'ลบ'}
+          </button>
+        </div>
+      `;
+    });
+
+    events.forEach((ev) => {
+      html += `
+        <div style="padding:10px;border-radius:12px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div style="min-width:0;">
+            <div style="font-size:13px;font-weight:800;color:#fbbf24;">✨ ${esc(ev.title)}</div>
+            <div style="font-size:11px;color:var(--muted,#94a3b8);margin-top:2px;">
+              📅 ${esc(formatDateDisplay(ev.date))} • ⏰ ${esc(ev.startTime)} - ${esc(ev.endTime)}
+            </div>
+          </div>
+          <button type="button" class="addon44-btn-secondary" style="color:#f87171;border-color:rgba(248,113,113,0.4);"
+            onclick="window.deleteWorkOrEventItem('${esc(ev.id)}')">
+            ${en ? 'Delete' : 'ลบ'}
+          </button>
+        </div>
+      `;
+    });
+
+    html += `</div>`;
+    container.innerHTML = html;
+  }
+
+  window.deleteWorkOrEventItem = function(itemId) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    currentUser.items = currentUser.items.filter((it) => String(it.id) !== String(itemId));
+    if (typeof saveCurrentUser === 'function') saveCurrentUser();
+    if (typeof renderAll === 'function') renderAll();
+    renderSavedWorkListInSection();
+    if (document.getElementById('addon44BioWorkModal')?.style.display === 'flex') {
+      window.openBioWorkScheduleModal();
+    }
+  };
+
+  /* --- 2. ระบบจัดการอีเว้นท์พิเศษอัตโนมัติ (Dashboard Banner + Alert + Auto-Cleanup) --- */
+  function injectTodayEventsIntoDashboard() {
+    const todayList = document.getElementById('todayList');
+    if (!todayList || typeof currentUser === 'undefined' || !currentUser) return;
+
+    const existing = document.getElementById('addon44DashboardEventBox');
+    if (existing) existing.remove();
+
+    const todayIso = getTodayIsoDate();
+    const en = isEn();
+    const items = Array.isArray(currentUser.items) ? currentUser.items : [];
+    const todayEvents = items.filter((it) => it && it.type === 'work_event' && it.date === todayIso);
+
+    if (!todayEvents.length) return;
+
+    const banner = document.createElement('div');
+    banner.id = 'addon44DashboardEventBox';
+    banner.style.cssText =
+      'margin-bottom:10px;padding:12px;border-radius:14px;border:1px solid rgba(245,158,11,0.65);' +
+      'background:linear-gradient(135deg,rgba(245,158,11,0.22),rgba(234,88,12,0.16));';
+
+    const rowsHtml = todayEvents
+      .map(
+        (ev) => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;padding-top:6px;border-top:1px dashed rgba(245,158,11,0.35);">
+          <div>
+            <div style="font-size:13px;font-weight:800;color:#fbbf24;">✨ ${esc(ev.title)}</div>
+            <div style="font-size:11px;color:var(--text,#f8fafc);">⏰ ${esc(ev.startTime)} - ${esc(ev.endTime)}</div>
+          </div>
+          <span style="font-size:10px;font-weight:800;padding:3px 8px;border-radius:999px;background:#f59e0b;color:#0f172a;">
+            ${en ? 'TODAY EVENT' : 'อีเว้นท์วันนี้'}
+          </span>
+        </div>
+      `
+      )
+      .join('');
+
+    banner.innerHTML = `
+      <div style="font-size:12px;font-weight:800;color:#fcd34d;">
+        ${en ? '🚨 Special Event Today!' : '🚨 แจ้งเตือนอีเว้นท์พิเศษวันนี้!'}
+      </div>
+      ${rowsHtml}
+    `;
+
+    todayList.prepend(banner);
+  }
+
+  /* --- 3. ตรวจสอบเบื้องหลัง: Auto-Cleanup อีเว้นท์ที่จบแล้ว + Pre-Work & Pre-Event Reminder --- */
+  function runWorkAndEventBackgroundChecks() {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+
+    const now = new Date();
+    const todayIso = getTodayIsoDate();
+    const todayKey = getTodayDayKey();
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const en = isEn();
+
+    let itemsChanged = false;
+    const remainingItems = [];
+
+    for (const item of currentUser.items) {
+      if (!item || typeof item !== 'object') continue;
+
+      // (A) ตรวจสอบอีเว้นท์พิเศษ (type: 'work_event')
+      if (item.type === 'work_event') {
+        const endMin = parseTimeToMinutes(item.endTime);
+        const startMin = parseTimeToMinutes(item.startTime);
+
+        // ลบอัตโนมัติเมื่อเลยวันที่จัด หรือเลยเวลาเลิกอีเว้นท์ของวันนั้นไปแล้ว
+        const isPastDate = item.date && item.date < todayIso;
+        const isPastTimeToday = item.date === todayIso && endMin !== null && nowMinutes > endMin;
+
+        if (isPastDate || isPastTimeToday) {
+          itemsChanged = true;
+          continue; // ไม่เก็บเข้า remainingItems = ลบออกทันที
+        }
+
+        // แจ้งเตือนล่วงหน้าก่อนถึงเวลาเริ่มอีเว้นท์ (30 นาที และ 15 นาที)
+        if (item.date === todayIso && startMin !== null) {
+          const diff = startMin - nowMinutes;
+          [30, 15].forEach((lead) => {
+            if (diff > 0 && diff <= lead) {
+              const remKey = `${todayIso}|event|${item.id}|${lead}`;
+              if (!hasReminderSent(remKey)) {
+                markReminderSent(remKey);
+                const title = en ? '✨ Upcoming Special Event' : '✨ ใกล้ถึงเวลาอีเว้นท์พิเศษ';
+                const body = en
+                  ? `"${item.title}" starts in ${diff} min (${item.startTime})`
+                  : `"${item.title}" จะเริ่มในอีก ${diff} นาที (${item.startTime} น.)`;
+                triggerWorkAlert(title, body, body, 'warning');
+              }
+            }
+          });
+        }
+
+        remainingItems.push(item);
+        continue;
+      }
+
+      // (B) ตรวจสอบตารางทำงาน (type: 'work') เพื่อเตือนเตรียมตัวไปทำงานล่วงหน้า 30 และ 15 นาที
+      if (item.type === 'work') {
+        const isWorkingToday =
+          item.workMode === 'specific'
+            ? Array.isArray(item.specificDates) && item.specificDates.includes(todayIso)
+            : Array.isArray(item.days) && item.days.includes(todayKey);
+
+        if (isWorkingToday) {
+          const startMin = parseTimeToMinutes(item.startTime);
+          if (startMin !== null) {
+            const diff = startMin - nowMinutes;
+            [30, 15].forEach((lead) => {
+              if (diff > 0 && diff <= lead) {
+                const remKey = `${todayIso}|work|${item.id}|${lead}`;
+                if (!hasReminderSent(remKey)) {
+                  markReminderSent(remKey);
+                  const title = en ? '💼 Pre-Work Reminder' : '💼 เตรียมตัวไปทำงาน';
+                  const body = en
+                    ? `Shift "${item.title}" starts in ${diff} min (${item.startTime})`
+                    : `อีก ${diff} นาที จะถึงเวลาเข้างาน "${item.title}" (${item.startTime} น.)`;
+                  triggerWorkAlert(title, body, body, 'info');
+                }
+              }
+            });
+          }
+        }
+
+        remainingItems.push(item);
+        continue;
+      }
+
+      remainingItems.push(item);
+    }
+
+    if (itemsChanged) {
+      currentUser.items = remainingItems;
+      if (typeof saveCurrentUser === 'function') saveCurrentUser();
+      if (typeof renderAll === 'function') renderAll();
+      renderSavedWorkListInSection();
+      if (document.getElementById('addon44BioWorkModal')?.style.display === 'flex') {
+        window.openBioWorkScheduleModal();
+      }
+    }
+
+    injectTodayEventsIntoDashboard();
+  }
+
+  function startWorkBackgroundLoop() {
+    if (_workBgTimer) clearInterval(_workBgTimer);
+    runWorkAndEventBackgroundChecks();
+    _workBgTimer = setInterval(runWorkAndEventBackgroundChecks, CHECK_INTERVAL_MS);
+  }
+
+  /* --- 4. ปุ่ม "ตารางทำงาน (Work Schedule)" ในหน้าไบโอ (openBioModal) + Modal จัดการ --- */
+  function injectWorkScheduleButtonIntoBioModal() {
+    const bioModal = document.getElementById('bioProfileModal');
+    if (!bioModal) return;
+
+    const en = isEn();
+    let btn = document.getElementById('addon44BioWorkBtn');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'addon44BioWorkBtn';
+      btn.type = 'button';
+      btn.style.cssText =
+        'width:100%;min-height:42px;margin-top:10px;border-radius:12px;border:1px solid rgba(56,189,248,0.45);' +
+        'background:linear-gradient(135deg,rgba(14,165,233,0.18),rgba(37,99,235,0.22));' +
+        'color:#38bdf8;font-size:13px;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;';
+      btn.addEventListener('click', () => window.openBioWorkScheduleModal());
+
+      // แทรกในกล่องเนื้อหาหลักของ #bioProfileModal
+      const cardContainer =
+        bioModal.querySelector('.modal-content, .modal-box, .bio-card, > div') || bioModal;
+      cardContainer.appendChild(btn);
+    }
+
+    btn.innerHTML = en ? '💼 Work Schedule & Events' : '💼 ตารางทำงาน (Work Schedule)';
+  }
+
+  window.openBioWorkScheduleModal = function() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    const en = isEn();
+
+    let modal = document.getElementById('addon44BioWorkModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'addon44BioWorkModal';
+      modal.style.cssText =
+        'position:fixed;inset:0;z-index:10060;background:rgba(2,6,23,0.78);backdrop-filter:blur(4px);' +
+        'display:flex;align-items:center;justify-content:center;padding:16px;';
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) modal.style.display = 'none';
+      });
+      document.body.appendChild(modal);
+    }
+
+    const items = Array.isArray(currentUser.items) ? currentUser.items : [];
+    const works = items.filter((it) => it && it.type === 'work');
+    const events = items
+      .filter((it) => it && it.type === 'work_event')
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+
+    const worksHtml = works.length
+      ? works
+          .map((w) => {
+            const dayText =
+              w.workMode === 'specific'
+                ? formatSpecificDatesLabel(w.specificDates)
+                : formatDaysLabel(w.days);
+            return `
+              <div style="padding:10px;border-radius:12px;border:1px solid var(--border,rgba(148,163,184,0.25));background:var(--bg,#0f172a);margin-bottom:8px;">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                  <div style="min-width:0;">
+                    <div style="font-size:13px;font-weight:800;color:#38bdf8;">💼 ${esc(w.title)}</div>
+                    <div style="font-size:11px;color:var(--muted,#94a3b8);margin-top:3px;">🗓️ ${esc(dayText)}</div>
+                    <div style="font-size:11px;color:var(--text,#f8fafc);margin-top:2px;">⏰ ${esc(w.startTime)} - ${esc(w.endTime)}</div>
+                  </div>
+                  <div style="display:flex;gap:5px;flex-shrink:0;">
+                    <button type="button" class="addon44-btn-secondary" onclick="window.editWorkItemInBioModal('${esc(w.id)}')">
+                      ${en ? 'Edit' : 'แก้ไข'}
+                    </button>
+                    <button type="button" class="addon44-btn-secondary" style="color:#f87171;" onclick="window.deleteWorkOrEventItem('${esc(w.id)}')">
+                      ${en ? 'Del' : 'ลบ'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            `;
+          })
+          .join('')
+      : `<div style="font-size:12px;color:var(--muted,#94a3b8);padding:8px 0;">${
+          en ? 'No regular work schedule yet.' : 'ยังไม่มีตารางทำงานประจำ'
+        }</div>`;
+
+    const eventsHtml = events.length
+      ? events
+          .map(
+            (ev) => `
+              <div style="padding:10px;border-radius:12px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);margin-bottom:8px;">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                  <div style="min-width:0;">
+                    <div style="font-size:13px;font-weight:800;color:#fbbf24;">✨ ${esc(ev.title)}</div>
+                    <div style="font-size:11px;color:var(--muted,#94a3b8);margin-top:3px;">
+                      📅 ${esc(formatDateDisplay(ev.date))} • ⏰ ${esc(ev.startTime)} - ${esc(ev.endTime)}
+                    </div>
+                  </div>
+                  <div style="display:flex;gap:5px;flex-shrink:0;">
+                    <button type="button" class="addon44-btn-secondary" onclick="window.editEventItemInBioModal('${esc(ev.id)}')">
+                      ${en ? 'Edit' : 'แก้ไข'}
+                    </button>
+                    <button type="button" class="addon44-btn-secondary" style="color:#f87171;" onclick="window.deleteWorkOrEventItem('${esc(ev.id)}')">
+                      ${en ? 'Del' : 'ลบ'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            `
+          )
+          .join('')
+      : `<div style="font-size:12px;color:var(--muted,#94a3b8);padding:8px 0;">${
+          en ? 'No upcoming special events.' : 'ไม่มีอีเว้นท์พิเศษที่กำลังจะมาถึง'
+        }</div>`;
+
+    modal.innerHTML = `
+      <div style="width:100%;max-width:440px;max-height:85vh;overflow-y:auto;border-radius:18px;padding:16px;
+        background:var(--card,#1e293b);border:1px solid var(--border,rgba(148,163,184,0.3));color:var(--text,#f8fafc);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+          <div style="font-size:16px;font-weight:800;">
+            ${en ? '💼 Work Schedule & Events' : '💼 สรุปตารางทำงาน & อีเว้นท์'}
+          </div>
+          <button type="button" id="addon44CloseBioWorkModal" class="addon44-btn-secondary">✕</button>
+        </div>
+
+        <div id="addon44BioEditArea"></div>
+
+        <div style="font-size:12px;font-weight:800;color:#38bdf8;margin-bottom:6px;">
+          ${en ? 'REGULAR WORK SCHEDULE' : 'ตารางเข้างาน - เลิกงานประจำ'}
+        </div>
+        ${worksHtml}
+
+        <div style="font-size:12px;font-weight:800;color:#fbbf24;margin:12px 0 6px;">
+          ${en ? 'UPCOMING SPECIAL EVENTS' : 'อีเว้นท์พิเศษที่กำลังจะมาถึง'}
+        </div>
+        ${eventsHtml}
+      </div>
+    `;
+
+    modal.style.display = 'flex';
+    document.getElementById('addon44CloseBioWorkModal')?.addEventListener('click', () => {
+      modal.style.display = 'none';
+    });
+  };
+
+  window.editWorkItemInBioModal = function(workId) {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    const item = (currentUser.items || []).find((it) => String(it.id) === String(workId));
+    const area = document.getElementById('addon44BioEditArea');
+    if (!item || !area) return;
+
+    const en = isEn();
+    const editDays = new Set(Array.isArray(item.days) ? item.days : []);
+
+    area.innerHTML = `
+      <div style="padding:12px;border-radius:12px;border:1px solid #38bdf8;background:rgba(14,165,233,0.08);margin-bottom:12px;">
+        <div style="font-size:12px;font-weight:800;color:#38bdf8;margin-bottom:8px;">
+          ${en ? '✏️ Edit Work Schedule' : '✏️ แก้ไขตารางทำงาน'}
+        </div>
+        <input id="addon44EditWorkTitle" class="addon44-input" type="text" value="${esc(item.title)}" style="margin-bottom:8px;" />
+        ${
+          item.workMode !== 'specific'
+            ? `<div class="addon44-day-grid" id="addon44EditWorkDays" style="margin-bottom:8px;">
+                ${DAY_DEFS.map(
+                  (d) =>
+                    `<button type="button" class="addon44-day-chip ${editDays.has(d.key) ? 'active' : ''}" data-day="${d.key}">${
+                      en ? d.en : d.th
+                    }</button>`
+                ).join('')}
+              </div>`
+            : ''
+        }
+        <div class="addon44-time-row" style="margin-bottom:8px;">
+          <input id="addon44EditWorkStart" class="addon44-input" type="time" value="${esc(item.startTime)}" />
+          <input id="addon44EditWorkEnd" class="addon44-input" type="time" value="${esc(item.endTime)}" />
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="addon44-btn-secondary" id="addon44CancelEditWork">${en ? 'Cancel' : 'ยกเลิก'}</button>
+          <button type="button" class="addon44-btn-secondary" style="background:#0284c7;color:#fff;border-color:#38bdf8;" id="addon44SaveEditWork">
+            ${en ? 'Save Changes' : 'บันทึกการแก้ไข'}
+          </button>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('addon44EditWorkDays')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.addon44-day-chip');
+      if (!btn) return;
+      const k = btn.getAttribute('data-day');
+      if (editDays.has(k)) {
+        editDays.delete(k);
+        btn.classList.remove('active');
+      } else {
+        editDays.add(k);
+        btn.classList.add('active');
+      }
+    });
+
+    document.getElementById('addon44CancelEditWork')?.addEventListener('click', () => {
+      area.innerHTML = '';
+    });
+
+    document.getElementById('addon44SaveEditWork')?.addEventListener('click', () => {
+      const newTitle = String(document.getElementById('addon44EditWorkTitle')?.value || '').trim();
+      const newStart = String(document.getElementById('addon44EditWorkStart')?.value || '').trim();
+      const newEnd = String(document.getElementById('addon44EditWorkEnd')?.value || '').trim();
+      if (!newTitle || !newStart || !newEnd) return;
+
+      item.title = newTitle;
+      item.startTime = newStart;
+      item.endTime = newEnd;
+      item.time = `${newStart} - ${newEnd}`;
+      if (item.workMode !== 'specific' && editDays.size > 0) {
+        item.days = Array.from(editDays);
+      }
+
+      if (typeof saveCurrentUser === 'function') saveCurrentUser();
+      if (typeof renderAll === 'function') renderAll();
+      renderSavedWorkListInSection();
+      window.openBioWorkScheduleModal();
+    });
+  };
+
+  window.editEventItemInBioModal = function(eventId) {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    const item = (currentUser.items || []).find((it) => String(it.id) === String(eventId));
+    const area = document.getElementById('addon44BioEditArea');
+    if (!item || !area) return;
+
+    const en = isEn();
+    area.innerHTML = `
+      <div style="padding:12px;border-radius:12px;border:1px solid #f59e0b;background:rgba(245,158,11,0.1);margin-bottom:12px;">
+        <div style="font-size:12px;font-weight:800;color:#fbbf24;margin-bottom:8px;">
+          ${en ? '✏️ Edit Special Event' : '✏️ แก้ไขอีเว้นท์พิเศษ'}
+        </div>
+        <input id="addon44EditEvTitle" class="addon44-input" type="text" value="${esc(item.title)}" style="margin-bottom:8px;" />
+        <input id="addon44EditEvDate" class="addon44-input" type="date" value="${esc(item.date)}" style="margin-bottom:8px;" />
+        <div class="addon44-time-row" style="margin-bottom:8px;">
+          <input id="addon44EditEvStart" class="addon44-input" type="time" value="${esc(item.startTime)}" />
+          <input id="addon44EditEvEnd" class="addon44-input" type="time" value="${esc(item.endTime)}" />
+        </div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="addon44-btn-secondary" id="addon44CancelEditEv">${en ? 'Cancel' : 'ยกเลิก'}</button>
+          <button type="button" class="addon44-btn-secondary" style="background:#d97706;color:#fff;border-color:#fbbf24;" id="addon44SaveEditEv">
+            ${en ? 'Save Changes' : 'บันทึกการแก้ไข'}
+          </button>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('addon44CancelEditEv')?.addEventListener('click', () => {
+      area.innerHTML = '';
+    });
+
+    document.getElementById('addon44SaveEditEv')?.addEventListener('click', () => {
+      const newTitle = String(document.getElementById('addon44EditEvTitle')?.value || '').trim();
+      const newDate = String(document.getElementById('addon44EditEvDate')?.value || '').trim();
+      const newStart = String(document.getElementById('addon44EditEvStart')?.value || '').trim();
+      const newEnd = String(document.getElementById('addon44EditEvEnd')?.value || '').trim();
+      if (!newTitle || !newDate || !newStart || !newEnd) return;
+
+      item.title = newTitle;
+      item.date = newDate;
+      item.startTime = newStart;
+      item.endTime = newEnd;
+      item.time = `${newStart} - ${newEnd}`;
+
+      if (typeof saveCurrentUser === 'function') saveCurrentUser();
+      if (typeof renderAll === 'function') renderAll();
+      renderSavedWorkListInSection();
+      runWorkAndEventBackgroundChecks();
+      window.openBioWorkScheduleModal();
+    });
+  };
+
+  /* --- Non-destructive Hooks ครอบฟังก์ชันเดิม --- */
+  function initAllHooksAndUi() {
+    renderCleanWorkForm();
+    startWorkBackgroundLoop();
+  }
+
   const _prevBootApp44 = window.bootApp;
   window.bootApp = function(user) {
     const res = typeof _prevBootApp44 === 'function' ? _prevBootApp44.apply(this, arguments) : undefined;
-    setTimeout(onAppReady, 250);
+    setTimeout(initAllHooksAndUi, 250);
     return res;
   };
 
-  // กรณีผู้ใช้ล็อกอินค้างไว้อยู่แล้วตอนโหลดสคริปต์
+  const _prevRenderAll44 = window.renderAll;
+  window.renderAll = function() {
+    const res = typeof _prevRenderAll44 === 'function' ? _prevRenderAll44.apply(this, arguments) : undefined;
+    renderSavedWorkListInSection();
+    injectTodayEventsIntoDashboard();
+    return res;
+  };
+
+  const _prevOpenBioModal44 = window.openBioModal;
+  window.openBioModal = function() {
+    const res = typeof _prevOpenBioModal44 === 'function' ? _prevOpenBioModal44.apply(this, arguments) : undefined;
+    setTimeout(injectWorkScheduleButtonIntoBioModal, 40);
+    return res;
+  };
+
+  const _prevToggleAddonForceLang44 = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function() {
+    const res = typeof _prevToggleAddonForceLang44 === 'function'
+      ? _prevToggleAddonForceLang44.apply(this, arguments)
+      : undefined;
+    setTimeout(() => {
+      renderCleanWorkForm();
+      injectTodayEventsIntoDashboard();
+      injectWorkScheduleButtonIntoBioModal();
+      if (document.getElementById('addon44BioWorkModal')?.style.display === 'flex') {
+        window.openBioWorkScheduleModal();
+      }
+    }, 60);
+    return res;
+  };
+
+  // เริ่มทำงานทันทีหากผู้ใช้ล็อกอินอยู่แล้วตอนโหลดสคริปต์
   if (typeof currentUser !== 'undefined' && currentUser && currentUser.id) {
-    setTimeout(onAppReady, 250);
+    setTimeout(initAllHooksAndUi, 250);
   }
 })();
