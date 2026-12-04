@@ -14507,3 +14507,563 @@ window.addEventListener('submit', function(e) {
     start34();
   }
 })();
+/* === 35. PVP ATTACK DELIVERY & RETRY FIX === */
+(function initPvpAttackDeliveryAndRetryFix() {
+  const PVP_DB_URL = typeof FIREBASE_DB_URL !== 'undefined'
+    ? FIREBASE_DB_URL
+    : 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+
+  const PVP_ITEMS_LOOKUP = {
+    point_bomb: {
+      id: 'point_bomb',
+      icon: '💣',
+      thName: 'ระเบิดตัดแต้ม (Point Bomb)',
+      enName: 'Point Bomb',
+      ptsDmg: 20,
+      hpPctDmg: 0,
+      leechPts: 0,
+      isShield: false,
+      isMeteor: false
+    },
+    hp_shock: {
+      id: 'hp_shock',
+      icon: '⚡',
+      thName: 'สายฟ้ากระชากเลือด (HP Shock)',
+      enName: 'HP Shock',
+      ptsDmg: 0,
+      hpPctDmg: 25,
+      leechPts: 0,
+      isShield: false,
+      isMeteor: false
+    },
+    point_leech: {
+      id: 'point_leech',
+      icon: '🧲',
+      thName: 'มือขโมยแต้ม (Point Leech)',
+      enName: 'Point Leech',
+      ptsDmg: 25,
+      hpPctDmg: 0,
+      leechPts: 25,
+      isShield: false,
+      isMeteor: false
+    },
+    meteor_strike: {
+      id: 'meteor_strike',
+      icon: '☄️',
+      thName: 'อุกกาบาตทำลายล้าง (Meteor Strike)',
+      enName: 'Meteor Strike',
+      ptsDmg: 40,
+      hpPctDmg: 35,
+      leechPts: 0,
+      isShield: false,
+      isMeteor: true
+    },
+    mirror_shield: {
+      id: 'mirror_shield',
+      icon: '🛡️',
+      thName: 'โล่สะท้อนการโจมตี (Mirror Shield)',
+      enName: 'Mirror Shield',
+      ptsDmg: 0,
+      hpPctDmg: 0,
+      leechPts: 0,
+      isShield: true,
+      isMeteor: false
+    }
+  };
+
+  const PVP_METEOR_TAUNTS_35 = {
+    th: [
+      '☄️ อุกกาบาตถล่มหัว! โดนเพื่อนซัดร่วง -40 แต้ม / -35% HP อย่ามัวแต่อู้ รีบเก็บแต้มมาเอาคืน!',
+      '☄️ ตูมมม! โดนเพื่อนถล่มด้วยอุกกาบาตทำลายล้าง แต้มหาย -40 เลือดลด -35% นอนจมกองไฟไปซะ!',
+      '☄️ โดนเพื่อนลอบโจมตีด้วยอุกกาบาต! อย่ามัวแต่นั่งเฉย รีบทำเควสแล้วไปล้างแค้นด่วน!'
+    ],
+    en: [
+      '☄️ METEOR IMPACT! Blasted by a friend (-40 pts / -35% HP). Stop slacking and strike back!',
+      '☄️ KABOOM! Hit by a Meteor Strike! -40 pts & -35% HP wiped out!',
+      '☄️ DEVASTATING AMBUSH! Finish your daily quest and get your revenge!'
+    ]
+  };
+
+  let _pvpSendingAttack35 = false;
+  let _pvpProcessingQueue35 = false;
+
+  function isPvpEn35() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function pvpTxt35(th, en) {
+    return isPvpEn35() ? en : th;
+  }
+
+  function pvpSafeKey35(id) {
+    if (typeof safeCloudKey === 'function') return safeCloudKey(id);
+    return encodeURIComponent(String(id || '').trim().toLowerCase()).replace(/\./g, '%2E');
+  }
+
+  function normalizePvpQueueToArray(rawQueue) {
+    if (!rawQueue) return [];
+    if (Array.isArray(rawQueue)) {
+      return rawQueue.filter(item => item && typeof item === 'object');
+    }
+    if (typeof rawQueue === 'object') {
+      return Object.entries(rawQueue)
+        .map(([fbKey, val]) => {
+          if (!val || typeof val !== 'object') return null;
+          return {
+            ...val,
+            id: val.id || fbKey
+          };
+        })
+        .filter(Boolean);
+    }
+    return [];
+  }
+
+  function ensureUserPvpFields35() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    if (!currentUser.pvpArsenal || typeof currentUser.pvpArsenal !== 'object') {
+      currentUser.pvpArsenal = {};
+    }
+    Object.keys(PVP_ITEMS_LOOKUP).forEach((k) => {
+      if (typeof currentUser.pvpArsenal[k] !== 'number' || currentUser.pvpArsenal[k] < 0) {
+        currentUser.pvpArsenal[k] = 0;
+      }
+    });
+    currentUser.incomingPvpAttacks = normalizePvpQueueToArray(currentUser.incomingPvpAttacks);
+    if (!Array.isArray(currentUser.pvpBattleLogs)) {
+      currentUser.pvpBattleLogs = [];
+    }
+  }
+
+  function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /* --- Helper ยิง Fetch พร้อม Auto-Retry 2 ครั้ง (ห่างกัน 500ms) และตรวจสอบ res.ok --- */
+  async function fetchJsonWithRetry(url, options = {}, maxRetries = 2, delayMs = 500) {
+    let lastError = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const res = await fetch(url, options);
+        if (!res.ok) {
+          let errDetail = '';
+          try {
+            const errBody = await res.text();
+            if (errBody) errDetail = ` - ${errBody.slice(0, 120)}`;
+          } catch (e) {}
+          const httpErr = new Error(`HTTP ${res.status}${res.statusText ? ' ' + res.statusText : ''}${errDetail}`);
+          httpErr.httpStatus = res.status;
+          throw httpErr;
+        }
+        const data = await res.json();
+        return { res, data };
+      } catch (err) {
+        lastError = err;
+        if (attempt < maxRetries) {
+          await sleepMs(delayMs);
+        }
+      }
+    }
+    throw lastError || new Error('Unknown network error');
+  }
+
+  /* --- 1. ดึงเฉพาะฟิลด์ที่จำเป็นของเป้าหมาย (ไม่โหลดรูป Base64 ขนาดใหญ่ซ้ำซ้อน) --- */
+  async function fetchTargetLightProfile(targetKey) {
+    const fields = ['id', 'name', 'points', 'hp', 'incomingPvpAttacks'];
+    const results = await Promise.all(
+      fields.map(async (field) => {
+        const { data } = await fetchJsonWithRetry(`${PVP_DB_URL}/users/${targetKey}/${field}.json`, {}, 2, 500);
+        return [field, data];
+      })
+    );
+
+    const profile = {};
+    results.forEach(([k, v]) => {
+      profile[k] = v;
+    });
+
+    if (
+      profile.points === null &&
+      profile.hp === null &&
+      profile.name === null &&
+      profile.id === null
+    ) {
+      return null;
+    }
+    return profile;
+  }
+
+  /* --- 2. ฟังก์ชันสะท้อนกลับเมื่อ Mirror Shield ทำงาน (PATCH เฉพาะคิวโจมตี) --- */
+  window.sendReflectAttackToAttacker = async function(attackerId, originalItemNameTh, originalItemNameEn) {
+    if (!attackerId || typeof currentUser === 'undefined' || !currentUser) return;
+    try {
+      const targetKey = pvpSafeKey35(attackerId);
+      const { data: rawQueue } = await fetchJsonWithRetry(
+        `${PVP_DB_URL}/users/${targetKey}/incomingPvpAttacks.json`,
+        {},
+        2,
+        500
+      );
+
+      const queueArr = normalizePvpQueueToArray(rawQueue);
+      queueArr.push({
+        id: 'pvp_ref_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        fromId: currentUser.id,
+        fromName: currentUser.name || currentUser.id,
+        itemId: 'mirror_reflect',
+        itemIcon: '🛡️',
+        itemThName: `โล่สะท้อนกลับ (จาก ${originalItemNameTh})`,
+        itemEnName: `Mirror Shield Reflect (from ${originalItemNameEn})`,
+        ptsDmg: 15,
+        hpPctDmg: 0,
+        isReflect: true,
+        tauntText: '',
+        createdAt: new Date().toISOString(),
+        processed: false,
+        seenByVictim: false
+      });
+
+      const trimmedQueue = queueArr.slice(-25);
+
+      await fetchJsonWithRetry(
+        `${PVP_DB_URL}/users/${targetKey}.json`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ incomingPvpAttacks: trimmedQueue })
+        },
+        2,
+        500
+      );
+    } catch (e) {}
+  };
+
+  /* --- 3. ประมวลผลคิวโจมตีขาเข้า (รองรับทั้ง Array และ Object จาก Firebase) --- */
+  async function processIncomingPvpQueue35() {
+    if (_pvpProcessingQueue35) return;
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    ensureUserPvpFields35();
+
+    const unprocessed = currentUser.incomingPvpAttacks.filter((atk) => atk && atk.processed !== true);
+    if (!unprocessed.length) {
+      if (typeof window.updateTopRightPvpBadge === 'function') window.updateTopRightPvpBadge();
+      return;
+    }
+
+    _pvpProcessingQueue35 = true;
+    try {
+      let anyBlocked = false;
+      let anyDamaged = false;
+      const alertLines = [];
+
+      for (const atk of unprocessed) {
+        atk.processed = true;
+        atk.processedAt = new Date().toISOString();
+
+        const hasShield = !atk.isReflect && (Number(currentUser.pvpArsenal?.mirror_shield) || 0) > 0;
+        const itemLabel = isPvpEn35() ? (atk.itemEnName || atk.itemThName) : (atk.itemThName || atk.itemEnName);
+        const attackerName = atk.fromName || atk.fromId || pvpTxt35('เพื่อน', 'A friend');
+
+        if (hasShield) {
+          currentUser.pvpArsenal.mirror_shield = Math.max(0, (Number(currentUser.pvpArsenal.mirror_shield) || 0) - 1);
+          atk.blockedByShield = true;
+          anyBlocked = true;
+
+          currentUser.pvpBattleLogs.unshift({
+            id: 'log_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+            direction: 'defend',
+            thText: `🛡️ โล่สะท้อนทำงาน! ป้องกัน "${atk.itemThName}" จาก ${attackerName} และสะท้อน -15 แต้มกลับไป!`,
+            enText: `🛡️ Mirror Shield blocked "${atk.itemEnName}" from ${attackerName} and reflected -15 pts back!`,
+            timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+          });
+
+          alertLines.push(pvpTxt35(
+            `🛡️ โล่สะท้อนทำงาน! กัน "${itemLabel}" จาก ${attackerName} และสะท้อน -15 แต้มกลับไป!`,
+            `🛡️ Mirror Shield blocked "${itemLabel}" from ${attackerName} & reflected -15 pts!`
+          ));
+
+          await window.sendReflectAttackToAttacker(
+            atk.fromId,
+            atk.itemThName || 'การโจมตี',
+            atk.itemEnName || 'Attack'
+          );
+        } else {
+          const ptsLoss = Math.max(0, Number(atk.ptsDmg) || 0);
+          const hpLoss = Math.max(0, Number(atk.hpPctDmg) || 0);
+
+          if (ptsLoss > 0) {
+            currentUser.points = (Number(currentUser.points) || 0) - ptsLoss;
+          }
+          if (hpLoss > 0) {
+            if (typeof window.changeHp === 'function') {
+              window.changeHp(-hpLoss);
+            } else {
+              currentUser.hp = Math.max(0, Math.min(100, (Number(currentUser.hp ?? 100)) - hpLoss));
+            }
+          }
+
+          if (atk.tauntText) {
+            currentUser.pvpMeteorTaunt = {
+              text: atk.tauntText,
+              fromName: attackerName,
+              expiresAt: Date.now() + 24 * 60 * 60 * 1000
+            };
+          }
+
+          anyDamaged = true;
+          const dmgSummaryTh = [
+            ptsLoss > 0 ? `-${ptsLoss} แต้ม` : '',
+            hpLoss > 0 ? `-${hpLoss}% HP` : ''
+          ].filter(Boolean).join(' และ ');
+          const dmgSummaryEn = [
+            ptsLoss > 0 ? `-${ptsLoss} pts` : '',
+            hpLoss > 0 ? `-${hpLoss}% HP` : ''
+          ].filter(Boolean).join(' & ');
+
+          currentUser.pvpBattleLogs.unshift({
+            id: 'log_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+            direction: 'incoming',
+            thText: `${atk.itemIcon || '⚔️'} ถูก ${attackerName} โจมตีด้วย "${atk.itemThName}" (${dmgSummaryTh})`,
+            enText: `${atk.itemIcon || '⚔️'} Attacked by ${attackerName} with "${atk.itemEnName}" (${dmgSummaryEn})`,
+            timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+          });
+
+          alertLines.push(pvpTxt35(
+            `${atk.itemIcon || '⚔️'} ถูก ${attackerName} โจมตีด้วย "${itemLabel}" (${dmgSummaryTh})`,
+            `${atk.itemIcon || '⚔️'} Hit by ${attackerName} using "${itemLabel}" (${dmgSummaryEn})`
+          ));
+        }
+      }
+
+      if (currentUser.pvpBattleLogs.length > 30) {
+        currentUser.pvpBattleLogs = currentUser.pvpBattleLogs.slice(0, 30);
+      }
+
+      if (navigator.vibrate && anyDamaged) {
+        try { navigator.vibrate([300, 120, 300]); } catch (e) {}
+      }
+
+      if (typeof window.showIosInAppBanner === 'function' && alertLines.length) {
+        window.showIosInAppBanner(
+          anyDamaged
+            ? pvpTxt35('⚔️ แจ้งเตือนการโจมตี PvP!', '⚔️ PvP Attack Alert!')
+            : pvpTxt35('🛡️ โล่สะท้อนทำงาน!', '🛡️ Mirror Shield Activated!'),
+          alertLines.join(' | ')
+        );
+      }
+
+      if (typeof window.updateTopRightPvpBadge === 'function') window.updateTopRightPvpBadge();
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+    } finally {
+      _pvpProcessingQueue35 = false;
+    }
+  }
+
+  /* --- 4. Override window.launchPvpAttackOnFriend (ส่งเฉพาะ PATCH คิวโจมตี + Retry + ปลดล็อกปุ่มเสมอ) --- */
+  window.launchPvpAttackOnFriend = async function(itemId) {
+    if (_pvpSendingAttack35) return;
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    ensureUserPvpFields35();
+
+    const item = PVP_ITEMS_LOOKUP[itemId];
+    if (!item || item.isShield) return;
+
+    const currentPoints = Number(currentUser.points) || 0;
+    if (currentPoints < 100) {
+      alert(pvpTxt35(
+        `🔒 ต้องมีแต้มสะสมขั้นต่ำ 100 แต้มจึงจะเปิดฉากโจมตีเพื่อนได้ (ปัจจุบัน ${currentPoints} / 100 แต้ม)`,
+        `🔒 You need at least 100 points to attack friends (Current: ${currentPoints} / 100 pts).`
+      ));
+      return;
+    }
+
+    const ownedQty = Number(currentUser.pvpArsenal[item.id]) || 0;
+    if (ownedQty <= 0) {
+      alert(pvpTxt35(
+        'คุณไม่มีไอเทมชิ้นนี้ในคลัง กรุณาซื้อจากร้านค้าก่อน',
+        'You do not own this item. Buy it from the shop first.'
+      ));
+      return;
+    }
+
+    const modalSelectEl = document.querySelector('#pvpBattleModal select');
+    const targetId = String(modalSelectEl?.value || '').trim();
+    if (!targetId) {
+      alert(pvpTxt35(
+        'กรุณาเลือกเพื่อนเป้าหมายที่ต้องการโจมตีก่อนครับ',
+        'Please select a target friend first.'
+      ));
+      return;
+    }
+
+    _pvpSendingAttack35 = true;
+    // อัปเดตข้อความปุ่มเฉพาะในหน้า #pvpBattleModal เป็น "กำลังยิง..."
+    const pvpModal = document.getElementById('pvpBattleModal');
+    if (pvpModal) {
+      pvpModal.querySelectorAll('button[onclick^="launchPvpAttackOnFriend"]').forEach((btn) => {
+        btn.disabled = true;
+        btn.textContent = pvpTxt35('กำลังยิง...', 'Firing...');
+      });
+    }
+
+    try {
+      const targetKey = pvpSafeKey35(targetId);
+
+      // ขั้นตอน 1: ดึงเฉพาะฟิลด์ที่จำเป็นของเป้าหมาย (points, hp, name, id, incomingPvpAttacks) ไม่โหลดรูป Base64
+      const targetUser = await fetchTargetLightProfile(targetKey);
+      if (!targetUser) {
+        alert(pvpTxt35(
+          'ไม่พบข้อมูลเพื่อนเป้าหมายบนเซิร์ฟเวอร์',
+          'Target friend not found on server.'
+        ));
+        return;
+      }
+
+      const targetPts = Number(targetUser.points) || 0;
+      const targetHp = Number(targetUser.hp ?? 100);
+
+      // ป้องกันการซ้ำเติมเป้าหมายปางตาย
+      if (targetPts <= 0 || targetHp <= 1) {
+        alert(pvpTxt35(
+          'เป้าหมายอยู่ในสภาพปางตาย ไม่สามารถซ้ำเติมได้',
+          'Target is near death (points <= 0 or HP <= 1) and cannot be attacked!'
+        ));
+        return;
+      }
+
+      // เตรียมคิวโจมตี (รองรับทั้ง Array และ Object เดิมจาก Firebase)
+      const existingQueue = normalizePvpQueueToArray(targetUser.incomingPvpAttacks);
+
+      let tauntText = '';
+      if (item.isMeteor) {
+        const pool = isPvpEn35() ? PVP_METEOR_TAUNTS_35.en : PVP_METEOR_TAUNTS_35.th;
+        tauntText = pool[Math.floor(Math.random() * pool.length)];
+      }
+
+      const attackPayload = {
+        id: 'pvp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        fromId: currentUser.id,
+        fromName: currentUser.name || currentUser.id,
+        itemId: item.id,
+        itemIcon: item.icon,
+        itemThName: item.thName,
+        itemEnName: item.enName,
+        ptsDmg: item.ptsDmg,
+        hpPctDmg: item.hpPctDmg,
+        isMeteor: item.isMeteor,
+        tauntText,
+        createdAt: new Date().toISOString(),
+        processed: false,
+        seenByVictim: false
+      };
+
+      const updatedQueue = [...existingQueue, attackPayload].slice(-25);
+
+      // ขั้นตอน 2: PATCH เฉพาะฟิลด์ incomingPvpAttacks เพื่อลด Payload ให้เล็กที่สุด + Retry อัตโนมัติ 2 ครั้ง
+      await fetchJsonWithRetry(
+        `${PVP_DB_URL}/users/${targetKey}.json`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ incomingPvpAttacks: updatedQueue })
+        },
+        2,
+        500
+      );
+
+      // ขั้นตอน 3: หักไอเทมออกจากคลังและบวกแต้มดูดเลือดต่อเมื่อ Firebase ตอบกลับ res.ok สำเร็จแล้วเท่านั้น
+      currentUser.pvpArsenal[item.id] = Math.max(0, ownedQty - 1);
+
+      if (item.leechPts > 0) {
+        currentUser.points = (Number(currentUser.points) || 0) + item.leechPts;
+      }
+
+      const targetDisplayName = targetUser.name || targetUser.id || targetId;
+      currentUser.pvpBattleLogs.unshift({
+        id: 'log_' + Date.now(),
+        direction: 'outgoing',
+        thText: `${item.icon} โจมตี ${targetDisplayName} ด้วย "${item.thName}"${item.leechPts > 0 ? ` (+${item.leechPts} แต้มเข้าตัว)` : ''}`,
+        enText: `${item.icon} Attacked ${targetDisplayName} with "${item.enName}"${item.leechPts > 0 ? ` (+${item.leechPts} pts gained)` : ''}`,
+        timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+      });
+      if (currentUser.pvpBattleLogs.length > 30) {
+        currentUser.pvpBattleLogs = currentUser.pvpBattleLogs.slice(0, 30);
+      }
+
+      if (typeof window.fireConfetti === 'function') window.fireConfetti();
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+
+      alert(pvpTxt35(
+        `⚔️ ส่งการโจมตี "${item.thName}" ใส่ ${targetDisplayName} สำเร็จ!${item.leechPts > 0 ? `\n🧲 ดูดแต้มเข้าตัวคุณทันที +${item.leechPts} แต้ม!` : ''}`,
+        `⚔️ Launched "${item.enName}" at ${targetDisplayName}!${item.leechPts > 0 ? `\n🧲 Leeched +${item.leechPts} pts immediately!` : ''}`
+      ));
+    } catch (err) {
+      const errorCodeMsg = err?.message || String(err || 'Unknown Error');
+      alert(pvpTxt35(
+        `ไม่สามารถส่งการโจมตีได้ (${errorCodeMsg})\nกรุณาลองใหม่อีกครั้ง`,
+        `Failed to launch attack (${errorCodeMsg})\nPlease try again.`
+      ));
+    } finally {
+      // ปลดล็อกสถานะและรีเฟรชปุ่มในหน้า #pvpBattleModal เสมอ ป้องกันปุ่มค้างคำว่า "กำลังยิง..."
+      _pvpSendingAttack35 = false;
+      if (typeof window.renderPvpBattleModalBody === 'function') {
+        await window.renderPvpBattleModalBody();
+      }
+    }
+  };
+
+  /* --- 5. Extend syncCloudSocialState เพื่อรองรับ incomingPvpAttacks ทั้ง Array และ Object --- */
+  const _prevSyncCloudSocialState35 = window.syncCloudSocialState;
+  window.syncCloudSocialState = async function() {
+    const res = typeof _prevSyncCloudSocialState35 === 'function'
+      ? await _prevSyncCloudSocialState35.apply(this, arguments)
+      : undefined;
+
+    if (typeof currentUser !== 'undefined' && currentUser?.id) {
+      try {
+        const { data: cloudQueueRaw } = await fetchJsonWithRetry(
+          `${PVP_DB_URL}/users/${pvpSafeKey35(currentUser.id)}/incomingPvpAttacks.json`,
+          {},
+          1,
+          500
+        );
+        const cloudQueue = normalizePvpQueueToArray(cloudQueueRaw);
+        if (cloudQueue.length) {
+          ensureUserPvpFields35();
+          const localMap = new Map(currentUser.incomingPvpAttacks.map((a) => [a.id, a]));
+          cloudQueue.forEach((cAtk) => {
+            if (!cAtk || !cAtk.id) return;
+            const localItem = localMap.get(cAtk.id);
+            if (localItem) {
+              localMap.set(cAtk.id, {
+                ...cAtk,
+                processed: localItem.processed || cAtk.processed,
+                seenByVictim: localItem.seenByVictim || cAtk.seenByVictim,
+                blockedByShield: localItem.blockedByShield || cAtk.blockedByShield
+              });
+            } else {
+              localMap.set(cAtk.id, cAtk);
+            }
+          });
+          currentUser.incomingPvpAttacks = Array.from(localMap.values()).slice(-25);
+        }
+      } catch (e) {}
+
+      await processIncomingPvpQueue35();
+    }
+    return res;
+  };
+
+  if (typeof currentUser !== 'undefined' && currentUser) {
+    ensureUserPvpFields35();
+    setTimeout(() => processIncomingPvpQueue35(), 550);
+  }
+})();
