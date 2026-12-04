@@ -20002,3 +20002,576 @@ window.addEventListener('submit', function(e) {
     box.scrollTop = box.scrollHeight;
   };
 })();
+/* === 47. GEMINI INTERACTIONS API & FULL-APP OMNI-AI ASSISTANT === */
+(function initGeminiOmniInteractionsAssistant() {
+  const INTERACTIONS_MODEL = 'gemini-4-hydrogen';
+  const FALLBACK_MODEL = 'gemini-2.5-flash';
+  const API_REVISION_HEADER = '2026-05-20';
+  const REQUEST_TIMEOUT_MS = 28000;
+  const MAX_LOCAL_HISTORY = 12;
+
+  const DAY_NAMES_TH = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+  const PVP_NAME_MAP = {
+    point_bomb: 'ระเบิดตัดแต้ม',
+    hp_shock: 'สายฟ้ากระชากเลือด',
+    point_leech: 'มือขโมยแต้ม',
+    meteor_strike: 'อุกกาบาตทำลายล้าง',
+    mirror_shield: 'โล่สะท้อนการโจมตี'
+  };
+
+  let _cachedCentralGeminiKey = '';
+  let _cachedCentralKeyTs = 0;
+  let _lastInteractionId = null;
+  let _lastInteractionUserId = null;
+  let _localChatHistory = [];
+  let _isSendingOmniChat = false;
+
+  function safeTodayStr() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return [yyyy, mm, dd].join('-');
+  }
+
+  function safeMinsToTime(mins) {
+    if (typeof window.minsToTime === 'function') return window.minsToTime(mins);
+    const total = Math.max(0, Math.round(Number(mins) || 0));
+    const h = String(Math.floor(total / 60)).padStart(2, '0');
+    const m = String(total % 60).padStart(2, '0');
+    return [h, m].join(':');
+  }
+
+  function safeTimeToMins(t) {
+    if (typeof window.timeToMins === 'function') return window.timeToMins(t);
+    const parts = String(t || '0:0').split(':').map(Number);
+    return (parts[0] || 0) * 60 + (parts[1] || 0);
+  }
+
+  function getFirebaseBaseUrl() {
+    if (typeof FIREBASE_DB_URL !== 'undefined' && FIREBASE_DB_URL) {
+      return String(FIREBASE_DB_URL).replace(/\/+$/, '');
+    }
+    return ['https:/', 'lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app'].join('/');
+  }
+
+  function getInteractionsEndpointUrl() {
+    return ['https:/', 'generativelanguage.googleapis.com', 'v1beta', 'interactions'].join('/');
+  }
+
+  function getGenerateContentFallbackUrl(modelName) {
+    const model = String(modelName || FALLBACK_MODEL).trim();
+    return ['https:/', 'generativelanguage.googleapis.com', 'v1beta', 'models', model + ':generateContent'].join('/');
+  }
+
+  function buildFirebaseKeyUrl() {
+    return [getFirebaseBaseUrl(), 'systemConfig', 'geminiApiKey.json'].join('/');
+  }
+
+  function fetchWithTimeout(url, options, timeoutMs) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs || REQUEST_TIMEOUT_MS) : null;
+    const mergedOpts = Object.assign({}, options || {});
+    if (controller) mergedOpts.signal = controller.signal;
+
+    return fetch(url, mergedOpts).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  async function resolveOmniGeminiApiKey(forceRefresh) {
+    const now = Date.now();
+    if (!forceRefresh && _cachedCentralGeminiKey && (now - _cachedCentralKeyTs) < 60000) {
+      return _cachedCentralGeminiKey;
+    }
+
+    try {
+      const res = await fetchWithTimeout(buildFirebaseKeyUrl(), { method: 'GET', cache: 'no-store' }, 9000);
+      if (res && res.ok) {
+        const raw = await res.json();
+        let extracted = '';
+        if (typeof raw === 'string') {
+          extracted = raw.trim();
+        } else if (raw && typeof raw === 'object') {
+          extracted = String(raw.apiKey || raw.key || raw.value || raw.geminiApiKey || '').trim();
+        }
+        if (extracted) {
+          _cachedCentralGeminiKey = extracted;
+          _cachedCentralKeyTs = now;
+          return extracted;
+        }
+      }
+    } catch (err) {}
+
+    if (typeof currentUser !== 'undefined' && currentUser && currentUser.settings && currentUser.settings.apiKey) {
+      const localKey = String(currentUser.settings.apiKey).trim();
+      if (localKey.startsWith('AIza')) return localKey;
+    }
+
+    return '';
+  }
+
+  function computeTodayFreeSlotsText(todayDateStr) {
+    if (typeof window.getFreeSlotsForDate === 'function') {
+      try {
+        const slots = window.getFreeSlotsForDate(todayDateStr) || [];
+        if (slots.length) {
+          return slots.map(pair => [safeMinsToTime(pair[0]), safeMinsToTime(pair[1])].join('-')).join(', ');
+        }
+        return 'ไม่มีเวลาว่าง (ตารางเต็ม)';
+      } catch (e) {}
+    }
+
+    const dow = new Date().getDay();
+    const items = (typeof currentUser !== 'undefined' && Array.isArray(currentUser?.items)) ? currentUser.items : [];
+    const busy = items
+      .filter(it => {
+        if (!it || it.done) return false;
+        if (it.type === 'class') return Number(it.day) === dow;
+        return it.date === todayDateStr;
+      })
+      .map(it => [safeTimeToMins(it.start), safeTimeToMins(it.end)])
+      .filter(pair => pair[1] > pair[0])
+      .sort((a, b) => a[0] - b[0]);
+
+    let cursor = 6 * 60;
+    const endOfDay = 23 * 60;
+    const freeList = [];
+    for (let i = 0; i < busy.length; i++) {
+      const [s, e] = busy[i];
+      if (s > cursor) freeList.push([safeMinsToTime(cursor), safeMinsToTime(s)].join('-'));
+      cursor = Math.max(cursor, e);
+    }
+    if (cursor < endOfDay) freeList.push([safeMinsToTime(cursor), safeMinsToTime(endOfDay)].join('-'));
+    return freeList.length ? freeList.join(', ') : 'ไม่มีเวลาว่าง';
+  }
+
+  function buildFullOmniUserContext() {
+    const u = (typeof currentUser !== 'undefined' && currentUser) ? currentUser : {};
+    const today = safeTodayStr();
+    const dow = new Date().getDay();
+    const nowTime = new Date().toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+
+    const points = Number(u.points) || 0;
+    const hp = Number(u.hp ?? 100);
+    const rpgExp = Number(u.rpgExp ?? u.exp ?? points);
+    const rpgLv = Number(u.rpgLevel ?? u.level ?? Math.max(1, Math.floor(points / 20) + 1));
+    const streak = Number(u.streak ?? u.loginStreak ?? u.dailyStreak ?? 0);
+    const partnerName = String(
+      u.rpgPartnerName ||
+      u.partnerName ||
+      (u.rpgPartner && u.rpgPartner.name) ||
+      (u.bioData && u.bioData.partnerName) ||
+      'คู่หูนักสู้วินัย (ยังไม่ได้ตั้งชื่อเฉพาะ)'
+    ).trim();
+
+    const items = Array.isArray(u.items) ? u.items : [];
+
+    // 1. วิชาเรียนประจำสัปดาห์ พร้อมห้อง/Sec และโควตาขาดเรียนที่เหลือ
+    const classes = items.filter(it => it && it.type === 'class');
+    const classesSummary = classes.length
+      ? classes.map(c => {
+          const dayLabel = DAY_NAMES_TH[Number(c.day)] || ('วันที่ ' + c.day);
+          const roomTxt = String(c.room || '').trim() ? ('ห้อง ' + String(c.room).trim()) : 'ไม่ระบุห้อง';
+          const secTxt = String(c.sec || '').trim() ? ('Sec ' + String(c.sec).trim()) : 'ไม่ระบุ Sec';
+          const maxAbs = Number(c.maxAbs ?? 3);
+          const absUsed = Number(c.absentCount || 0);
+          const absLeft = Math.max(0, maxAbs - absUsed);
+          const checkedToday = c.lastCheckedDate === today ? 'เช็กชื่อวันนี้แล้ว' : 'ยังไม่เช็กชื่อวันนี้';
+          return (c.code ? '[' + c.code + '] ' : '') + c.name +
+            ' (วัน' + dayLabel + ' ' + c.start + '-' + c.end + ', ' + roomTxt + ', ' + secTxt +
+            ', ขาดแล้ว ' + absUsed + '/' + maxAbs + ' ครั้ง เหลือโควตาขาด ' + absLeft + ' ครั้ง, ' + checkedToday + ')';
+        }).join(' | ')
+      : 'ยังไม่มีรายวิชาในตาราง';
+
+    // 2. คาบเรียนชดเชย (Make-up classes)
+    const makeups = items.filter(it => it && it.type === 'makeup');
+    const makeupSummary = makeups.length
+      ? makeups.map(m => {
+          const roomTxt = String(m.room || '').trim() ? ('ห้อง ' + String(m.room).trim()) : '';
+          const secTxt = String(m.sec || '').trim() ? ('Sec ' + String(m.sec).trim()) : '';
+          const extra = [roomTxt, secTxt].filter(Boolean).join(' ');
+          const statusTxt = m.done ? 'เข้าเรียนแล้ว' : 'ยังไม่เข้าเรียน';
+          return (m.code ? '[' + m.code + '] ' : '') + m.name +
+            ' (วันที่ ' + (m.date || '-') + ' ' + m.start + '-' + m.end + (extra ? ', ' + extra : '') + ', ' + statusTxt + ')';
+        }).join(' | ')
+      : 'ไม่มีคาบเรียนชดเชย';
+
+    // 3. งานค้าง / รายการที่ยังไม่เสร็จ (reading, workout, task, assignment ฯลฯ)
+    const pendingTasks = items.filter(it => it && it.type !== 'class' && it.type !== 'makeup' && !it.done);
+    const pendingSummary = pendingTasks.length
+      ? pendingTasks.map(t => {
+          const detail = t.detail ? (' - รายละเอียด: ' + t.detail) : '';
+          return '[' + (t.type || 'task') + '] ' + t.name + ' (วันที่ ' + (t.date || today) + ' ' + t.start + '-' + t.end + detail + ')';
+        }).join(' | ')
+      : 'ไม่มีงานค้าง';
+
+    // 4. เวลาว่างวันนี้
+    const freeSlotsToday = computeTodayFreeSlotsText(today);
+
+    // 5. เควสประจำวัน (Daily Quest)
+    let dailyQuestSummary = 'ยังไม่ได้รับ/สุ่มเควสวันนี้';
+    const dq = u.dailyQuest;
+    if (dq && dq.date === today) {
+      const qTitle = dq.thTitle || dq.enTitle || dq.title || 'เควสประจำวัน';
+      const qTier = String(dq.tier || 'easy').toUpperCase();
+      const qStatusMap = {
+        pending: 'รอการตัดสินใจรับคำท้า',
+        accepted: 'กำลังทำเควส (ยังไม่ส่งหลักฐาน)',
+        completed: 'ทำสำเร็จแล้ว',
+        declined: 'ปฏิเสธเควสแล้ว',
+        failed: 'ล้มเหลว'
+      };
+      const stTxt = qStatusMap[dq.status] || (dq.completed ? 'ทำสำเร็จแล้ว' : dq.status);
+      dailyQuestSummary = '[' + qTier + '] ' + qTitle + ' -> สถานะ: ' + stTxt + ' (รางวัล +' + (dq.rewardPts || 0) + ' แต้ม, +' + (dq.rewardHp || 0) + '% HP)';
+    }
+
+    // 6. คลังไอเทม PvP และไอเทมทั่วไป
+    const arsenal = (u.pvpArsenal && typeof u.pvpArsenal === 'object') ? u.pvpArsenal : {};
+    const pvpOwned = Object.entries(arsenal)
+      .filter(([, qty]) => Number(qty) > 0)
+      .map(([id, qty]) => (PVP_NAME_MAP[id] || id) + ' x' + qty);
+    const inv = u.inv || {};
+    const utilityOwned = [];
+    if (Number(inv.skip) > 0) utilityOwned.push('Skip Pass x' + inv.skip);
+    if (Number(inv.freeze) > 0) utilityOwned.push('HP Freeze x' + inv.freeze);
+    const pvpSummary = pvpOwned.length ? pvpOwned.join(', ') : 'ไม่มีไอเทม PvP ในคลัง';
+    const utilSummary = utilityOwned.length ? utilityOwned.join(', ') : 'ไม่มี';
+
+    // 7. ข้อมูลเสริม (วันสอบ, สาขา, ป้ายประจาน)
+    const examInfo = (u.exam && u.exam.name) ? (u.exam.name + ' วันที่ ' + u.exam.date) : 'ยังไม่ตั้งวันสอบ';
+    const majorInfo = (u.bioData && u.bioData.major) ? u.bioData.major : 'นักศึกษา';
+    const shameInfo = u.shameBanner ? ('กำลังติดป้ายประจาน: "' + u.shameBanner + '"') : 'ไม่มี';
+
+    return [
+      '=== ข้อมูลสถานะผู้ใช้ในแอป LifeFlow ณ ปัจจุบัน ===',
+      '• วันเวลาปัจจุบัน: วัน' + (DAY_NAMES_TH[dow] || '') + 'ที่ ' + today + ' เวลา ' + nowTime + ' น.',
+      '• ชื่อผู้ใช้: ' + (u.name || u.id || 'ผู้ใช้งาน') + ' (ID: ' + (u.id || '-') + ', สาขา: ' + majorInfo + ')',
+      '• สถานะ RPG: เลเวล Lv.' + rpgLv + ' | EXP: ' + rpgExp + ' | แต้มสะสม (Points): ' + points + ' pts | พลังชีวิต (HP): ' + hp + '% | สตรีค (Streak): ' + streak + ' วัน',
+      '• ชื่อพาร์ทเนอร์คู่ใจ: ' + partnerName,
+      '• วันสอบสำคัญ: ' + examInfo,
+      '• วิชาเรียนประจำสัปดาห์ & โควตาขาดเรียน: ' + classesSummary,
+      '• คาบเรียนชดเชย (Make-up): ' + makeupSummary,
+      '• งานค้าง / ภารกิจที่ยังไม่เสร็จ: ' + pendingSummary,
+      '• ช่วงเวลาว่างวันนี้: ' + freeSlotsToday,
+      '• เควสประจำวัน (Daily Quest): ' + dailyQuestSummary,
+      '• คลังไอเทม PvP: ' + pvpSummary + ' | ไอเทมตัวช่วย: ' + utilSummary,
+      '• สถานะพิเศษ: ' + shameInfo
+    ].join('\n');
+  }
+
+  function buildOmniSystemInstruction() {
+    const contextBlock = buildFullOmniUserContext();
+    return [
+      'คุณคือ "LifeFlow Omni-AI" ผู้ช่วยอัจฉริยะและเพื่อนคู่คิดประจำแอป LifeFlow ที่รอบรู้ข้อมูลทั้งหมดของผู้ใช้แบบเรียลไทม์',
+      'บทบาทและสไตล์การตอบ:',
+      '1. คุยเล่นเป็นกันเอง เฮฮา ให้กำลังใจ หรือรับฟังระบายความเครียดได้เหมือนเพื่อนสนิท/รุ่นพี่ที่รู้ใจ ใช้น้ำเสียงเป็นธรรมชาติ กระชับ ไม่แข็งทื่อ',
+      '2. ปรึกษาปัญหาการเรียน การวางแผนอ่านหนังสือ การบริหารโควตาขาดเรียน และกลยุทธ์เล่นเกม RPG / Daily Quest / PvP ในแอปได้ทุกเรื่อง โดยอ้างอิงตัวเลขและรายชื่อจริงจากข้อมูลผู้ใช้ด้านล่างอย่างแม่นยำ',
+      '3. กฎสำคัญเรื่องการจัดตารางเวลา: ห้ามยัดเยียดตารางอ่านหนังสือหรือช่วงเวลาหากผู้ใช้แค่ทักทาย คุยเล่น บ่นระบาย หรือถามคำถามทั่วไปที่ไม่ได้ขอให้จัดเวลา/วางแผนอ่านหนังสือ แต่ถ้าผู้ใช้ขอคำแนะนำเรื่องเวลาอ่านหนังสือ เคลียร์งาน หรือขอให้ช่วยจัดตาราง ให้เลือกช่วงเวลาที่ตรงกับ "ช่วงเวลาว่างวันนี้" และระบุช่วงเวลาเป็นรูปแบบ HH:MM-HH:MM (เช่น 19:00-20:30) อย่างชัดเจน',
+      '4. ตอบเป็นภาษาไทยเป็นหลัก (เว้นแต่ผู้ใช้พิมพ์ภาษาอังกฤษมาให้ตอบภาษาอังกฤษ)',
+      '',
+      contextBlock
+    ].join('\n');
+  }
+
+  function extractTextFromInteractionsResponse(data) {
+    if (!data || typeof data !== 'object') return '';
+
+    if (Array.isArray(data.steps)) {
+      const modelTexts = [];
+      for (let i = 0; i < data.steps.length; i++) {
+        const st = data.steps[i];
+        if (!st || st.type !== 'model_output') continue;
+        if (typeof st.text === 'string' && st.text.trim()) {
+          modelTexts.push(st.text.trim());
+        } else if (st.content && Array.isArray(st.content.parts)) {
+          const joined = st.content.parts.map(p => p && p.text ? p.text : '').join('').trim();
+          if (joined) modelTexts.push(joined);
+        } else if (Array.isArray(st.parts)) {
+          const joined = st.parts.map(p => p && p.text ? p.text : '').join('').trim();
+          if (joined) modelTexts.push(joined);
+        } else if (typeof st.output === 'string' && st.output.trim()) {
+          modelTexts.push(st.output.trim());
+        }
+      }
+      if (modelTexts.length) return modelTexts.join('\n\n');
+    }
+
+    if (Array.isArray(data.outputs)) {
+      const outTexts = data.outputs
+        .map(o => (o && typeof o.text === 'string') ? o.text.trim() : '')
+        .filter(Boolean);
+      if (outTexts.length) return outTexts.join('\n\n');
+    }
+
+    if (typeof data.output === 'string' && data.output.trim()) return data.output.trim();
+    if (typeof data.text === 'string' && data.text.trim()) return data.text.trim();
+
+    return '';
+  }
+
+  async function callGeminiInteractionsApi(apiKey, userMessage, sysInstruction) {
+    const endpoint = getInteractionsEndpointUrl();
+    const payload = {
+      model: INTERACTIONS_MODEL,
+      input: userMessage,
+      system_instruction: sysInstruction
+    };
+
+    if (_lastInteractionId) {
+      payload.previous_interaction_id = _lastInteractionId;
+    }
+
+    const res = await fetchWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+          'Api-Revision': API_REVISION_HEADER
+        },
+        body: JSON.stringify(payload)
+      },
+      REQUEST_TIMEOUT_MS
+    );
+
+    const rawText = await res.text();
+    let data = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch (e) {}
+
+    if (!res.ok) {
+      const errMsg = (data && data.error && data.error.message) ? data.error.message : ('HTTP ' + res.status);
+      const shouldFallback =
+        res.status === 404 ||
+        res.status === 400 ||
+        res.status === 405 ||
+        res.status === 501 ||
+        /not found|unsupported|unknown model|interactions|invalid argument|previous_interaction_id/i.test(errMsg);
+
+      const err = new Error(errMsg);
+      err.shouldFallback = shouldFallback;
+      err.status = res.status;
+      throw err;
+    }
+
+    if (data && (data.id || data.interaction_id)) {
+      _lastInteractionId = String(data.id || data.interaction_id);
+    }
+
+    const extracted = extractTextFromInteractionsResponse(data);
+    if (!extracted) {
+      const emptyErr = new Error('ไม่พบข้อความตอบกลับจาก model_output');
+      emptyErr.shouldFallback = true;
+      throw emptyErr;
+    }
+
+    return extracted;
+  }
+
+  async function callGeminiGenerateContentFallback(apiKey, userMessage, sysInstruction) {
+    const modelsToTry = [INTERACTIONS_MODEL, FALLBACK_MODEL];
+    let lastError = null;
+
+    const contents = _localChatHistory.slice(-10).map(turn => ({
+      role: turn.role === 'model' ? 'model' : 'user',
+      parts: [{ text: turn.text }]
+    }));
+    contents.push({
+      role: 'user',
+      parts: [{ text: userMessage }]
+    });
+
+    for (let i = 0; i < modelsToTry.length; i++) {
+      const modelName = modelsToTry[i];
+      try {
+        const url = getGenerateContentFallbackUrl(modelName);
+        const res = await fetchWithTimeout(
+          url,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+              'Api-Revision': API_REVISION_HEADER
+            },
+            body: JSON.stringify({
+              systemInstruction: {
+                parts: [{ text: sysInstruction }]
+              },
+              contents: contents
+            })
+          },
+          REQUEST_TIMEOUT_MS
+        );
+
+        const data = await res.json();
+        if (!res.ok) {
+          lastError = new Error((data && data.error && data.error.message) || ('HTTP ' + res.status));
+          continue;
+        }
+
+        const reply = data?.candidates?.[0]?.content?.parts
+          ?.map(p => (p && p.text) ? p.text : '')
+          .join('')
+          .trim();
+
+        if (reply) return reply;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    throw lastError || new Error('ไม่สามารถเชื่อมต่อ Gemini API ได้');
+  }
+
+  function buildSmartOfflineReply(q) {
+    const u = (typeof currentUser !== 'undefined' && currentUser) ? currentUser : {};
+    const today = safeTodayStr();
+    const freeSlots = computeTodayFreeSlotsText(today);
+    const items = Array.isArray(u.items) ? u.items : [];
+    const classes = items.filter(i => i && i.type === 'class');
+    const pending = items.filter(i => i && i.type !== 'class' && !i.done);
+
+    if (/ขาด|โควตา|ติด\s*f|วิชา/i.test(q)) {
+      if (!classes.length) return 'ตอนนี้ในตารางยังไม่มีรายวิชาเลยครับ ลองเพิ่มวิชาเรียนก่อนนะ!';
+      const lines = classes.map(c => {
+        const left = Math.max(0, Number(c.maxAbs ?? 3) - Number(c.absentCount || 0));
+        return '• ' + c.name + ': เหลือโควตาขาด ' + left + ' ครั้ง';
+      });
+      return 'สรุปโควตาขาดเรียนของคุณตอนนี้:\n' + lines.join('\n');
+    }
+
+    if (/ว่าง|อ่านหนังสือ|จัดตาราง|เวลา/i.test(q)) {
+      const firstSlotMatch = freeSlots.match(/(\d{2}:\d{2})-(\d{2}:\d{2})/);
+      const suggestLine = firstSlotMatch
+        ? '\nแนะนำช่วงเวลาอ่านหนังสือวันนี้: ' + firstSlotMatch[1] + '-' + firstSlotMatch[2]
+        : '';
+      return 'เวลาว่างของคุณวันนี้คือ: ' + freeSlots + suggestLine;
+    }
+
+    return [
+      'ตอนนี้เชื่อมต่อเซิร์ฟเวอร์ AI ไม่สำเร็จ (ใช้โหมดข้อมูลออฟไลน์ชั่วคราว):',
+      '• แต้มสะสม: ' + (u.points || 0) + ' pts | HP: ' + (u.hp ?? 100) + '%',
+      '• งานค้าง: ' + (pending.length ? pending.length + ' รายการ' : 'ไม่มี'),
+      '• เวลาว่างวันนี้: ' + freeSlots
+    ].join('\n');
+  }
+
+  function appendScheduleActionButtonIfSuggested(containerEl, replyText) {
+    if (!containerEl || !replyText) return;
+    const match = replyText.match(/\b([01]\d|2[0-3]):([0-5]\d)\s*-\s*([01]\d|2[0-3]):([0-5]\d)\b/);
+    if (!match) return;
+
+    const st = [match[1], match[2]].join(':');
+    const en = [match[3], match[4]].join(':');
+    const startMins = safeTimeToMins(st);
+    const endMins = safeTimeToMins(en);
+    if (endMins <= startMins) return;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary btn-sm';
+    btn.style.cssText = 'display:block;margin-top:8px;';
+    btn.textContent = '+ ลงตารางอ่านหนังสือวันนี้ (' + st + '-' + en + ')';
+    btn.onclick = function() {
+      if (typeof currentUser === 'undefined' || !currentUser) return;
+      if (!Array.isArray(currentUser.items)) currentUser.items = [];
+      const hrs = Math.max(0.5, Number(((endMins - startMins) / 60).toFixed(1)));
+      currentUser.items.push({
+        id: 'ai_' + Date.now(),
+        type: 'reading',
+        name: 'อ่านหนังสือ (AI แนะนำ)',
+        date: safeTodayStr(),
+        start: st,
+        end: en,
+        hours: hrs,
+        done: false
+      });
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+      btn.textContent = '✓ ลงตารางเรียบร้อย';
+      btn.disabled = true;
+    };
+    containerEl.appendChild(btn);
+  }
+
+  /* --- Override เฉพาะ window.sendChat --- */
+  window.sendChat = async function(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    if (_isSendingOmniChat) return;
+
+    const input = document.getElementById('chatInput');
+    const box = document.getElementById('chatMsgs');
+    if (!input || !box) return;
+
+    const q = input.value.trim();
+    if (!q) return;
+    input.value = '';
+
+    const activeUid = (typeof currentUser !== 'undefined' && currentUser && currentUser.id) ? String(currentUser.id) : 'guest';
+    if (_lastInteractionUserId !== activeUid) {
+      _lastInteractionUserId = activeUid;
+      _lastInteractionId = null;
+      _localChatHistory = [];
+    }
+
+    const userBubble = document.createElement('div');
+    userBubble.className = 'msg-user';
+    userBubble.textContent = q;
+    box.appendChild(userBubble);
+
+    const msgId = 'ai_omni_' + Date.now();
+    const aiBubble = document.createElement('div');
+    aiBubble.className = 'msg-ai';
+    aiBubble.id = msgId;
+    aiBubble.textContent = 'กำลังคิดคำตอบ...';
+    box.appendChild(aiBubble);
+    box.scrollTop = box.scrollHeight;
+
+    _isSendingOmniChat = true;
+    try {
+      const apiKey = await resolveOmniGeminiApiKey(false);
+      if (!apiKey) {
+        const offlineMsg = buildSmartOfflineReply(q);
+        aiBubble.textContent = offlineMsg;
+        appendScheduleActionButtonIfSuggested(aiBubble, offlineMsg);
+        box.scrollTop = box.scrollHeight;
+        return;
+      }
+
+      const sysInstruction = buildOmniSystemInstruction();
+      let replyText = '';
+
+      try {
+        replyText = await callGeminiInteractionsApi(apiKey, q, sysInstruction);
+      } catch (interErr) {
+        if (interErr && interErr.shouldFallback) {
+          _lastInteractionId = null;
+          replyText = await callGeminiGenerateContentFallback(apiKey, q, sysInstruction);
+        } else {
+          throw interErr;
+        }
+      }
+
+      _localChatHistory.push({ role: 'user', text: q });
+      _localChatHistory.push({ role: 'model', text: replyText });
+      if (_localChatHistory.length > MAX_LOCAL_HISTORY) {
+        _localChatHistory = _localChatHistory.slice(-MAX_LOCAL_HISTORY);
+      }
+
+      aiBubble.textContent = replyText;
+      appendScheduleActionButtonIfSuggested(aiBubble, replyText);
+    } catch (err) {
+      const fallbackAns = buildSmartOfflineReply(q);
+      aiBubble.textContent = fallbackAns + '\n\n(หมายเหตุ: ' + (err && err.message ? err.message : 'การเชื่อมต่อขัดข้อง') + ')';
+      appendScheduleActionButtonIfSuggested(aiBubble, fallbackAns);
+    } finally {
+      _isSendingOmniChat = false;
+      box.scrollTop = box.scrollHeight;
+    }
+  };
+})();
