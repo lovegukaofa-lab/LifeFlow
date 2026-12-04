@@ -9414,3 +9414,253 @@ window.addEventListener('submit', function(e) {
     startPeriodicIdleTalk();
   }, 500);
 })();
+/* === 25 MOVE PARTNER NAME SETTING INTO SYSTEM SETTINGS PAGE (NON-DESTRUCTIVE APPEND) === */
+(function movePartnerNameToSystemSettings25() {
+  const STYLE_ID = 'lf-partner-sys-settings-25-style';
+  const CARD_ID = 'lf-partner-sys-settings-card-25';
+  const LEGACY_CARD_ID = 'lf-rpg-partner-settings-card-24-7';
+
+  function getUserSafe() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser && typeof currentUser === 'object') return currentUser;
+      if (window.currentUser && typeof window.currentUser === 'object') return window.currentUser;
+    } catch (e) {}
+    return null;
+  }
+
+  function getStorageKey() {
+    const u = getUserSafe();
+    const uid = u && (u.id || u.uid || u.username || u.name);
+    return 'lf_partner_name_24_6_' + (uid ? String(uid) : 'default');
+  }
+
+  function readPartnerName() {
+    const u = getUserSafe();
+    if (u && typeof u.partnerName === 'string' && u.partnerName.trim()) {
+      return u.partnerName.trim();
+    }
+    try {
+      const val = localStorage.getItem(getStorageKey());
+      if (val && val.trim()) return val.trim();
+    } catch (e) {}
+    return '';
+  }
+
+  function applyPartnerName(rawName, showFeedback) {
+    const trimmed = String(rawName || '').trim().slice(0, 24);
+    const finalName = trimmed || 'RPG PARTNER';
+    const u = getUserSafe();
+
+    try {
+      if (trimmed) {
+        localStorage.setItem(getStorageKey(), trimmed);
+      } else {
+        localStorage.removeItem(getStorageKey());
+      }
+    } catch (e) {}
+
+    if (u) {
+      u.partnerName = trimmed;
+      if (typeof window.saveCurrentUser === 'function') {
+        try { window.saveCurrentUser(); } catch (e) {}
+      }
+    }
+
+    updateCompanionHeaderName(finalName);
+    syncInputField();
+
+    if (showFeedback && window.__lf24_6 && typeof window.__lf24_6.cheer === 'function') {
+      const displayForMsg = trimmed || 'พาร์ทเนอร์';
+      window.__lf24_6.cheer('อัปเดตชื่อพาร์ทเนอร์เป็น "' + displayForMsg + '" ในตั้งค่าระบบแล้วนะ!');
+    }
+  }
+
+  function updateCompanionHeaderName(nameOverride) {
+    const box = document.querySelector('#addonRpgCompanionBox');
+    if (!box) return;
+    const pName = nameOverride || readPartnerName() || 'RPG PARTNER';
+    const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT, null, false);
+    let node;
+    while ((node = walker.nextNode())) {
+      const txt = node.nodeValue || '';
+      if (txt.indexOf('RPG PARTNER') !== -1) {
+        node.nodeValue = txt.replace('RPG PARTNER', pName);
+      } else if (node.parentElement && node.parentElement.dataset && node.parentElement.dataset.lfPartnerHeader === '1') {
+        const idx = txt.indexOf('•');
+        const tail = idx !== -1 ? txt.slice(idx) : '• ตัวละครคู่ใจ';
+        node.nodeValue = pName + ' ' + tail.trim();
+      }
+      if (txt.indexOf('ตัวละครคู่ใจ') !== -1 && node.parentElement) {
+        node.parentElement.dataset.lfPartnerHeader = '1';
+      }
+    }
+  }
+
+  function injectStyle25() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      /* ลบการ์ดพาร์ทเนอร์ที่เคยหลุดไปอยู่ในเมนูดรอปดาวน์/ที่อื่น */
+      #${LEGACY_CARD_ID} {
+        display: none !important;
+      }
+      #${CARD_ID} {
+        margin-top: 12px;
+        margin-bottom: 12px;
+        padding: 12px;
+        border-radius: 10px;
+        background: rgba(15, 23, 42, 0.72);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+      }
+      #${CARD_ID} .lf-25-label {
+        display: block;
+        font-size: 13px;
+        font-weight: 600;
+        color: #e2e8f0;
+        margin-bottom: 6px;
+      }
+      #${CARD_ID} .lf-25-hint {
+        display: block;
+        font-size: 11.5px;
+        color: #94a3b8;
+        margin-top: 5px;
+      }
+      #${CARD_ID} .lf-25-input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 9px 11px;
+        border-radius: 8px;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: rgba(2, 6, 23, 0.8);
+        color: #ffffff;
+        font-size: 13.5px;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function findSystemSettingsContainer() {
+    // หาหัวข้อ "ตั้งค่าระบบ (Settings)" หรือฟอร์มที่มี "ชื่อผู้ใช้งาน (Display Name)" และ "บันทึกการตั้งค่า"
+    const allEls = Array.from(document.querySelectorAll('div, section, form, aside'));
+    let bestMatch = null;
+    let bestScore = 0;
+
+    for (let i = 0; i < allEls.length; i++) {
+      const el = allEls[i];
+      if (!el || el.id === 'addonRpgCompanionBox') continue;
+      if (el.offsetParent === null) continue;
+
+      const text = (el.innerText || '');
+      if (text.length > 3500) continue; // ข้าม wrapper ใหญ่ทั้งหน้า
+
+      let score = 0;
+      if (/ตั้งค่าระบบ\s*\(Settings\)/i.test(text)) score += 4;
+      if (/ชื่อผู้ใช้งาน\s*\(Display Name\)/i.test(text)) score += 3;
+      if (/บันทึกการตั้งค่า/i.test(text)) score += 3;
+      if (/ระดับความแรงของคำด่า/i.test(text)) score += 2;
+
+      if (score >= 6 && (bestMatch === null || text.length < (bestMatch.innerText || '').length)) {
+        bestMatch = el;
+        bestScore = score;
+      }
+    }
+
+    return bestScore >= 6 ? bestMatch : null;
+  }
+
+  function mountInSystemSettings() {
+    injectStyle25();
+
+    // ลบของเก่าจาก 24.7 ถ้าไปค้างอยู่ข้างนอก
+    const oldCard = document.getElementById(LEGACY_CARD_ID);
+    if (oldCard && oldCard.parentElement) {
+      oldCard.parentElement.removeChild(oldCard);
+    }
+
+    const settingsBox = findSystemSettingsContainer();
+    if (!settingsBox) return;
+
+    let card = document.getElementById(CARD_ID);
+    if (!card) {
+      card = document.createElement('div');
+      card.id = CARD_ID;
+      card.innerHTML =
+        '<label class="lf-25-label" for="lfPartnerNameSystemInput25">ชื่อพาร์ทเนอร์ (Partner Name)</label>' +
+        '<input id="lfPartnerNameSystemInput25" class="lf-25-input" type="text" maxlength="24" placeholder="เช่น ชัชชาติ หรือเว้นว่างเพื่อใช้ RPG PARTNER">' +
+        '<span class="lf-25-hint">จะแสดงแทนคำว่า RPG PARTNER บนกล่องตัวละครคู่ใจ และใช้เรียกในคำพูดอัตโนมัติ</span>';
+
+      const inp = card.querySelector('input');
+      inp.addEventListener('change', function() {
+        applyPartnerName(inp.value, true);
+      });
+      inp.addEventListener('keydown', function(ev) {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          applyPartnerName(inp.value, true);
+        }
+      });
+    }
+
+    // พยายามแทรกไว้เหนือปุ่ม "บันทึกการตั้งค่า" ในหน้าตั้งค่าระบบ
+    const saveBtn = Array.from(settingsBox.querySelectorAll('button')).find(function(b) {
+      return /บันทึกการตั้งค่า/i.test((b.innerText || '').trim());
+    });
+
+    if (saveBtn && saveBtn.parentElement) {
+      if (card.nextElementSibling !== saveBtn && card.parentElement !== saveBtn.parentElement) {
+        saveBtn.parentElement.insertBefore(card, saveBtn);
+      } else if (card.parentElement !== saveBtn.parentElement) {
+        saveBtn.parentElement.insertBefore(card, saveBtn);
+      }
+    } else if (card.parentElement !== settingsBox) {
+      settingsBox.appendChild(card);
+    }
+
+    syncInputField();
+  }
+
+  function syncInputField() {
+    const inp = document.getElementById('lfPartnerNameSystemInput25');
+    if (inp && document.activeElement !== inp) {
+      inp.value = readPartnerName();
+    }
+  }
+
+  // ผูกให้ตอนกดปุ่ม "บันทึกการตั้งค่า" ในหน้าตั้งค่าระบบ เซฟชื่อพาร์ทเนอร์ไปด้วยอัตโนมัติ
+  document.addEventListener('click', function(ev) {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('button') : null;
+    if (btn && /บันทึกการตั้งค่า/i.test((btn.innerText || '').trim())) {
+      const inp = document.getElementById('lfPartnerNameSystemInput25');
+      if (inp) {
+        applyPartnerName(inp.value, true);
+      }
+    }
+    setTimeout(mountInSystemSettings, 120);
+  }, true);
+
+  const _prevRender25 = window.renderRpgCompanionBox;
+  window.renderRpgCompanionBox = function() {
+    const res = typeof _prevRender25 === 'function' ? _prevRender25.apply(this, arguments) : undefined;
+    try { updateCompanionHeaderName(); } catch (e) {}
+    return res;
+  };
+
+  if (typeof MutationObserver !== 'undefined' && document.body) {
+    const obs = new MutationObserver(function() {
+      mountInSystemSettings();
+      updateCompanionHeaderName();
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+  }
+
+  setInterval(function() {
+    mountInSystemSettings();
+    updateCompanionHeaderName();
+  }, 1500);
+
+  setTimeout(function() {
+    mountInSystemSettings();
+    updateCompanionHeaderName();
+  }, 500);
+})();
