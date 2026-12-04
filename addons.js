@@ -20864,3 +20864,466 @@ window.addEventListener('submit', function(e) {
     }
   };
 })();
+/* === 49. DYNAMIC LISTMODELS AUTO-DISCOVERY & OMNI-AI CHAT === */
+(function initPart49DynamicListModelsOmniChat() {
+  var FB_CONFIG_URL = [
+    'https:/',
+    'lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app',
+    'systemConfig',
+    'geminiApiKey.json'
+  ].join('/');
+
+  var GEMINI_API_BASE = [
+    'https:/',
+    'generativelanguage.googleapis.com',
+    'v1beta'
+  ].join('/');
+
+  var FALLBACK_MODELS = [
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash',
+    'gemini-flash-lite-latest',
+    'gemini-flash-latest'
+  ];
+
+  var _cachedApiKey = '';
+  var _cachedModels = null;
+  var _chatHistory = [];
+
+  function isEnMode() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser && currentUser.settings && currentUser.settings.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function safeToday() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    var d = new Date();
+    var yyyy = d.getFullYear();
+    var mm = String(d.getMonth() + 1).padStart(2, '0');
+    var dd = String(d.getDate()).padStart(2, '0');
+    return yyyy + '-' + mm + '-' + dd;
+  }
+
+  function safeMinsToTime(m) {
+    if (typeof window.minsToTime === 'function') return window.minsToTime(m);
+    var hh = String(Math.floor(m / 60)).padStart(2, '0');
+    var mm = String(m % 60).padStart(2, '0');
+    return hh + ':' + mm;
+  }
+
+  function safeTimeToMins(t) {
+    if (typeof window.timeToMins === 'function') return window.timeToMins(t);
+    var parts = String(t || '0:0').split(':').map(Number);
+    return (parts[0] || 0) * 60 + (parts[1] || 0);
+  }
+
+  async function resolveGeminiApiKey() {
+    var localKey = (typeof currentUser !== 'undefined' && currentUser && currentUser.settings && currentUser.settings.apiKey)
+      ? String(currentUser.settings.apiKey).trim()
+      : '';
+    if (localKey) {
+      if (_cachedApiKey !== localKey) {
+        _cachedApiKey = localKey;
+        _cachedModels = null;
+      }
+      return localKey;
+    }
+
+    try {
+      var res = await fetch(FB_CONFIG_URL);
+      if (res.ok) {
+        var raw = await res.json();
+        var fbKey = '';
+        if (typeof raw === 'string') fbKey = raw.trim();
+        else if (raw && typeof raw === 'object') {
+          fbKey = String(raw.key || raw.apiKey || raw.value || '').trim();
+        }
+        if (fbKey) {
+          if (_cachedApiKey !== fbKey) {
+            _cachedApiKey = fbKey;
+            _cachedModels = null;
+          }
+          return fbKey;
+        }
+      }
+    } catch (e) {}
+
+    return _cachedApiKey || '';
+  }
+
+  function scoreModelPriority(name) {
+    var lower = String(name || '').toLowerCase();
+    var verMatch = lower.match(/gemini-(\d+(?:\.\d+)?)/);
+    var ver = verMatch ? parseFloat(verMatch[1]) : 0;
+    var score = ver * 100;
+
+    if (lower.indexOf('flash-lite') !== -1) score += 30;
+    else if (lower.indexOf('flash') !== -1) score += 20;
+    else if (lower.indexOf('pro') !== -1) score += 10;
+
+    if (lower.indexOf('latest') !== -1) score += 15;
+    if (lower.indexOf('exp') !== -1 || lower.indexOf('preview') !== -1) score -= 5;
+    return score;
+  }
+
+  async function discoverAvailableGeminiModels(apiKey) {
+    if (Array.isArray(_cachedModels) && _cachedModels.length > 0) {
+      return _cachedModels;
+    }
+
+    var discovered = [];
+    try {
+      var listUrl = [GEMINI_API_BASE, 'models'].join('/') + '?key=' + encodeURIComponent(apiKey);
+      // ยิง GET แบบไม่ใส่ Custom Header เพื่อป้องกัน CORS Preflight บน iOS Safari / Android
+      var res = await fetch(listUrl);
+      if (res.ok) {
+        var data = await res.json();
+        var modelsList = Array.isArray(data && data.models) ? data.models : [];
+        for (var i = 0; i < modelsList.length; i++) {
+          var m = modelsList[i];
+          if (!m || !m.name) continue;
+          var methods = Array.isArray(m.supportedGenerationMethods) ? m.supportedGenerationMethods : [];
+          if (methods.indexOf('generateContent') === -1) continue;
+
+          var cleanName = String(m.name).replace(/^models\//, '').trim();
+          var lower = cleanName.toLowerCase();
+          if (lower.indexOf('gemini') === -1) continue;
+          if (
+            lower.indexOf('embedding') !== -1 ||
+            lower.indexOf('imagen') !== -1 ||
+            lower.indexOf('veo') !== -1 ||
+            lower.indexOf('tts') !== -1 ||
+            lower.indexOf('aqa') !== -1
+          ) {
+            continue;
+          }
+          discovered.push(cleanName);
+        }
+      }
+    } catch (e) {}
+
+    discovered.sort(function(a, b) {
+      return scoreModelPriority(b) - scoreModelPriority(a);
+    });
+
+    var combined = [];
+    var seen = {};
+    var pool = discovered.concat(FALLBACK_MODELS);
+    for (var j = 0; j < pool.length; j++) {
+      var id = pool[j];
+      if (id && !seen[id]) {
+        seen[id] = true;
+        combined.push(id);
+      }
+    }
+
+    _cachedModels = combined;
+    return combined;
+  }
+
+  function buildOmniUserContext() {
+    if (typeof currentUser === 'undefined' || !currentUser) {
+      return 'ผู้ใช้: Guest (ยังไม่ได้เข้าสู่ระบบ)';
+    }
+
+    var u = currentUser;
+    var today = safeToday();
+    var dayNames = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+    var items = Array.isArray(u.items) ? u.items : [];
+
+    var pts = Number(u.points) || 0;
+    var hp = u.hp !== undefined ? u.hp : 100;
+    var lv = u.rpgLevel || (Math.max(1, Math.floor(pts / 20) + 1));
+    var exp = u.rpgExp !== undefined ? u.rpgExp : pts;
+    var streak = u.streak || u.loginStreak || 0;
+    var partnerName = (u.bioData && u.bioData.partnerName) || u.partnerName || 'คู่ใจสายวินัย';
+
+    var examText = 'ยังไม่ตั้งวันสอบ';
+    if (u.exam && u.exam.name && u.exam.date) {
+      examText = u.exam.name + ' (วันที่ ' + u.exam.date + ')';
+    }
+
+    var classLines = [];
+    var makeupLines = [];
+    var pendingLines = [];
+
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it) continue;
+      if (it.type === 'class') {
+        var dName = dayNames[Number(it.day)] || '';
+        var roomStr = it.room ? ' ห้อง ' + it.room : '';
+        var secStr = it.sec ? ' Sec ' + it.sec : '';
+        var maxA = Number(it.maxAbs) || 0;
+        var usedA = Number(it.absentCount) || 0;
+        var remA = Math.max(0, maxA - usedA);
+        classLines.push(
+          (it.code ? '[' + it.code + '] ' : '') +
+          it.name + ' (วัน' + dName + ' ' + it.start + '-' + it.end + roomStr + secStr +
+          ' | เหลือโควตาขาด ' + remA + '/' + maxA + ' ครั้ง)'
+        );
+      } else if (it.type === 'makeup') {
+        if (!it.done) {
+          makeupLines.push(
+            it.name + ' (' + (it.date || '') + ' ' + it.start + '-' + it.end +
+            (it.room ? ' ห้อง ' + it.room : '') + ')'
+          );
+        }
+      } else if (!it.done) {
+        pendingLines.push(
+          '[' + (it.type || 'task') + '] ' + it.name +
+          ' (' + (it.date || 'วันนี้') + ' ' + (it.start || '') + '-' + (it.end || '') + ')'
+        );
+      }
+    }
+
+    var freeTodayText = 'ไม่ทราบ';
+    if (typeof window.getFreeSlotsForDate === 'function') {
+      try {
+        var slots = window.getFreeSlotsForDate(today) || [];
+        freeTodayText = slots.length
+          ? slots.map(function(s) { return safeMinsToTime(s[0]) + '-' + safeMinsToTime(s[1]); }).join(', ')
+          : 'ไม่มีเวลาว่างเหลือแล้ว';
+      } catch (e) {}
+    }
+
+    var questText = 'ไม่มีข้อมูลเควส';
+    if (u.dailyQuest) {
+      var dq = u.dailyQuest;
+      questText = (dq.thTitle || dq.enTitle || 'เควสประจำวัน') +
+        ' [' + (dq.tier || 'normal') + ' | สถานะ: ' + (dq.status || 'pending') + ']';
+    }
+
+    var invText = 'Skip Pass: ' + ((u.inv && u.inv.skip) || 0) + ', Freeze: ' + ((u.inv && u.inv.freeze) || 0);
+    if (u.pvpArsenal && typeof u.pvpArsenal === 'object') {
+      var pvpKeys = Object.keys(u.pvpArsenal).filter(function(k) { return Number(u.pvpArsenal[k]) > 0; });
+      if (pvpKeys.length > 0) {
+        invText += ' | คลัง PvP: ' + pvpKeys.map(function(k) { return k + ' x' + u.pvpArsenal[k]; }).join(', ');
+      }
+    }
+
+    return [
+      'วันที่ปัจจุบัน: ' + today,
+      'ชื่อผู้ใช้: ' + (u.name || u.id || 'นักศึกษา'),
+      'สถานะ RPG: Lv.' + lv + ' | EXP: ' + exp + ' | แต้มสะสม: ' + pts + ' pts | HP: ' + hp + '% | สตรีค: ' + streak + ' วัน',
+      'พาร์ทเนอร์: ' + partnerName,
+      'วันสอบถัดไป: ' + examText,
+      'ตารางวิชาเรียน: ' + (classLines.length ? classLines.join(' ; ') : 'ไม่มี'),
+      'คาบเรียนชดเชยค้าง: ' + (makeupLines.length ? makeupLines.join(' ; ') : 'ไม่มี'),
+      'งานค้าง/อ่านหนังสือ/ออกกำลังกาย: ' + (pendingLines.length ? pendingLines.join(' ; ') : 'ไม่มี'),
+      'เวลาว่างวันนี้: ' + freeTodayText,
+      'เควสประจำวัน: ' + questText,
+      'คลังไอเทม & PvP: ' + invText
+    ].join('\n');
+  }
+
+  function buildSystemInstructionText(enMode) {
+    var ctx = buildOmniUserContext();
+    if (enMode) {
+      return [
+        'You are LifeFlow Omni-AI: a witty, warm, supportive best friend and smart personal study tutor.',
+        'You have complete real-time access to the user’s app status below so you can answer any question about their schedule, attendance quota, grades, quests, PvP arsenal, or casual life topics:',
+        '--- USER APP DATA ---',
+        ctx,
+        '---------------------',
+        'RULES:',
+        '1. Chat naturally like a close friend! Do NOT force or push study schedules if the user is just saying hi, venting, joking, or chatting casually.',
+        '2. Only suggest a specific study/work time block in exact HH:MM-HH:MM format (e.g., 19:30-21:00) when the user asks to plan time, study, or clear tasks, using their actual free slots.',
+        '3. Keep replies concise, helpful, and natural.'
+      ].join('\n');
+    }
+
+    return [
+      'คุณคือ LifeFlow Omni-AI เพื่อนสนิทสายลุยและติวเตอร์ส่วนตัวที่ฉลาด คุยสนุก เป็นกันเอง และรู้ข้อมูลในแอป LifeFlow ของผู้ใช้ครบทุกอย่าง',
+      'ข้อมูลสถานะปัจจุบันของผู้ใช้:',
+      '--- ข้อมูลในแอป ---',
+      ctx,
+      '------------------',
+      'กติกาการตอบ:',
+      '1. คุยเล่น ปรึกษาปัญหาชีวิต การเรียน บัญชี/ภาษี หรือถามสถานะในแอปได้ทุกเรื่อง ตอบเป็นธรรมชาติเหมือนเพื่อนสนิทหรือติวเตอร์ใจดี',
+      '2. ห้ามยัดเยียดตารางเวลาหรือสั่งให้อ่านหนังสือ หากผู้ใช้แค่ทักทาย ชวนคุยเล่น หรือระบายความเครียด',
+      '3. เฉพาะเมื่อผู้ใช้ขอให้ช่วยจัดเวลา อ่านหนังสือ หรือวางแผนเคลียร์งานเท่านั้น ให้แนะนำช่วงเวลาว่างจริงเป็นรูปแบบ HH:MM-HH:MM (เช่น 19:30-21:00) เพื่อให้ระบบสร้างปุ่มลงตารางให้อัตโนมัติ',
+      '4. ตอบกระชับ ชัดเจน อ่านง่าย'
+    ].join('\n');
+  }
+
+  function appendChatBubble(box, className, text, id) {
+    var div = document.createElement('div');
+    div.className = className;
+    if (id) div.id = id;
+    div.textContent = text;
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+    return div;
+  }
+
+  window.sendChat = async function(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+
+    var input = document.getElementById('chatInput');
+    var box = document.getElementById('chatMsgs');
+    if (!input || !box) return;
+
+    var q = String(input.value || '').trim();
+    if (!q) return;
+    input.value = '';
+
+    var enMode = isEnMode();
+    appendChatBubble(box, 'msg-user', q);
+
+    var apiKey = await resolveGeminiApiKey();
+    if (!apiKey) {
+      appendChatBubble(
+        box,
+        'msg-ai',
+        enMode
+          ? 'API Key not found in Settings or Firebase (/systemConfig/geminiApiKey). Please add your Gemini API Key first.'
+          : 'ไม่พบ API Key ทั้งในหน้าตั้งค่าและระบบกลาง Firebase กรุณาใส่ Gemini API Key ก่อนใช้งานครับ'
+      );
+      return;
+    }
+
+    var msgId = 'ai_p49_' + Date.now();
+    var aiBubble = appendChatBubble(
+      box,
+      'msg-ai',
+      enMode ? 'Thinking...' : 'กำลังคิด...',
+      msgId
+    );
+
+    _chatHistory.push({
+      role: 'user',
+      parts: [{ text: q }]
+    });
+    if (_chatHistory.length > 12) {
+      _chatHistory = _chatHistory.slice(_chatHistory.length - 12);
+    }
+
+    try {
+      var candidateModels = await discoverAvailableGeminiModels(apiKey);
+      var sysText = buildSystemInstructionText(enMode);
+      var ans = '';
+      var lastErrorMsg = '';
+
+      for (var i = 0; i < candidateModels.length; i++) {
+        var modelId = candidateModels[i];
+        var postUrl = [GEMINI_API_BASE, 'models', encodeURIComponent(modelId) + ':generateContent'].join('/') +
+          '?key=' + encodeURIComponent(apiKey);
+
+        try {
+          var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          var timer = controller ? setTimeout(function() { controller.abort(); }, 15000) : null;
+
+          var res = await fetch(postUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: {
+                parts: [{ text: sysText }]
+              },
+              contents: _chatHistory,
+              generationConfig: {
+                temperature: 0.75,
+                maxOutputTokens: 900
+              }
+            }),
+            signal: controller ? controller.signal : undefined
+          });
+
+          if (timer) clearTimeout(timer);
+
+          var data = await res.json().catch(function() { return {}; });
+          if (res.ok && data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts) {
+            var parts = data.candidates[0].content.parts;
+            var collected = '';
+            for (var p = 0; p < parts.length; p++) {
+              if (parts[p] && parts[p].text) collected += parts[p].text;
+            }
+            if (collected.trim()) {
+              ans = collected.trim();
+              break;
+            }
+          }
+
+          var errDetail = (data && data.error && data.error.message) ? data.error.message : ('HTTP ' + res.status);
+          lastErrorMsg = '[' + modelId + '] ' + errDetail;
+
+          // หากติด Error เรื่องโมเดลหมดอายุ / ไม่รองรับ / โควตาเต็ม ให้วนลองโมเดลถัดไปทันที
+          if (res.status === 404 || res.status === 400 || res.status === 429 || res.status === 503) {
+            continue;
+          }
+        } catch (fetchErr) {
+          lastErrorMsg = '[' + modelId + '] ' + (fetchErr && fetchErr.message ? fetchErr.message : 'Network error');
+          continue;
+        }
+      }
+
+      if (!ans) {
+        _cachedModels = null;
+        _chatHistory.pop();
+        aiBubble.textContent = (enMode ? 'AI Error: ' : 'ไม่สามารถเชื่อมต่อ AI ได้: ') + (lastErrorMsg || 'Unknown error');
+        box.scrollTop = box.scrollHeight;
+        return;
+      }
+
+      _chatHistory.push({
+        role: 'model',
+        parts: [{ text: ans }]
+      });
+      if (_chatHistory.length > 12) {
+        _chatHistory = _chatHistory.slice(_chatHistory.length - 12);
+      }
+
+      aiBubble.textContent = ans;
+
+      // แสดงปุ่ม "+ ลงตารางอ่านหนังสือวันนี้ (HH:MM-HH:MM)" เฉพาะเมื่อ AI แนะนำช่วงเวลาจริง
+      var timeMatch = ans.match(/\b([01]?\d|2[0-3]):([0-5]\d)\s*-\s*([01]?\d|2[0-3]):([0-5]\d)\b/);
+      if (timeMatch) {
+        var st = String(timeMatch[1]).padStart(2, '0') + ':' + timeMatch[2];
+        var en = String(timeMatch[3]).padStart(2, '0') + ':' + timeMatch[4];
+        var diffMins = safeTimeToMins(en) - safeTimeToMins(st);
+
+        if (diffMins > 0) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-primary btn-sm';
+          btn.style.cssText = 'display:block; margin-top:8px;';
+          btn.textContent = enMode
+            ? '+ Add Study Slot Today (' + st + '-' + en + ')'
+            : '+ ลงตารางอ่านหนังสือวันนี้ (' + st + '-' + en + ')';
+
+          btn.onclick = function() {
+            if (typeof currentUser === 'undefined' || !currentUser) return;
+            if (!Array.isArray(currentUser.items)) currentUser.items = [];
+            var hrs = Math.max(0.5, Number((diffMins / 60).toFixed(1)));
+            currentUser.items.push({
+              id: 'ai_' + Date.now(),
+              type: 'reading',
+              name: enMode ? 'Study Session (AI Suggested)' : 'อ่านหนังสือ (AI จัดให้)',
+              date: safeToday(),
+              start: st,
+              end: en,
+              hours: hrs,
+              done: false
+            });
+            if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+            if (typeof window.renderAll === 'function') window.renderAll();
+            btn.textContent = enMode ? '✓ Added to Schedule' : '✓ ลงตารางเรียบร้อย';
+            btn.disabled = true;
+          };
+          aiBubble.appendChild(btn);
+        }
+      }
+    } catch (err) {
+      _chatHistory.pop();
+      aiBubble.textContent = (enMode ? 'Network Error: ' : 'เครือข่ายขัดข้อง: ') + (err && err.message ? err.message : '');
+    }
+
+    box.scrollTop = box.scrollHeight;
+  };
+})();
