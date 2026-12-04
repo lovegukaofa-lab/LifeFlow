@@ -17365,3 +17365,522 @@ window.addEventListener('submit', function(e) {
     box.scrollTop = box.scrollHeight;
   };
 })();
+/* === 42. BULLETPROOF AI CHAT (SINGLE-AUTH, 8S TIMEOUT & SMART LOCAL FALLBACK) === */
+(function initBulletproofAiChat42() {
+  // 4. ล้าง Cache เก่าของเบราว์เซอร์แบบเงียบๆ ตอนโหลดสคริปต์ (iOS Safari / Windows / Android)
+  (function clearOldCachesSilently42() {
+    try {
+      if (typeof window !== 'undefined' && 'caches' in window && window.caches && typeof window.caches.keys === 'function') {
+        window.caches.keys().then(function(keys) {
+          if (Array.isArray(keys)) {
+            keys.forEach(function(k) {
+              window.caches.delete(k).catch(function() {});
+            });
+          }
+        }).catch(function() {});
+      }
+    } catch (e) {}
+  })();
+
+  // 1. ประกอบ URL ด้วยการต่อสตริง + และ .join('/') เท่านั้น (ห้ามใช้ ${...} เด็ดขาด)
+  var FB_KEY_URL_42 = [
+    'https:/',
+    'lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app',
+    'systemConfig',
+    'geminiApiKey.json'
+  ].join('/');
+
+  var GEMINI_BASE_URL_42 = [
+    'https:/',
+    'generativelanguage.googleapis.com',
+    'v1beta',
+    'models'
+  ].join('/');
+
+  var GEMINI_MODELS_42 = [
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+    'gemini-flash-latest'
+  ];
+
+  var _cachedCentralGeminiKey42 = '';
+
+  function getTodayStr42() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    var now = new Date();
+    var yyyy = String(now.getFullYear());
+    var mm = String(now.getMonth() + 1).padStart(2, '0');
+    var dd = String(now.getDate()).padStart(2, '0');
+    return yyyy + '-' + mm + '-' + dd;
+  }
+
+  function timeToMins42(t) {
+    if (typeof window.timeToMins === 'function') return window.timeToMins(t);
+    var p = String(t || '0:0').split(':');
+    return (parseInt(p[0], 10) || 0) * 60 + (parseInt(p[1], 10) || 0);
+  }
+
+  function minsToTime42(m) {
+    if (typeof window.minsToTime === 'function') return window.minsToTime(m);
+    var total = Math.max(0, Math.min(23 * 60 + 59, Math.round(Number(m) || 0)));
+    var hh = String(Math.floor(total / 60)).padStart(2, '0');
+    var mm = String(total % 60).padStart(2, '0');
+    return hh + ':' + mm;
+  }
+
+  function isEn42() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser && currentUser.settings && currentUser.settings.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  // 2. fetch พร้อม AbortController Timeout (รองรับ Safari รุ่นเก่าและมือถือ)
+  function fetchWithTimeout42(url, options, timeoutMs) {
+    var opts = options ? Object.assign({}, options) : {};
+    if (typeof AbortController === 'undefined') {
+      return new Promise(function(resolve, reject) {
+        var timer = setTimeout(function() {
+          reject(new Error('Request timeout'));
+        }, timeoutMs);
+        fetch(url, opts).then(function(res) {
+          clearTimeout(timer);
+          resolve(res);
+        }).catch(function(err) {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+    }
+
+    var controller = new AbortController();
+    opts.signal = controller.signal;
+    var timerId = setTimeout(function() {
+      try { controller.abort(); } catch (e) {}
+    }, timeoutMs);
+
+    return fetch(url, opts).then(function(res) {
+      clearTimeout(timerId);
+      return res;
+    }).catch(function(err) {
+      clearTimeout(timerId);
+      throw err;
+    });
+  }
+
+  // ดึงคีย์จากในเครื่องก่อน หากไม่มีให้ดึงคีย์กลางจาก Firebase (Timeout 5 วินาที)
+  async function resolveApiKey42() {
+    var localKey = (typeof currentUser !== 'undefined' && currentUser && currentUser.settings && currentUser.settings.apiKey)
+      ? String(currentUser.settings.apiKey).trim()
+      : '';
+    if (localKey) return localKey;
+    if (_cachedCentralGeminiKey42) return _cachedCentralGeminiKey42;
+
+    try {
+      var res = await fetchWithTimeout42(FB_KEY_URL_42, { method: 'GET' }, 5000);
+      if (!res || !res.ok) return '';
+      var data = await res.json();
+      var keyStr = '';
+      if (typeof data === 'string') {
+        keyStr = data.trim();
+      } else if (data && typeof data === 'object') {
+        keyStr = String(data.key || data.apiKey || data.value || '').trim();
+      }
+      if (keyStr) {
+        _cachedCentralGeminiKey42 = keyStr;
+      }
+      return keyStr;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  // คำนวณช่วงเวลาว่างวันนี้และหาช่วงอ่านหนังสือแนะนำ 1 ชั่วโมง (HH:MM-HH:MM)
+  function analyzeScheduleData42() {
+    var today = getTodayStr42();
+    var dow = new Date().getDay();
+    var items = (typeof currentUser !== 'undefined' && currentUser && Array.isArray(currentUser.items))
+      ? currentUser.items
+      : [];
+
+    var todayClasses = items.filter(function(i) {
+      return i && i.type === 'class' && Number(i.day) === dow;
+    }).sort(function(a, b) {
+      return timeToMins42(a.start) - timeToMins42(b.start);
+    });
+
+    var todayMakeups = items.filter(function(i) {
+      return i && i.type === 'makeup' && i.date === today;
+    }).sort(function(a, b) {
+      return timeToMins42(a.start) - timeToMins42(b.start);
+    });
+
+    var pendingTasks = items.filter(function(i) {
+      if (!i || i.type === 'class' || i.type === 'makeup') return false;
+      return !i.done;
+    });
+
+    // หาช่วงเวลาว่าง (08:00 - 22:00)
+    var freeSlots = [];
+    if (typeof window.getFreeSlotsForDate === 'function') {
+      try {
+        var rawSlots = window.getFreeSlotsForDate(today);
+        if (Array.isArray(rawSlots)) {
+          freeSlots = rawSlots.map(function(pair) {
+            return [Number(pair[0]), Number(pair[1])];
+          });
+        }
+      } catch (e) {}
+    }
+
+    if (!freeSlots.length) {
+      var busy = [];
+      todayClasses.forEach(function(c) {
+        busy.push([timeToMins42(c.start), timeToMins42(c.end)]);
+      });
+      todayMakeups.forEach(function(m) {
+        busy.push([timeToMins42(m.start), timeToMins42(m.end)]);
+      });
+      items.forEach(function(it) {
+        if (it && it.type !== 'class' && it.type !== 'makeup' && it.date === today && it.start && it.end) {
+          busy.push([timeToMins42(it.start), timeToMins42(it.end)]);
+        }
+      });
+
+      busy.sort(function(a, b) { return a[0] - b[0]; });
+      var merged = [];
+      busy.forEach(function(b) {
+        if (b[1] <= b[0]) return;
+        if (!merged.length || b[0] > merged[merged.length - 1][1]) {
+          merged.push([b[0], b[1]]);
+        } else {
+          merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], b[1]);
+        }
+      });
+
+      var cursor = 8 * 60;
+      var dayEnd = 22 * 60;
+      merged.forEach(function(b) {
+        if (b[0] > cursor) {
+          freeSlots.push([cursor, Math.min(dayEnd, b[0])]);
+        }
+        cursor = Math.max(cursor, b[1]);
+      });
+      if (cursor < dayEnd) {
+        freeSlots.push([cursor, dayEnd]);
+      }
+    }
+
+    // แนะนำช่วงเวลาอ่านหนังสือ 1 ชั่วโมง (เลือกช่วงว่างที่ยังไม่ผ่านไปก่อน ถ้าไม่มีให้เลือกช่วงว่างแรกที่ยาว >= 60 นาที)
+    var now = new Date();
+    var nowMins = now.getHours() * 60 + now.getMinutes();
+    var recommendedSlot = '';
+
+    for (var i = 0; i < freeSlots.length; i++) {
+      var s = freeSlots[i][0];
+      var e = freeSlots[i][1];
+      var effectiveStart = Math.max(s, Math.ceil(nowMins / 15) * 15);
+      if (e - effectiveStart >= 60) {
+        recommendedSlot = minsToTime42(effectiveStart) + '-' + minsToTime42(effectiveStart + 60);
+        break;
+      }
+    }
+
+    if (!recommendedSlot) {
+      for (var j = 0; j < freeSlots.length; j++) {
+        if (freeSlots[j][1] - freeSlots[j][0] >= 60) {
+          recommendedSlot = minsToTime42(freeSlots[j][0]) + '-' + minsToTime42(freeSlots[j][0] + 60);
+          break;
+        }
+      }
+    }
+
+    if (!recommendedSlot) {
+      recommendedSlot = '20:00-21:00';
+    }
+
+    return {
+      today: today,
+      todayClasses: todayClasses,
+      todayMakeups: todayMakeups,
+      pendingTasks: pendingTasks,
+      freeSlots: freeSlots,
+      recommendedSlot: recommendedSlot
+    };
+  }
+
+  // 3. ระบบวิเคราะห์ตารางในเครื่องอัตโนมัติ (Smart Local Fallback - ไม่แสดง Error)
+  function buildSmartLocalFallbackText42(summary) {
+    var en = isEn42();
+    var classLines = summary.todayClasses.length
+      ? summary.todayClasses.map(function(c) {
+          var roomTxt = c.room ? (' [' + c.room + ']') : '';
+          return '- ' + c.name + roomTxt + ' (' + c.start + '-' + c.end + ')';
+        }).join('\n')
+      : (en ? '- None' : '- ไม่มีวิชาเรียนวันนี้');
+
+    var makeupLines = summary.todayMakeups.length
+      ? summary.todayMakeups.map(function(m) {
+          return '- ' + m.name + ' (' + m.start + '-' + m.end + ')';
+        }).join('\n')
+      : (en ? '- None' : '- ไม่มีคาบเรียนชดเชยวันนี้');
+
+    var pendingLines = summary.pendingTasks.length
+      ? summary.pendingTasks.slice(0, 6).map(function(t) {
+          var when = t.date ? (t.date + (t.start ? ' ' + t.start + '-' + t.end : '')) : (en ? 'Pending' : 'ค้างทำ');
+          return '- ' + t.name + ' (' + when + ')';
+        }).join('\n')
+      : (en ? '- None' : '- ไม่มีงานค้าง/ภารกิจ');
+
+    var freeText = summary.freeSlots.length
+      ? summary.freeSlots.map(function(sl) {
+          return minsToTime42(sl[0]) + '-' + minsToTime42(sl[1]);
+        }).join(', ')
+      : (en ? 'Full schedule today' : 'ไม่มีช่วงเวลาว่าง');
+
+    if (en) {
+      return [
+        '📋 Today\'s Schedule Summary (' + summary.today + ')',
+        '',
+        '1. Today\'s Classes:',
+        classLines,
+        '',
+        '2. Today\'s Make-up Classes:',
+        makeupLines,
+        '',
+        '3. Pending Tasks / Quests:',
+        pendingLines,
+        '',
+        '4. Free Slots Today: ' + freeText,
+        '💡 Recommended 1-hr Study Slot: ' + summary.recommendedSlot
+      ].join('\n');
+    }
+
+    return [
+      '📋 สรุปตารางและภารกิจวันนี้ (' + summary.today + ')',
+      '',
+      '1. วิชาเรียนวันนี้:',
+      classLines,
+      '',
+      '2. คาบเรียนชดเชยวันนี้:',
+      makeupLines,
+      '',
+      '3. งานค้าง/ภารกิจ:',
+      pendingLines,
+      '',
+      '4. ช่วงเวลาว่างวันนี้: ' + freeText,
+      '💡 แนะนำช่วงเวลาอ่านหนังสือ 1 ชั่วโมง: ' + summary.recommendedSlot
+    ].join('\n');
+  }
+
+  // สร้างปุ่ม "+ ลงตารางอ่านหนังสือวันนี้ (HH:MM-HH:MM)" ใต้ข้อความตอบกลับ
+  function attachAddStudyButton42(containerEl, answerText, fallbackSlot) {
+    if (!containerEl) return;
+    var match = String(answerText || '').match(/(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})/);
+    var slotStr = match ? (match[1] + '-' + match[2]) : fallbackSlot;
+    if (!slotStr) return;
+
+    var parts = slotStr.split('-');
+    var st = parts[0];
+    var en = parts[1];
+    if (!st || !en) return;
+
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary btn-sm';
+    btn.style.cssText = 'display:block;margin-top:8px;';
+    btn.textContent = isEn42()
+      ? ('+ Add Today\'s Study (' + st + '-' + en + ')')
+      : ('+ ลงตารางอ่านหนังสือวันนี้ (' + st + '-' + en + ')');
+
+    btn.onclick = function() {
+      if (typeof currentUser === 'undefined' || !currentUser) return;
+      if (!Array.isArray(currentUser.items)) currentUser.items = [];
+      var diffMins = timeToMins42(en) - timeToMins42(st);
+      var hrs = Math.max(0.5, Number(((diffMins > 0 ? diffMins : 60) / 60).toFixed(1)));
+      currentUser.items.push({
+        id: 'ai_' + Date.now(),
+        type: 'reading',
+        name: isEn42() ? 'Study Session (AI Suggested)' : 'อ่านหนังสือ (AI จัดให้)',
+        date: getTodayStr42(),
+        start: st,
+        end: en,
+        hours: hrs,
+        done: false
+      });
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      if (typeof window.renderAll === 'function') window.renderAll();
+      btn.textContent = isEn42() ? '✓ Added to Schedule' : '✓ ลงตารางเรียบร้อย';
+      btn.disabled = true;
+    };
+
+    containerEl.appendChild(btn);
+  }
+
+  // ยิง POST ไปที่ Gemini REST API (ส่งคีย์ผ่าน ?key= เพียงทางเดียว ห้ามใส่ Header x-goog-api-key ซ้ำซ้อน)
+  async function callGeminiSingleAuth42(apiKey, fullPrompt) {
+    var encodedKey = encodeURIComponent(apiKey);
+    var bodyPayload = JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: fullPrompt }]
+        }
+      ]
+    });
+
+    for (var i = 0; i < GEMINI_MODELS_42.length; i++) {
+      var model = GEMINI_MODELS_42[i];
+      var endpointUrl = GEMINI_BASE_URL_42 + '/' + model + ':generateContent?key=' + encodedKey;
+      try {
+        var res = await fetchWithTimeout42(
+          endpointUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: bodyPayload
+          },
+          8000
+        );
+        if (!res || !res.ok) continue;
+        var data = await res.json();
+        var text = data &&
+          data.candidates &&
+          data.candidates[0] &&
+          data.candidates[0].content &&
+          data.candidates[0].content.parts &&
+          data.candidates[0].content.parts[0] &&
+          data.candidates[0].content.parts[0].text;
+        if (text && String(text).trim()) {
+          return String(text).trim();
+        }
+      } catch (e) {
+        // ลองโมเดลถัดไป หรือสลับไป Smart Local Fallback
+      }
+    }
+    return '';
+  }
+
+  // Override เฉพาะ window.sendChat
+  window.sendChat = async function(e) {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+
+    var input = document.getElementById('chatInput');
+    var box = document.getElementById('chatMsgs');
+    if (!input || !box) return;
+
+    var q = String(input.value || '').trim();
+    if (!q) return;
+    input.value = '';
+
+    var userDiv = document.createElement('div');
+    userDiv.className = 'msg-user';
+    userDiv.textContent = q;
+    box.appendChild(userDiv);
+
+    var msgId = 'ai42_' + Date.now();
+    var aiDiv = document.createElement('div');
+    aiDiv.className = 'msg-ai';
+    aiDiv.id = msgId;
+    aiDiv.textContent = isEn42() ? 'Analyzing schedule...' : 'กำลังวิเคราะห์ตาราง...';
+    box.appendChild(aiDiv);
+    box.scrollTop = box.scrollHeight;
+
+    var summary = analyzeScheduleData42();
+    var finalAnswer = '';
+
+    try {
+      var apiKey = await resolveApiKey42();
+      if (apiKey) {
+        var uName = (typeof currentUser !== 'undefined' && currentUser && currentUser.name) ? currentUser.name : 'Student';
+        var uPts = (typeof currentUser !== 'undefined' && currentUser) ? (currentUser.points || 0) : 0;
+        var uHp = (typeof currentUser !== 'undefined' && currentUser && currentUser.hp !== undefined) ? currentUser.hp : 100;
+        var freeStr = summary.freeSlots.map(function(sl) {
+          return minsToTime42(sl[0]) + '-' + minsToTime42(sl[1]);
+        }).join(', ') || 'ไม่มี';
+        var classStr = summary.todayClasses.map(function(c) {
+          return c.name + ' (' + c.start + '-' + c.end + ')';
+        }).join('; ') || 'ไม่มี';
+        var makeupStr = summary.todayMakeups.map(function(m) {
+          return m.name + ' (' + m.start + '-' + m.end + ')';
+        }).join('; ') || 'ไม่มี';
+        var pendingStr = summary.pendingTasks.map(function(t) {
+          return t.name + ' (' + (t.date || 'ค้างทำ') + ')';
+        }).join('; ') || 'ไม่มี';
+
+        var sysPrompt = [
+          'คุณคือโค้ชวินัยส่วนตัว ตอบกระชับ ตรงประเด็น อ้างอิงข้อมูล:',
+          'ผู้ใช้: ' + uName + ', แต้ม: ' + uPts + ', HP: ' + uHp + '%,',
+          'วิชาเรียนวันนี้: ' + classStr + ',',
+          'เรียนชดเชยวันนี้: ' + makeupStr + ',',
+          'งานค้าง: ' + pendingStr + ',',
+          'เวลาว่างวันนี้: ' + freeStr + '.',
+          'หากแนะนำเวลาอ่านหนังสือหรือทำงาน ให้ระบุช่วงเวลาเป็นรูปแบบ HH:MM-HH:MM เสมอ (แนะนำช่วง ' + summary.recommendedSlot + ')',
+          'คำถาม: ' + q
+        ].join(' ');
+
+        if (apiKey.indexOf('sk-or-') === 0) {
+          var orUrl = ['https:/', 'openrouter.ai', 'api', 'v1', 'chat', 'completions'].join('/');
+          var orRes = await fetchWithTimeout42(
+            orUrl,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ' + apiKey
+              },
+              body: JSON.stringify({
+                model: 'openrouter/free',
+                messages: [{ role: 'user', content: sysPrompt }]
+              })
+            },
+            8000
+          );
+          if (orRes && orRes.ok) {
+            var orData = await orRes.json();
+            finalAnswer = (orData && orData.choices && orData.choices[0] && orData.choices[0].message && orData.choices[0].message.content) || '';
+          }
+        } else if (apiKey.indexOf('gsk_') === 0) {
+          var grqUrl = ['https:/', 'api.groq.com', 'openai', 'v1', 'chat', 'completions'].join('/');
+          var grqRes = await fetchWithTimeout42(
+            grqUrl,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer ' + apiKey
+              },
+              body: JSON.stringify({
+                model: 'llama-3.3-70b-versatile',
+                messages: [{ role: 'user', content: sysPrompt }]
+              })
+            },
+            8000
+          );
+          if (grqRes && grqRes.ok) {
+            var grqData = await grqRes.json();
+            finalAnswer = (grqData && grqData.choices && grqData.choices[0] && grqData.choices[0].message && grqData.choices[0].message.content) || '';
+          }
+        } else {
+          finalAnswer = await callGeminiSingleAuth42(apiKey, sysPrompt);
+        }
+      }
+    } catch (err) {
+      finalAnswer = '';
+    }
+
+    // หากเรียก API ไม่สำเร็จ หมดเวลา หรือยังไม่มีคีย์ ให้สลับใช้ Smart Local Fallback ทันทีโดยไม่แสดง Error
+    if (!finalAnswer || !String(finalAnswer).trim()) {
+      finalAnswer = buildSmartLocalFallbackText42(summary);
+    }
+
+    var targetEl = document.getElementById(msgId) || aiDiv;
+    targetEl.style.whiteSpace = 'pre-line';
+    targetEl.textContent = finalAnswer;
+    attachAddStudyButton42(targetEl, finalAnswer, summary.recommendedSlot);
+    box.scrollTop = box.scrollHeight;
+  };
+})();
