@@ -9664,3 +9664,358 @@ window.addEventListener('submit', function(e) {
     updateCompanionHeaderName();
   }, 500);
 })();
+/* === 26. REAL-TIME COUNTDOWN BADGE FOR TODAY'S LIST (#todayList) === */
+(function initTodayRealTimeCountdownAddon() {
+  const LF_CD_STYLE_ID = 'lfCountdown26Styles';
+  let _lfCdIntervalId = null;
+  let _lfCdObserver = null;
+  let _lfCdSyncTimer = null;
+
+  /* --- 1. ฉีด CSS เฉพาะตัวขึ้นต้นด้วย lfCountdown26 / addonCountdown --- */
+  function injectLfCountdownStyles() {
+    if (document.getElementById(LF_CD_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = LF_CD_STYLE_ID;
+    style.textContent = `
+      @keyframes lfCountdown26Blink {
+        0%, 100% {
+          opacity: 1;
+          box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.45);
+        }
+        50% {
+          opacity: 0.72;
+          box-shadow: 0 0 10px 2px rgba(245, 158, 11, 0.75);
+        }
+      }
+      .lf-today-countdown.lfCountdown26-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        margin-top: 5px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 700;
+        line-height: 1.35;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: 0.2px;
+        border: 1px solid transparent;
+        box-sizing: border-box;
+        max-width: 100%;
+      }
+      /* สถานะ: ก่อนถึงเวลาเริ่ม (> 15 นาที) */
+      .lfCountdown26-state-upcoming {
+        background: rgba(56, 189, 248, 0.14);
+        border-color: rgba(56, 189, 248, 0.55) !important;
+        color: #7dd3fc;
+      }
+      /* สถานะ: เหลือไม่เกิน 15 นาทีก่อนเริ่ม (กระพริบสีส้ม/เหลือง) */
+      .lfCountdown26-state-urgent {
+        background: rgba(245, 158, 11, 0.22);
+        border-color: #f59e0b !important;
+        color: #fde047;
+        animation: lfCountdown26Blink 1.15s ease-in-out infinite;
+      }
+      /* สถานะ: กำลังอยู่ในคาบเรียน / ช่วงเวลาทำรายการ */
+      .lfCountdown26-state-active {
+        background: rgba(16, 185, 129, 0.18);
+        border-color: #10b981 !important;
+        color: #6ee7b7;
+      }
+      /* สถานะ: เลยเวลาสิ้นสุดแล้วและยังไม่เช็กชื่อ */
+      .lfCountdown26-state-overdue {
+        background: rgba(239, 68, 68, 0.22);
+        border-color: #ef4444 !important;
+        color: #fca5a5;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- 2. ตัวช่วยคำนวณเวลา Safari-Safe & แปลงวินาทีเป็น HH:MM:SS / MM:SS --- */
+  function lfCdIsEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function lfCdTodayStr() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function lfCdParseTimeToday(hhmmStr, baseNow) {
+    if (!hhmmStr || typeof hhmmStr !== 'string') return null;
+    const raw = hhmmStr.trim();
+    let hrs = 0;
+    let mins = 0;
+
+    const ampm = raw.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)$/i);
+    if (ampm) {
+      hrs = parseInt(ampm[1], 10);
+      mins = parseInt(ampm[2], 10);
+      const p = ampm[4].toUpperCase();
+      if (p === 'PM' && hrs < 12) hrs += 12;
+      if (p === 'AM' && hrs === 12) hrs = 0;
+    } else {
+      const parts = raw.split(':').map((v) => parseInt(v, 10));
+      if (parts.length < 2 || Number.isNaN(parts[0]) || Number.isNaN(parts[1])) return null;
+      hrs = parts[0];
+      mins = parts[1];
+    }
+
+    return new Date(
+      baseNow.getFullYear(),
+      baseNow.getMonth(),
+      baseNow.getDate(),
+      hrs,
+      mins,
+      0,
+      0
+    );
+  }
+
+  function lfCdFormatHMS(totalSeconds) {
+    const safeSec = Math.max(0, Math.floor(totalSeconds));
+    const h = Math.floor(safeSec / 3600);
+    const m = Math.floor((safeSec % 3600) / 60);
+    const s = safeSec % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  function lfCdFormatMS(totalSeconds) {
+    const safeSec = Math.max(0, Math.floor(totalSeconds));
+    const m = Math.floor(safeSec / 60);
+    const s = safeSec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  /* --- 3. จับคู่ .item-row ใน #todayList กับรายการที่ยังไม่เสร็จ (!isCheckedToday) --- */
+  function syncTodayCountdownBadges() {
+    const listEl = document.getElementById('todayList');
+    if (!listEl || typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) {
+      return;
+    }
+
+    const today = lfCdTodayStr();
+    const dow = new Date().getDay();
+    const todayItems = currentUser.items.filter((i) =>
+      i && (i.type === 'class' ? Number(i.day) === dow : i.date === today)
+    );
+
+    const rows = Array.from(listEl.querySelectorAll('.item-row'));
+    if (!rows.length) return;
+
+    rows.forEach((row, idx) => {
+      // จับคู่รายการจากลำดับที่ renderDashboard สร้างขึ้น หรือสำรองด้วยชื่อและเวลา
+      let item = todayItems[idx] || null;
+      if (item) {
+        const expectedTime = `${item.start} - ${item.end}`;
+        if (!(row.textContent || '').includes(expectedTime)) {
+          item = todayItems.find((cand) => {
+            const titleStr = cand.code ? `[${cand.code}] ${cand.name}` : cand.name;
+            return (row.textContent || '').includes(titleStr) && (row.textContent || '').includes(`${cand.start} - ${cand.end}`);
+          }) || item;
+        }
+      }
+
+      const existingBadge = row.querySelector('.lf-today-countdown');
+      if (!item) {
+        if (existingBadge) existingBadge.remove();
+        return;
+      }
+
+      const isCheckedToday = item.type === 'class'
+        ? item.lastCheckedDate === today
+        : Boolean(item.done);
+
+      // แสดงเฉพาะรายการที่ยังไม่ได้ทำ / ยังไม่เช็กชื่อ (!isCheckedToday)
+      if (isCheckedToday) {
+        if (existingBadge) existingBadge.remove();
+        return;
+      }
+
+      let badge = existingBadge;
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'lf-today-countdown lfCountdown26-badge';
+
+        // แทรกใต้ป้ายสถานะ / ใต้ชื่อรายการในคอลัมน์ข้อมูลด้านซ้ายของ .item-row
+        const infoCol = row.firstElementChild || row;
+        const warnBadge = infoCol.querySelector('.badge-warn, .badge');
+        if (warnBadge) {
+          warnBadge.insertAdjacentElement('afterend', badge);
+        } else {
+          infoCol.appendChild(badge);
+        }
+      }
+
+      badge.dataset.addonCountdownStart = item.start || '';
+      badge.dataset.addonCountdownEnd = item.end || '';
+      badge.dataset.addonCountdownType = item.type || 'task';
+    });
+
+    updateAllTodayCountdownTicks();
+  }
+
+  /* --- 4. อัปเดตตัวเลขเวลานับถอยหลังทุก 1 วินาทีตาม 4 ช่วงเวลา --- */
+  function updateAllTodayCountdownTicks() {
+    const listEl = document.getElementById('todayList');
+    if (!listEl) return;
+
+    const badges = listEl.querySelectorAll('.lf-today-countdown');
+    if (!badges.length) return;
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const en = lfCdIsEn();
+
+    badges.forEach((badge) => {
+      const startStr = badge.dataset.addonCountdownStart;
+      const endStr = badge.dataset.addonCountdownEnd;
+      const itemType = badge.dataset.addonCountdownType || 'task';
+      const isClass = itemType === 'class' || itemType === 'makeup';
+
+      const startDt = lfCdParseTimeToday(startStr, now);
+      let endDt = lfCdParseTimeToday(endStr, now);
+      if (!startDt || !endDt) return;
+
+      // เผื่อกรณีรายการข้ามเที่ยงคืน (เช่น 22:00 - 00:00)
+      if (endDt.getTime() <= startDt.getTime()) {
+        endDt = new Date(endDt.getTime() + 24 * 60 * 60 * 1000);
+      }
+
+      const startMs = startDt.getTime();
+      const endMs = endDt.getTime();
+      const fifteenMinsMs = 15 * 60 * 1000;
+
+      let stateClass = 'lfCountdown26-state-upcoming';
+      let labelText = '';
+
+      if (nowMs < startMs) {
+        const diffStartMs = startMs - nowMs;
+        const diffStartSec = Math.ceil(diffStartMs / 1000);
+
+        if (diffStartMs <= fifteenMinsMs) {
+          // เงื่อนไข 2: เหลือเวลาไม่เกิน 15 นาทีก่อนเริ่ม (0 < start - now <= 15 นาที)
+          stateClass = 'lfCountdown26-state-urgent';
+          const mmss = lfCdFormatMS(diffStartSec);
+          labelText = en
+            ? (isClass ? `🔥 Hurry to class! Starts in ${mmss}` : `🔥 Get ready! Starts in ${mmss}`)
+            : (isClass ? `🔥 รีบไปเรียน! เหลืออีก ${mmss}` : `🔥 เตรียมตัวด่วน! เริ่มใน ${mmss}`);
+        } else {
+          // เงื่อนไข 1: ก่อนถึงเวลาเริ่มเรียน/ทำรายการ (now < start)
+          stateClass = 'lfCountdown26-state-upcoming';
+          const hhmmss = lfCdFormatHMS(diffStartSec);
+          labelText = en
+            ? (isClass ? `⏳ Class starts in ${hhmmss}` : `⏳ Starts in ${hhmmss}`)
+            : (isClass ? `⏳ อีก ${hhmmss} จะถึงเวลาเรียน` : `⏳ เริ่มใน ${hhmmss}`);
+        }
+      } else if (nowMs >= startMs && nowMs <= endMs) {
+        // เงื่อนไข 3: กำลังอยู่ในคาบเรียน / ช่วงเวลาทำรายการ (start <= now <= end)
+        stateClass = 'lfCountdown26-state-active';
+        const remainEndSec = Math.ceil((endMs - nowMs) / 1000);
+        const hhmmss = lfCdFormatHMS(remainEndSec);
+        labelText = en
+          ? (isClass ? `🟢 In class now (${hhmmss} left)` : `🟢 In progress (${hhmmss} left)`)
+          : (isClass ? `🟢 กำลังเรียนอยู่ (เหลือเวลาอีก ${hhmmss})` : `🟢 กำลังอยู่ในช่วงเวลาทำรายการ (เหลืออีก ${hhmmss})`);
+      } else {
+        // เงื่อนไข 4: เลยเวลาสิ้นสุดแล้ว (now > end) และยังไม่เช็กชื่อ
+        stateClass = 'lfCountdown26-state-overdue';
+        labelText = en
+          ? (isClass ? '⚠️ Class ended! Check in now before losing quota' : '⚠️ Time expired! Complete & submit now')
+          : (isClass ? '⚠️ เลยเวลาเรียนแล้ว (รีบเช็กชื่อก่อนหมดสิทธิ์)' : '⚠️ เลยเวลาที่กำหนดแล้ว (รีบทำให้เสร็จก่อนโดนหักแต้ม)');
+      }
+
+      const nextClassName = `lf-today-countdown lfCountdown26-badge ${stateClass}`;
+      if (badge.className !== nextClassName) {
+        badge.className = nextClassName;
+      }
+      if (badge.textContent !== labelText) {
+        badge.textContent = labelText;
+      }
+    });
+  }
+
+  /* --- 5. จัดการ Timer 1 วินาที (เคลียร์ตัวเก่าเสมอเพื่อป้องกัน Memory Leak) --- */
+  function startLfCountdownTicker() {
+    if (_lfCdIntervalId !== null) {
+      clearInterval(_lfCdIntervalId);
+      _lfCdIntervalId = null;
+    }
+    _lfCdIntervalId = setInterval(() => {
+      if (document.hidden) return;
+      updateAllTodayCountdownTicks();
+    }, 1000);
+  }
+
+  /* --- 6. ห่อฟังก์ชัน renderDashboard แบบ Non-destructive --- */
+  const _prevRenderDashboard26 = window.renderDashboard;
+  window.renderDashboard = function() {
+    const res = typeof _prevRenderDashboard26 === 'function'
+      ? _prevRenderDashboard26.apply(this, arguments)
+      : undefined;
+    syncTodayCountdownBadges();
+    return res;
+  };
+
+  /* --- 7. เฝ้าดู #todayList ด้วย MutationObserver และรองรับสลับแอปบน iOS/Android --- */
+  function attachTodayListObserver() {
+    const listEl = document.getElementById('todayList');
+    if (!listEl) return;
+
+    if (_lfCdObserver) {
+      _lfCdObserver.disconnect();
+    }
+
+    _lfCdObserver = new MutationObserver((mutations) => {
+      // ทำงานเฉพาะเมื่อมีการเปลี่ยนแปลงโครงสร้างแถวรายการ ไม่วนลูปกับข้อความที่อัปเดตทุกวินาที
+      const hasStructuralChange = mutations.some((m) =>
+        Array.from(m.addedNodes).some((n) => n.nodeType === 1 && !n.classList?.contains('lf-today-countdown')) ||
+        Array.from(m.removedNodes).some((n) => n.nodeType === 1 && !n.classList?.contains('lf-today-countdown'))
+      );
+      if (!hasStructuralChange) return;
+
+      clearTimeout(_lfCdSyncTimer);
+      _lfCdSyncTimer = setTimeout(syncTodayCountdownBadges, 25);
+    });
+
+    _lfCdObserver.observe(listEl, { childList: true });
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      syncTodayCountdownBadges();
+      startLfCountdownTicker();
+    }
+  });
+
+  window.addEventListener('beforeunload', () => {
+    if (_lfCdIntervalId !== null) {
+      clearInterval(_lfCdIntervalId);
+      _lfCdIntervalId = null;
+    }
+    if (_lfCdObserver) {
+      _lfCdObserver.disconnect();
+      _lfCdObserver = null;
+    }
+  });
+
+  function bootstrapLfTodayCountdown() {
+    injectLfCountdownStyles();
+    attachTodayListObserver();
+    syncTodayCountdownBadges();
+    startLfCountdownTicker();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootstrapLfTodayCountdown);
+  } else {
+    bootstrapLfTodayCountdown();
+  }
+})();
