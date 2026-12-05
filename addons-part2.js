@@ -3850,3 +3850,259 @@
   }
   setInterval(applyPenIcons, 800);
 })();
+/* === 54. FIX DUAL POLLING CONFLICT (STOP CHAT FLICKERING / DISAPPEARING) === */
+(function fixChatPollingConflict54() {
+  const DB_URL = typeof FIREBASE_DB_URL !== 'undefined'
+    ? FIREBASE_DB_URL
+    : ['https:/', 'lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app'].join('/');
+
+  const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+  const POLL_MS = 3000;
+  const LAST_READ_KEY = 'lifeflow_public_ephemeral_chat_read_';
+
+  let _singletonTimer = null;
+  let _profilesMap = {};
+  let _lastProfSync = 0;
+  let _lastRenderedHash = '';
+  let _cachedMsgs = [];
+
+  function isEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function normId(id) {
+    return String(id || '').trim().toLowerCase();
+  }
+
+  function formatTime24(ts) {
+    const d = new Date(Number(ts) || Date.now());
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+
+  function formatRemain(ts) {
+    const en = isEn();
+    const leftMs = Math.max(0, Number(ts) + TWO_HOURS_MS - Date.now());
+    const mins = Math.ceil(leftMs / 60000);
+    if (mins >= 60) {
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      return en ? `${h}h ${m}m left` : `เหลือ ${h} ชม. ${m} น.`;
+    }
+    return en ? `${mins}m left` : `เหลือ ${mins} น.`;
+  }
+
+  /* --- 1. เคลียร์ Interval เก่าที่ซ้อนกันอยู่ทั้งหมด (เฉพาะที่สร้างก่อนส่วนที่ 54) --- */
+  function killOldChatTimers() {
+    const maxId = window._addon54SafeTimerBoundary || 0;
+    for (let id = 1; id <= maxId; id++) {
+      clearInterval(id);
+    }
+  }
+
+  /* --- 2. ซิงค์โปรไฟล์ทั้งหมด --- */
+  async function syncProfiles54() {
+    const now = Date.now();
+    if (now - _lastProfSync < 15000 && Object.keys(_profilesMap).length > 0) return;
+    try {
+      const res = await fetch([DB_URL, 'users.json'].join('/'));
+      const data = await res.json();
+      if (data && typeof data === 'object') {
+        _lastProfSync = now;
+        const map = {};
+        Object.values(data).forEach((u) => {
+          if (u && u.id) map[normId(u.id)] = u;
+        });
+        _profilesMap = map;
+      }
+    } catch (e) {}
+  }
+
+  /* --- 3. ดึงข้อความสาธารณะ + ลบข้อความที่เกิน 2 ชั่วโมง --- */
+  async function fetchMessages54() {
+    if (typeof currentUser === 'undefined' || !currentUser?.id) return _cachedMsgs;
+    await syncProfiles54();
+
+    try {
+      const res = await fetch([DB_URL, 'friendRoomChat.json'].join('/'));
+      const raw = await res.json();
+      if (!raw || typeof raw !== 'object') {
+        _cachedMsgs = [];
+        updateUnreadDot54();
+        return [];
+      }
+
+      const now = Date.now();
+      const valid = [];
+
+      Object.entries(raw).forEach(([fbKey, msg]) => {
+        if (!msg || typeof msg !== 'object') return;
+        const ts = Number(msg.timestamp || 0);
+        if (!ts || now - ts >= TWO_HOURS_MS) {
+          fetch([DB_URL, 'friendRoomChat', fbKey + '.json'].join('/'), { method: 'DELETE' }).catch(() => {});
+          return;
+        }
+        valid.push({ _fbKey: fbKey, ...msg });
+      });
+
+      valid.sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0));
+      _cachedMsgs = valid.slice(-100);
+      updateUnreadDot54();
+      return _cachedMsgs;
+    } catch (e) {
+      return _cachedMsgs;
+    }
+  }
+
+  function updateUnreadDot54() {
+    const dot = document.getElementById('addon51ChatUnreadDot');
+    if (!dot || typeof currentUser === 'undefined' || !currentUser?.id) return;
+    const modalOpen = document.getElementById('addon51FriendChatModal')?.style.display === 'flex';
+    if (modalOpen) {
+      dot.classList.remove('show');
+      return;
+    }
+    const myId = normId(currentUser.id);
+    const lastRead = Number(localStorage.getItem(LAST_READ_KEY + myId) || 0);
+    const hasNew = _cachedMsgs.some((m) => normId(m.senderId) !== myId && Number(m.timestamp || 0) > lastRead);
+    dot.classList.toggle('show', hasNew);
+  }
+
+  /* --- 4. เรนเดอร์ข้อความแบบนิ่งสนิท (ไม่เขียนทับซ้ำหากข้อมูลไม่เปลี่ยน) --- */
+  async function renderChat54(forceBottom = false) {
+    const box = document.getElementById('addon51ChatMessagesBox');
+    if (!box || typeof currentUser === 'undefined' || !currentUser?.id) return;
+
+    const en = isEn();
+    const myId = normId(currentUser.id);
+    const wasAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 70;
+
+    const msgs = await fetchMessages54();
+
+    // สร้างแฮชเพื่อตรวจสอบว่ามีข้อความใหม่หรือเวลาเปลี่ยนหรือไม่ (ลดการกระพริบ)
+    const currentHash = msgs.map((m) => `${m.id || m._fbKey}:${Math.floor((Number(m.timestamp) + TWO_HOURS_MS - Date.now()) / 60000)}`).join('|') + '|' + (en ? 'en' : 'th');
+    if (!forceBottom && currentHash === _lastRenderedHash && box.children.length > 0) {
+      return;
+    }
+    _lastRenderedHash = currentHash;
+
+    if (!msgs.length) {
+      box.innerHTML = `
+        <div style="text-align:center;padding:40px 18px;color:#94a3b8;font-size:12px;line-height:1.6;">
+          <div style="font-weight:800;color:#f8fafc;margin-bottom:4px;">
+            ${en ? 'Global 2-Hour Ephemeral Chat' : 'ห้องแชทสาธารณะ (ข้อความหายใน 2 ชม.)'}
+          </div>
+          <div>
+            ${en
+              ? 'Everyone can see messages here. Auto-deletes after 2 hours & screenshots are blocked.'
+              : 'ทุกคนสามารถเห็นและคุยกันในหน้านี้ได้ ข้อความจะถูกลบอัตโนมัติใน 2 ชั่วโมง และป้องกันการแคปหน้าจอ'}
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    box.innerHTML = msgs
+      .map((m) => {
+        const isMe = normId(m.senderId) === myId;
+        const prof = _profilesMap[normId(m.senderId)] || {};
+        const name = m.senderName || prof.name || m.senderDisplayId || m.senderId || 'User';
+        const avatar = m.senderAvatar || prof.avatar || '';
+        const initial = esc(String(name).charAt(0).toUpperCase() || '?');
+        const remain = formatRemain(m.timestamp);
+
+        const avatarEl = avatar
+          ? `<img src="${esc(avatar)}" style="width:30px;height:30px;border-radius:50%;object-fit:cover;flex-shrink:0;" />`
+          : `<div style="width:30px;height:30px;border-radius:50%;background:#1e293b;border:1px solid rgba(56,189,248,0.45);color:#38bdf8;font-size:12px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;">${initial}</div>`;
+
+        if (isMe) {
+          return `
+            <div style="display:flex;flex-direction:column;align-items:flex-end;margin-bottom:10px;">
+              <div style="max-width:78%;padding:9px 13px;border-radius:18px 18px 4px 18px;
+                background:linear-gradient(135deg,#0284c7,#2563eb);color:#ffffff;font-size:13px;line-height:1.4;word-break:break-word;">
+                ${esc(m.text)}
+              </div>
+              <div style="font-size:9px;color:#64748b;margin-top:3px;padding-right:4px;">
+                ${esc(formatTime24(m.timestamp))} • ${esc(remain)}
+              </div>
+            </div>
+          `;
+        }
+
+        return `
+          <div style="display:flex;align-items:flex-end;gap:8px;margin-bottom:10px;">
+            ${avatarEl}
+            <div style="max-width:76%;">
+              <div style="font-size:10px;font-weight:800;color:#38bdf8;margin-bottom:2px;padding-left:4px;">
+                ${esc(name)}
+              </div>
+              <div style="padding:9px 13px;border-radius:18px 18px 18px 4px;
+                background:#1e293b;border:1px solid rgba(148,163,184,0.22);color:#f8fafc;font-size:13px;line-height:1.4;word-break:break-word;">
+                ${esc(m.text)}
+              </div>
+              <div style="font-size:9px;color:#64748b;margin-top:3px;padding-left:4px;">
+                ${esc(formatTime24(m.timestamp))} • ${esc(remain)}
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const lastTs = Number(msgs[msgs.length - 1]?.timestamp || Date.now());
+    localStorage.setItem(LAST_READ_KEY + myId, String(lastTs));
+    updateUnreadDot54();
+
+    if (forceBottom || wasAtBottom) {
+      box.scrollTop = box.scrollHeight;
+    }
+  }
+
+  /* --- 5. Override การเปิดหน้าต่างแชทให้เรียกใช้ตัวเรนเดอร์เดียวเท่านั้น --- */
+  const _prevOpen52 = window.openFriendsRealtimeChatModal;
+  window.openFriendsRealtimeChatModal = async function() {
+    _lastRenderedHash = '';
+    if (typeof _prevOpen52 === 'function') {
+      await _prevOpen52.apply(this, arguments);
+    }
+    await renderChat54(true);
+  };
+
+  function startSingleCleanLoop() {
+    // หยุด Timer ของส่วนที่ 51 และ 52 ที่รันซ้ำซ้อน
+    const boundary = setInterval(() => {}, 999999);
+    clearInterval(boundary);
+    for (let i = Math.max(1, boundary - 15); i < boundary; i++) {
+      clearInterval(i);
+    }
+
+    if (_singletonTimer) clearInterval(_singletonTimer);
+    renderChat54(true);
+
+    _singletonTimer = setInterval(() => {
+      if (typeof currentUser === 'undefined' || !currentUser?.id) return;
+      if (document.hidden) return;
+      const modalOpen = document.getElementById('addon51FriendChatModal')?.style.display === 'flex';
+      if (modalOpen) {
+        renderChat54(false);
+      } else {
+        fetchMessages54();
+      }
+    }, POLL_MS);
+  }
+
+  setTimeout(startSingleCleanLoop, 900);
+})();
