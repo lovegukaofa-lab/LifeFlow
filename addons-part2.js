@@ -1560,3 +1560,436 @@
 
   setInterval(applyForceWorkUi, 1000);
 })();
+/* === 47. FIX WORK FORM OVERRIDE & INJECT WORK SCHEDULE BUTTON (BIO + DASHBOARD) === */
+(function fixWorkFormAndScheduleButtons() {
+  const DAY_DEFS = [
+    { key: 'Mon', th: 'จ.', en: 'Mon' },
+    { key: 'Tue', th: 'อ.', en: 'Tue' },
+    { key: 'Wed', th: 'พ.', en: 'Wed' },
+    { key: 'Thu', th: 'พฤ.', en: 'Thu' },
+    { key: 'Fri', th: 'ศ.', en: 'Fri' },
+    { key: 'Sat', th: 'ส.', en: 'Sat' },
+    { key: 'Sun', th: 'อา.', en: 'Sun' }
+  ];
+
+  let _selectedDays = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
+  let _specificDates = [];
+  let _dateMode = 'weekly';
+
+  function isEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function formatDateDisplay(isoDate) {
+    const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : (isoDate || '');
+  }
+
+  function formatDaysLabel(daysArr) {
+    if (!Array.isArray(daysArr) || !daysArr.length) return '-';
+    const en = isEn();
+    if (daysArr.length === 7) return en ? 'Every day' : 'ทุกวัน (จ.-อา.)';
+    return DAY_DEFS.filter((d) => daysArr.includes(d.key)).map((d) => (en ? d.en : d.th)).join(', ');
+  }
+
+  /* --- 1. ค้นหากล่องหน้า "4. ทำงาน" จากหัวข้อจริงใน DOM --- */
+  function findActualWorkContainer() {
+    const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4, div'));
+    const target = headings.find((el) => {
+      if (el.children.length > 0) return false;
+      const t = (el.textContent || '').trim();
+      return t.includes('เพิ่มงานที่ต้องทำ') || t.includes('Assignments/Tasks');
+    });
+    if (!target) return null;
+    return target.closest('.card, section, [id*="sec"], [id*="work"]') || target.parentElement;
+  }
+
+  function renderWorkForm47() {
+    const container = findActualWorkContainer();
+    if (!container) return;
+
+    const en = isEn();
+
+    // ซ่อนฟอร์มเก่าและช่อง Room/Sec ทั้งหมดในกล่องนี้
+    Array.from(container.children).forEach((child) => {
+      if (child.id === 'addon47WorkWrapper') {
+        child.style.display = 'block';
+        return;
+      }
+      child.style.setProperty('display', 'none', 'important');
+    });
+
+    let wrapper = document.getElementById('addon47WorkWrapper');
+    if (!wrapper) {
+      wrapper = document.createElement('div');
+      wrapper.id = 'addon47WorkWrapper';
+      container.appendChild(wrapper);
+    }
+
+    const dayChips = DAY_DEFS.map((d) => {
+      const act = _selectedDays.has(d.key) ? 'active' : '';
+      return `<button type="button" class="addon44-day-chip ${act}" data-day="${d.key}">${en ? d.en : d.th}</button>`;
+    }).join('');
+
+    const specTags = _specificDates.length
+      ? _specificDates.slice().sort().map((dt) =>
+          `<span class="addon44-date-tag">${formatDateDisplay(dt)} <b style="cursor:pointer" data-del-date="${dt}">×</b></span>`
+        ).join(' ')
+      : `<span style="font-size:11px;color:var(--muted,#94a3b8);">${en ? 'No specific dates added' : 'ยังไม่ได้เลือกวันที่เฉพาะเจาะจง'}</span>`;
+
+    wrapper.innerHTML = `
+      <div class="addon44-card">
+        <div style="font-size:15px;font-weight:800;margin-bottom:12px;color:var(--text,#f8fafc);">
+          ${en ? '💼 Add Work Schedule & Special Event' : '💼 เพิ่มตารางทำงาน & อีเว้นท์พิเศษ'}
+        </div>
+
+        <div style="margin-bottom:12px;">
+          <label class="addon44-label">${en ? '1. Work Title / Position *' : '1. ชื่องาน / ตำแหน่งงาน *'}</label>
+          <input id="addon47WorkTitle" class="addon44-input" type="text"
+            placeholder="${en ? 'e.g. Part-time Barista, Office Shift' : 'เช่น พนักงานพาร์ทไทม์, เข้าเวรออฟฟิศ'}" />
+        </div>
+
+        <div style="margin-bottom:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
+            <label class="addon44-label" style="margin:0;">${en ? '2. Work Days' : '2. วันทำงาน'}</label>
+            <div style="display:flex;gap:6px;">
+              <button type="button" id="addon47ModeWeekly" class="addon44-btn-secondary"
+                style="${_dateMode === 'weekly' ? 'border-color:#38bdf8;color:#38bdf8;' : ''}">
+                ${en ? 'Weekly (Mon-Sun)' : 'ประจำสัปดาห์ (จ.-อา.)'}
+              </button>
+              <button type="button" id="addon47ModeSpecific" class="addon44-btn-secondary"
+                style="${_dateMode === 'specific' ? 'border-color:#38bdf8;color:#38bdf8;' : ''}">
+                ${en ? 'Specific Dates' : 'วันที่เฉพาะเจาะจง'}
+              </button>
+            </div>
+          </div>
+
+          <div style="display:${_dateMode === 'weekly' ? 'block' : 'none'};">
+            <div class="addon44-day-grid" id="addon47DayGrid">${dayChips}</div>
+          </div>
+
+          <div style="display:${_dateMode === 'specific' ? 'block' : 'none'};">
+            <div style="display:flex;gap:8px;margin-bottom:8px;">
+              <input id="addon47SpecDateInput" class="addon44-input" type="date" style="flex:1;" />
+              <button type="button" id="addon47AddSpecBtn" class="addon44-btn-secondary" style="white-space:nowrap;">
+                ${en ? '+ Add Date' : '+ เพิ่มวัน'}
+              </button>
+            </div>
+            <div id="addon47SpecTags" style="display:flex;flex-wrap:wrap;gap:6px;">${specTags}</div>
+          </div>
+        </div>
+
+        <div class="addon44-time-row" style="margin-bottom:10px;">
+          <div>
+            <label class="addon44-label">${en ? '3. Start Time *' : '3. เวลาเข้าทำงาน *'}</label>
+            <input id="addon47WorkStart" class="addon44-input" type="time" value="09:00" />
+          </div>
+          <div>
+            <label class="addon44-label">${en ? 'End Time *' : 'เวลาเลิกงาน *'}</label>
+            <input id="addon47WorkEnd" class="addon44-input" type="time" value="18:00" />
+          </div>
+        </div>
+
+        <div class="addon44-event-box">
+          <div style="font-size:13px;font-weight:800;color:#f59e0b;margin-bottom:8px;">
+            ${en ? '✨ 4. Special Event (Optional)' : '✨ 4. อีเว้นท์พิเศษ (ไม่บังคับกรอก)'}
+          </div>
+          <div style="margin-bottom:8px;">
+            <label class="addon44-label">${en ? 'Event Name / Note' : 'ชื่ออีเว้นท์ / รายละเอียดอีเว้นท์'}</label>
+            <input id="addon47EvName" class="addon44-input" type="text"
+              placeholder="${en ? 'e.g. Company Meeting, Booth Event' : 'เช่น ประชุมใหญ่บริษัท, ออกบูธพิเศษ'}" />
+          </div>
+          <div style="margin-bottom:8px;">
+            <label class="addon44-label">${en ? 'Event Date' : 'วันที่จัดอีเว้นท์'}</label>
+            <input id="addon47EvDate" class="addon44-input" type="date" />
+          </div>
+          <div class="addon44-time-row">
+            <div>
+              <label class="addon44-label">${en ? 'Event Start' : 'เวลาเริ่มอีเว้นท์'}</label>
+              <input id="addon47EvStart" class="addon44-input" type="time" />
+            </div>
+            <div>
+              <label class="addon44-label">${en ? 'Event End' : 'เวลาจบอีเว้นท์'}</label>
+              <input id="addon47EvEnd" class="addon44-input" type="time" />
+            </div>
+          </div>
+        </div>
+
+        <button type="button" id="addon47SaveBtn" class="addon44-btn-primary">
+          ${en ? '💾 Save Work & Event' : '💾 บันทึกตารางทำงาน / อีเว้นท์'}
+        </button>
+      </div>
+      <div id="addon47SavedList"></div>
+    `;
+
+    document.getElementById('addon47ModeWeekly')?.addEventListener('click', () => {
+      _dateMode = 'weekly';
+      renderWorkForm47();
+    });
+    document.getElementById('addon47ModeSpecific')?.addEventListener('click', () => {
+      _dateMode = 'specific';
+      renderWorkForm47();
+    });
+    document.getElementById('addon47DayGrid')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.addon44-day-chip');
+      if (!btn) return;
+      const k = btn.getAttribute('data-day');
+      if (_selectedDays.has(k)) {
+        _selectedDays.delete(k);
+        btn.classList.remove('active');
+      } else {
+        _selectedDays.add(k);
+        btn.classList.add('active');
+      }
+    });
+    document.getElementById('addon47AddSpecBtn')?.addEventListener('click', () => {
+      const val = String(document.getElementById('addon47SpecDateInput')?.value || '').trim();
+      if (val && !_specificDates.includes(val)) _specificDates.push(val);
+      renderWorkForm47();
+    });
+    document.getElementById('addon47SpecTags')?.addEventListener('click', (e) => {
+      const del = e.target.getAttribute('data-del-date');
+      if (del) {
+        _specificDates = _specificDates.filter((d) => d !== del);
+        renderWorkForm47();
+      }
+    });
+    document.getElementById('addon47SaveBtn')?.addEventListener('click', saveWork47);
+
+    renderSavedList47();
+  }
+
+  function saveWork47() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    if (!Array.isArray(currentUser.items)) currentUser.items = [];
+    const en = isEn();
+
+    const title = String(document.getElementById('addon47WorkTitle')?.value || '').trim();
+    const startTime = String(document.getElementById('addon47WorkStart')?.value || '').trim();
+    const endTime = String(document.getElementById('addon47WorkEnd')?.value || '').trim();
+    const evName = String(document.getElementById('addon47EvName')?.value || '').trim();
+    const evDate = String(document.getElementById('addon47EvDate')?.value || '').trim();
+    const evStart = String(document.getElementById('addon47EvStart')?.value || '').trim();
+    const evEnd = String(document.getElementById('addon47EvEnd')?.value || '').trim();
+
+    const hasEv = Boolean(evName || evDate || evStart || evEnd);
+    if (!title && !hasEv) {
+      alert(en ? 'Please enter Work Title.' : 'กรุณากรอกชื่องาน / ตำแหน่งงาน');
+      return;
+    }
+
+    if (title) {
+      if (_dateMode === 'weekly' && _selectedDays.size === 0) {
+        alert(en ? 'Select at least 1 work day.' : 'กรุณาเลือกวันทำงานอย่างน้อย 1 วัน');
+        return;
+      }
+      if (_dateMode === 'specific' && _specificDates.length === 0) {
+        alert(en ? 'Add at least 1 date.' : 'กรุณาเพิ่มวันที่ทำงานอย่างน้อย 1 วัน');
+        return;
+      }
+      currentUser.items.push({
+        id: 'work_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        type: 'work',
+        title,
+        workMode: _dateMode,
+        days: _dateMode === 'weekly' ? Array.from(_selectedDays) : [],
+        specificDates: _dateMode === 'specific' ? _specificDates.slice().sort() : [],
+        startTime,
+        endTime,
+        time: `${startTime} - ${endTime}`,
+        done: false,
+        createdAt: Date.now()
+      });
+    }
+
+    if (hasEv) {
+      if (!evName || !evDate || !evStart || !evEnd) {
+        alert(en ? 'Please complete all Special Event fields.' : 'กรุณากรอกข้อมูลอีเว้นท์พิเศษให้ครบทุกช่อง');
+        return;
+      }
+      currentUser.items.push({
+        id: 'wevent_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        type: 'work_event',
+        title: evName,
+        date: evDate,
+        startTime: evStart,
+        endTime: evEnd,
+        time: `${evStart} - ${evEnd}`,
+        done: false,
+        createdAt: Date.now()
+      });
+    }
+
+    if (typeof saveCurrentUser === 'function') saveCurrentUser();
+    if (typeof renderAll === 'function') renderAll();
+
+    ['addon47WorkTitle', 'addon47EvName', 'addon47EvDate', 'addon47EvStart', 'addon47EvEnd'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+
+    renderSavedList47();
+    if (typeof window.showIosInAppBanner === 'function') {
+      window.showIosInAppBanner(en ? 'Saved work schedule!' : 'บันทึกตารางทำงานเรียบร้อย!', 'success');
+    }
+  }
+
+  function renderSavedList47() {
+    const box = document.getElementById('addon47SavedList');
+    if (!box || typeof currentUser === 'undefined' || !currentUser) return;
+    const en = isEn();
+    const items = Array.isArray(currentUser.items) ? currentUser.items : [];
+    const works = items.filter((it) => it && it.type === 'work');
+    const events = items.filter((it) => it && it.type === 'work_event');
+
+    if (!works.length && !events.length) {
+      box.innerHTML = `<div class="addon44-card" style="text-align:center;color:var(--muted,#94a3b8);font-size:13px;">
+        ${en ? 'No work schedules yet.' : 'ยังไม่มีตารางทำงานหรืออีเว้นท์พิเศษ'}
+      </div>`;
+      return;
+    }
+
+    let html = `<div class="addon44-card"><div style="font-size:14px;font-weight:800;margin-bottom:10px;">
+      ${en ? '📋 Saved Work & Events' : '📋 ตารางทำงานและอีเว้นท์ที่บันทึกไว้'}</div>`;
+
+    works.forEach((w) => {
+      const dTxt = w.workMode === 'specific'
+        ? (w.specificDates || []).map(formatDateDisplay).join(', ')
+        : formatDaysLabel(w.days);
+      html += `<div style="padding:10px;border-radius:12px;border:1px solid var(--border,rgba(148,163,184,0.22));margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div>
+          <div style="font-size:13px;font-weight:800;color:#38bdf8;">💼 ${esc(w.title)}</div>
+          <div style="font-size:11px;color:var(--muted,#94a3b8);">🗓️ ${esc(dTxt)} • ⏰ ${esc(w.startTime)} - ${esc(w.endTime)}</div>
+        </div>
+        <button type="button" class="addon44-btn-secondary" style="color:#f87171;" onclick="window.deleteWork47('${esc(w.id)}')">${en ? 'Del' : 'ลบ'}</button>
+      </div>`;
+    });
+
+    events.forEach((ev) => {
+      html += `<div style="padding:10px;border-radius:12px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div>
+          <div style="font-size:13px;font-weight:800;color:#fbbf24;">✨ ${esc(ev.title)}</div>
+          <div style="font-size:11px;color:var(--muted,#94a3b8);">📅 ${esc(formatDateDisplay(ev.date))} • ⏰ ${esc(ev.startTime)} - ${esc(ev.endTime)}</div>
+        </div>
+        <button type="button" class="addon44-btn-secondary" style="color:#f87171;" onclick="window.deleteWork47('${esc(ev.id)}')">${en ? 'Del' : 'ลบ'}</button>
+      </div>`;
+    });
+
+    html += `</div>`;
+    box.innerHTML = html;
+  }
+
+  window.deleteWork47 = function(id) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    currentUser.items = currentUser.items.filter((it) => String(it.id) !== String(id));
+    if (typeof saveCurrentUser === 'function') saveCurrentUser();
+    if (typeof renderAll === 'function') renderAll();
+    renderSavedList47();
+    if (typeof window.openBioWorkScheduleModal === 'function' && document.getElementById('addon44BioWorkModal')?.style.display === 'flex') {
+      window.openBioWorkScheduleModal();
+    }
+  };
+
+  /* --- 2. ฉีดปุ่ม "💼 ตารางทำงาน (Work Schedule)" ทั้งในหน้าไบโอ และหน้าหลัก --- */
+  function injectWorkScheduleButtonsEverywhere() {
+    const en = isEn();
+
+    // จุด A: ในหน้าต่างไบโอ (หาจากปุ่ม "บันทึกข้อมูลไบโอ" ที่เห็นในหน้าจอ)
+    const saveBioBtn = Array.from(document.querySelectorAll('button')).find((b) => {
+      const t = (b.textContent || '').trim();
+      return t.includes('บันทึกข้อมูลไบโอ') || t.includes('Save Bio');
+    });
+
+    if (saveBioBtn && saveBioBtn.parentElement && !document.getElementById('addon47BioWorkBtn')) {
+      const bioBtn = document.createElement('button');
+      bioBtn.id = 'addon47BioWorkBtn';
+      bioBtn.type = 'button';
+      bioBtn.style.cssText =
+        'width:100%;min-height:44px;margin-top:10px;border-radius:12px;border:1px solid rgba(56,189,248,0.5);' +
+        'background:linear-gradient(135deg,rgba(14,165,233,0.2),rgba(37,99,235,0.25));' +
+        'color:#38bdf8;font-size:14px;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;';
+      bioBtn.textContent = en ? '💼 Work Schedule & Events' : '💼 ตารางทำงาน (Work Schedule)';
+      bioBtn.addEventListener('click', () => {
+        if (typeof window.openBioWorkScheduleModal === 'function') {
+          window.openBioWorkScheduleModal();
+        }
+      });
+      saveBioBtn.insertAdjacentElement('afterend', bioBtn);
+    }
+
+    // จุด B: บนหน้าหลัก (วางต่อท้ายปุ่ม "ตารางเรียน (Grid)" เพื่อกดเข้าดูได้ทันที)
+    const gridBtn = Array.from(document.querySelectorAll('button')).find((b) => {
+      const t = (b.textContent || '').trim();
+      return t.includes('ตารางเรียน (Grid)') || t.includes('Timetable (Grid)');
+    });
+
+    if (gridBtn && gridBtn.parentElement && !document.getElementById('addon47DashWorkBtn')) {
+      const dashBtn = document.createElement('button');
+      dashBtn.id = 'addon47DashWorkBtn';
+      dashBtn.type = 'button';
+      dashBtn.className = gridBtn.className;
+      dashBtn.style.cssText =
+        'width:100%;margin-top:8px;padding:11px;border-radius:12px;border:1px solid rgba(56,189,248,0.45);' +
+        'background:linear-gradient(135deg,rgba(14,165,233,0.18),rgba(37,99,235,0.22));' +
+        'color:#38bdf8;font-size:13px;font-weight:800;cursor:pointer;';
+      dashBtn.textContent = en ? '💼 Work Schedule' : '💼 ตารางทำงาน (Work Schedule)';
+      dashBtn.addEventListener('click', () => {
+        if (typeof window.openBioWorkScheduleModal === 'function') {
+          window.openBioWorkScheduleModal();
+        }
+      });
+      gridBtn.parentElement.insertAdjacentElement('afterend', dashBtn);
+    }
+  }
+
+  const obs47 = new MutationObserver(() => {
+    if (findActualWorkContainer() && !document.getElementById('addon47WorkWrapper')) {
+      renderWorkForm47();
+    }
+    injectWorkScheduleButtonsEverywhere();
+  });
+
+  function init47() {
+    renderWorkForm47();
+    injectWorkScheduleButtonsEverywhere();
+    if (document.body) {
+      obs47.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init47);
+  } else {
+    init47();
+  }
+  setInterval(init47, 1000);
+})();
+/* === 48. REMOVE WORK BUTTON FROM BIO MODAL (KEEP ONLY ON DASHBOARD) === */
+(function removeWorkBtnFromBioModal() {
+  function cleanBioBtn() {
+    ['addon44BioWorkBtn', 'addon47BioWorkBtn'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.remove();
+    });
+  }
+
+  const obs = new MutationObserver(cleanBioBtn);
+  if (document.body) {
+    obs.observe(document.body, { childList: true, subtree: true });
+  }
+  setInterval(cleanBioBtn, 800);
+})();
