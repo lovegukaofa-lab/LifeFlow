@@ -4391,3 +4391,464 @@
 
   setTimeout(start55, 500);
 })();
+/* === 56. UNLOCK 0% HP, DEATH STATE, 5-MIN POINT DRAIN & REVIVAL EASY QUEST === */
+(function initZeroHpDeathAndRevivalSystem() {
+  const DRAIN_INTERVAL_MS = 5 * 60 * 1000; // ลด 1 แต้มทุกๆ 5 นาที
+  const TICK_CHECK_MS = 5000; // ตรวจสอบสถานะทุก 5 วินาที
+  const REVIVE_HP_PERCENT = 15; // ฟื้นฟูเลือด 15% เมื่อทำเควสคืนชีพสำเร็จ
+
+  let _deathLoopTimer = null;
+  let _revivalModalDismissedForDeathAt = 0;
+
+  const REVIVAL_QUEST_POOL = [
+    {
+      id: 'rev_water',
+      thTitle: 'ดื่มน้ำเปล่า 1 แก้วเต็มทันที',
+      thDesc: 'ลุกไปดื่มน้ำเปล่า 1 แก้วเพื่อฟื้นฟูร่างกายและสติก่อนกลับมาลุยต่อ',
+      enTitle: 'Drink 1 Full Glass of Water',
+      enDesc: 'Drink a full glass of water right now to rehydrate and recover.'
+    },
+    {
+      id: 'rev_stretch',
+      thTitle: 'ยืดเส้นยืดสายและหายใจลึก 1 นาที',
+      thDesc: 'ลุกขึ้นยืนยืดแขนขาและหายใจเข้า-ออกลึกๆ อย่างน้อย 1 นาที',
+      enTitle: '1-Minute Stretch & Deep Breathing',
+      enDesc: 'Stand up, stretch your arms and legs, and take deep breaths for 1 minute.'
+    },
+    {
+      id: 'rev_desk',
+      thTitle: 'จัดโต๊ะอ่านหนังสือ/ทำงานให้เรียบร้อย',
+      thDesc: 'เก็บของบนโต๊ะให้เป็นระเบียบพร้อมสำหรับการทำงานหรืออ่านหนังสือต่อ',
+      enTitle: 'Tidy Up Your Study/Work Desk',
+      enDesc: 'Clear clutter on your desk so you are ready to focus again.'
+    },
+    {
+      id: 'rev_walk',
+      thTitle: 'เดินขยับร่างกาย 50 ก้าว',
+      thDesc: 'ลุกเดินเปลี่ยนอิริยาบถรอบห้องหรือนอกห้องอย่างน้อย 50 ก้าว',
+      enTitle: 'Walk 50 Steps to Reset',
+      enDesc: 'Stand up and walk at least 50 steps to reset your energy.'
+    },
+    {
+      id: 'rev_eyes',
+      thTitle: 'พักสายตาจากหน้าจอ 60 วินาที',
+      thDesc: 'ละสายตาจากหน้าจอมือถือ/คอมพิวเตอร์ มองออกไปไกลๆ เป็นเวลา 60 วินาที',
+      enTitle: 'Rest Your Eyes for 60 Seconds',
+      enDesc: 'Look away from your screen at a distant object for 60 seconds.'
+    }
+  ];
+
+  function isEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function getSkullSvg(size, color) {
+    return (
+      '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" ' +
+      'stroke="' + color + '" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
+      '<circle cx="9" cy="12" r="1"></circle>' +
+      '<circle cx="15" cy="12" r="1"></circle>' +
+      '<path d="M8 20v2h8v-2"></path>' +
+      '<path d="M12.5 17l-.5-1-.5 1h1z"></path>' +
+      '<path d="M16 20a2 2 0 0 0 1.56-3.25 8 8 0 1 0-11.12 0A2 2 0 0 0 8 20"></path>' +
+      '</svg>'
+    );
+  }
+
+  /* --- 1. ปลดล็อกค่า HP ให้ลดลงได้ถึง 0% (ยกเลิกเพดานขั้นต่ำ 50%) --- */
+  function readRawHp() {
+    if (typeof currentUser === 'undefined' || !currentUser) return 100;
+    if (typeof currentUser.hp === 'number' && !Number.isNaN(currentUser.hp)) return currentUser.hp;
+    if (typeof currentUser.health === 'number' && !Number.isNaN(currentUser.health)) return currentUser.health;
+    return 100;
+  }
+
+  function writeExactHp(newVal) {
+    if (typeof currentUser === 'undefined' || !currentUser) return 0;
+    const clamped = Math.max(0, Math.min(100, Math.round(Number(newVal) || 0)));
+    currentUser.hp = clamped;
+    if ('health' in currentUser) currentUser.health = clamped;
+    return clamped;
+  }
+
+  // Override ฟังก์ชันคำนวณ HP เดิมที่มักจะล็อกไว้ที่ 50
+  window.calculateDisciplineHp = function() {
+    return readRawHp();
+  };
+
+  window.damageUserHp = function(amount) {
+    if (typeof currentUser === 'undefined' || !currentUser) return 0;
+    const loss = Math.abs(Number(amount) || 0);
+    const nextHp = writeExactHp(readRawHp() - loss);
+    if (typeof saveCurrentUser === 'function') saveCurrentUser();
+    evaluateDeathAndDrainState(true);
+    if (typeof renderAll === 'function') renderAll();
+    return nextHp;
+  };
+
+  /* --- 2. จัดการสถานะ "เสียชีวิต (0% HP)" และหัก 1 แต้มทุก 5 นาที --- */
+  function pickRandomRevivalQuest() {
+    const idx = Math.floor(Math.random() * REVIVAL_QUEST_POOL.length);
+    return REVIVAL_QUEST_POOL[idx];
+  }
+
+  function evaluateDeathAndDrainState(justDiedTrigger = false) {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+
+    const hp = writeExactHp(readRawHp());
+    const now = Date.now();
+    const en = isEn();
+
+    if (hp <= 0) {
+      let stateChanged = false;
+
+      // เพิ่งตายครั้งแรก -> บันทึกเวลาตายและสุ่มเควสคืนชีพ 1 เควส
+      if (!currentUser.isDead || !currentUser.deathState) {
+        currentUser.isDead = true;
+        currentUser.deathState = {
+          diedAt: now,
+          lastDrainAt: now,
+          quest: pickRandomRevivalQuest()
+        };
+        stateChanged = true;
+        justDiedTrigger = true;
+      } else if (!currentUser.deathState.quest) {
+        currentUser.deathState.quest = pickRandomRevivalQuest();
+        stateChanged = true;
+      }
+
+      // คำนวณการหัก 1 แต้มทุกๆ 5 นาทีที่ผ่านไป
+      const lastDrain = Number(currentUser.deathState.lastDrainAt || currentUser.deathState.diedAt || now);
+      const elapsed = now - lastDrain;
+      if (elapsed >= DRAIN_INTERVAL_MS) {
+        const ticks = Math.floor(elapsed / DRAIN_INTERVAL_MS);
+        const curPts = Number(currentUser.points || 0);
+        currentUser.points = curPts - ticks;
+        currentUser.deathState.lastDrainAt = lastDrain + ticks * DRAIN_INTERVAL_MS;
+        stateChanged = true;
+
+        if (typeof window.showIosInAppBanner === 'function') {
+          window.showIosInAppBanner(
+            en
+              ? `Character is DEAD: -${ticks} pts drained (1 pt every 5 mins until revived).`
+              : `ตัวละครเสียชีวิต: หัก -${ticks} แต้ม (ลด 1 แต้มทุก 5 นาทีจนกว่าจะคืนชีพ)`,
+            'error'
+          );
+        }
+      }
+
+      if (stateChanged && typeof saveCurrentUser === 'function') {
+        saveCurrentUser();
+      }
+
+      updateCompanionDeathUi();
+
+      // เด้งหน้าต่างเควสสุ่มเพื่อคืนชีพทันทีเมื่อตาย (หรือยังไม่เคยปิดสำหรับรอบการตายนี้)
+      if (justDiedTrigger || _revivalModalDismissedForDeathAt !== currentUser.deathState.diedAt) {
+        openRevivalQuestModal();
+      }
+    } else {
+      // กรณีเลือด > 0% แล้ว -> ล้างสถานะเสียชีวิต
+      if (currentUser.isDead || currentUser.deathState) {
+        currentUser.isDead = false;
+        delete currentUser.deathState;
+        if (typeof saveCurrentUser === 'function') saveCurrentUser();
+      }
+      const modal = document.getElementById('addon56RevivalModal');
+      if (modal) modal.style.display = 'none';
+      updateCompanionDeathUi();
+    }
+  }
+
+  /* --- 3. ปรับหน้าต่างตัวละครคู่ใจ (Companion Box) ให้แสดงสถานะ "ตาย" --- */
+  function injectDeathStyles() {
+    if (document.getElementById('addon56-death-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'addon56-death-styles';
+    style.textContent = `
+      .addon56-dead-sprite {
+        filter: grayscale(100%) brightness(0.45) contrast(1.2) !important;
+        transform: rotate(-90deg) scale(0.92) !important;
+        transition: all 0.35s ease !important;
+      }
+      .addon56-dead-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(239, 68, 68, 0.22);
+        border: 1px solid #ef4444;
+        color: #fca5a5;
+        font-size: 11px;
+        font-weight: 800;
+        cursor: pointer;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function updateCompanionDeathUi() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    injectDeathStyles();
+
+    const en = isEn();
+    const hp = readRawHp();
+    const isDead = hp <= 0 || Boolean(currentUser.isDead);
+
+    // ค้นหากล่องตัวละครคู่ใจจากข้อความ "หลอดเลือดวินัย (HP)" หรือ "ตัวละครคู่ใจ"
+    const companionBox = Array.from(document.querySelectorAll('div')).find((el) => {
+      const txt = el.textContent || '';
+      return (txt.includes('ตัวละครคู่ใจ') || txt.includes('Companion')) && txt.includes('HP:');
+    });
+
+    if (!companionBox) return;
+
+    // 1) ปรับตัวเลขและหลอด HP ให้แสดง 0% ได้จริง (แก้ที่ส่วนอื่นอาจแสดงค้างที่ 50%)
+    const hpTextEl = Array.from(companionBox.querySelectorAll('div, span')).find((el) => {
+      if (el.children.length > 0) return false;
+      const t = (el.textContent || '').trim();
+      return /^HP:\s*\d+\s*\/\s*100/.test(t);
+    });
+    if (hpTextEl) {
+      hpTextEl.textContent = `HP: ${hp} / 100 (${hp}%)`;
+      hpTextEl.style.color = isDead ? '#ef4444' : '';
+    }
+
+    // 2) อัปเดตแถบสีของหลอด HP ให้เหลือ 0% เมื่อตาย
+    const hpFillBar = Array.from(companionBox.querySelectorAll('div')).find((el) => {
+      const st = el.getAttribute('style') || '';
+      return st.includes('width:') && (st.includes('#10b981') || st.includes('#ef4444') || st.includes('#f59e0b') || st.includes('emerald') || st.includes('green'));
+    });
+    if (hpFillBar && isDead) {
+      hpFillBar.style.width = '0%';
+      hpFillBar.style.background = '#ef4444';
+    }
+
+    // 3) เปลี่ยนป้ายสถานะด้านขวา (เช่น "พร้อมลุย" / "บาดเจ็บ") เป็น "ตาย (DEAD)" พร้อมปุ่มกดทำเควสคืนชีพ
+    const statusLabelEl = Array.from(companionBox.querySelectorAll('div, span')).find((el) => {
+      if (el.children.length > 0) return false;
+      const t = (el.textContent || '').trim();
+      return ['พร้อมลุย', 'บาดเจ็บ', 'สาหัส', 'วิกฤต', 'Ready', 'Injured', 'Critical', 'ตาย', 'DEAD'].includes(t)
+        || el.classList.contains('addon56-dead-badge');
+    });
+
+    const spriteImg = companionBox.querySelector('img');
+
+    if (isDead) {
+      if (spriteImg) spriteImg.classList.add('addon56-dead-sprite');
+      if (statusLabelEl) {
+        statusLabelEl.className = 'addon56-dead-badge';
+        statusLabelEl.innerHTML = getSkullSvg(12, '#fca5a5') + (en ? ' DEAD (Revive)' : ' ตาย (กดคืนชีพ)');
+        statusLabelEl.onclick = () => openRevivalQuestModal(true);
+      }
+
+      // แสดงแถบแจ้งเตือนในกล่องตัวละครว่ากำลังโดนลด 1 แต้มทุก 5 นาที
+      let drainBanner = document.getElementById('addon56CompanionDrainBanner');
+      if (!drainBanner) {
+        drainBanner = document.createElement('div');
+        drainBanner.id = 'addon56CompanionDrainBanner';
+        drainBanner.style.cssText =
+          'margin-top:8px;padding:8px 10px;border-radius:10px;border:1px solid rgba(239,68,68,0.5);' +
+          'background:rgba(239,68,68,0.14);color:#fca5a5;font-size:11px;font-weight:700;' +
+          'display:flex;justify-content:space-between;align-items:center;gap:8px;';
+        companionBox.appendChild(drainBanner);
+      }
+      drainBanner.innerHTML = `
+        <span>${en ? 'Character Dead: -1 pt every 5 mins' : 'ตัวละครเสียชีวิต: ลด 1 แต้มทุก 5 นาที'}</span>
+        <button type="button" onclick="window.openRevivalQuestModal(true)"
+          style="padding:4px 9px;border-radius:8px;border:none;background:#ef4444;color:#fff;font-size:11px;font-weight:800;cursor:pointer;white-space:nowrap;">
+          ${en ? 'Revive Quest' : 'ทำเควสคืนชีพ'}
+        </button>
+      `;
+    } else {
+      if (spriteImg) spriteImg.classList.remove('addon56-dead-sprite');
+      const drainBanner = document.getElementById('addon56CompanionDrainBanner');
+      if (drainBanner) drainBanner.remove();
+    }
+  }
+
+  /* --- 4. Modal เควสสุ่มแบบง่าย เพื่อคืนชีพและเพิ่มเลือด 15% --- */
+  window.openRevivalQuestModal = function(forceShow = false) {
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.isDead) return;
+    if (!forceShow && document.getElementById('addon56RevivalModal')?.style.display === 'flex') return;
+
+    const en = isEn();
+    const dState = currentUser.deathState || { diedAt: Date.now(), lastDrainAt: Date.now(), quest: pickRandomRevivalQuest() };
+    const q = dState.quest || pickRandomRevivalQuest();
+
+    const lastDrain = Number(dState.lastDrainAt || dState.diedAt || Date.now());
+    const nextDrainSec = Math.max(1, Math.ceil((lastDrain + DRAIN_INTERVAL_MS - Date.now()) / 1000));
+    const remMin = Math.floor(nextDrainSec / 60);
+    const remSec = String(nextDrainSec % 60).padStart(2, '0');
+
+    let modal = document.getElementById('addon56RevivalModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'addon56RevivalModal';
+      modal.style.cssText =
+        'position:fixed;inset:0;z-index:10090;background:rgba(2,6,23,0.86);backdrop-filter:blur(6px);' +
+        'display:flex;align-items:center;justify-content:center;padding:16px;';
+      document.body.appendChild(modal);
+    }
+
+    modal.innerHTML = `
+      <div style="width:100%;max-width:410px;border-radius:18px;padding:18px;
+        background:#111827;border:1px solid rgba(239,68,68,0.55);color:#f8fafc;box-shadow:0 12px 36px rgba(0,0,0,0.6);">
+        
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <div style="width:34px;height:34px;border-radius:10px;background:rgba(239,68,68,0.2);
+              display:flex;align-items:center;justify-content:center;">
+              ${getSkullSvg(20, '#f87171')}
+            </div>
+            <div>
+              <div style="font-size:15px;font-weight:800;color:#f87171;">
+                ${en ? 'Character Died (0% HP)' : 'ตัวละครเสียชีวิต (HP 0%)'}
+              </div>
+              <div style="font-size:11px;color:#fca5a5;">
+                ${en ? `Draining -1 pt in ${remMin}:${remSec}` : `กำลังจะหัก -1 แต้มในอีก ${remMin}:${remSec} นาที`}
+              </div>
+            </div>
+          </div>
+          <button type="button" id="addon56MinimizeReviveBtn"
+            style="padding:5px 9px;border-radius:8px;border:1px solid rgba(148,163,184,0.3);background:#1e293b;color:#94a3b8;font-size:11px;cursor:pointer;">
+            ${en ? 'Hide' : 'ซ่อน'}
+          </button>
+        </div>
+
+        <div style="padding:12px;border-radius:13px;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.38);margin-bottom:12px;">
+          <div style="font-size:10px;font-weight:800;color:#34d399;letter-spacing:0.4px;margin-bottom:4px;">
+            ${en ? 'EASY REVIVAL QUEST (+15% HP)' : 'เควสสุ่มระดับง่ายเพื่อคืนชีพ (+15% HP)'}
+          </div>
+          <div style="font-size:14px;font-weight:800;color:#f8fafc;margin-bottom:4px;">
+            ${esc(en ? q.enTitle : q.thTitle)}
+          </div>
+          <div style="font-size:12px;color:#cbd5e1;line-height:1.45;">
+            ${esc(en ? q.enDesc : q.thDesc)}
+          </div>
+        </div>
+
+        <div style="margin-bottom:12px;">
+          <label style="display:block;font-size:11px;font-weight:700;color:#94a3b8;margin-bottom:5px;">
+            ${en ? 'Short confirmation note (min 5 chars):' : 'พิมพ์ยืนยันการทำเควสสั้นๆ (อย่างน้อย 5 ตัวอักษร):'}
+          </label>
+          <input id="addon56ReviveProofInput" type="text"
+            placeholder="${en ? 'e.g. Done drinking water' : 'เช่น ทำเสร็จเรียบร้อยแล้ว'}"
+            style="width:100%;box-sizing:border-box;min-height:40px;padding:8px 12px;border-radius:10px;
+            border:1px solid rgba(148,163,184,0.3);background:#0f172a;color:#f8fafc;font-size:13px;" />
+        </div>
+
+        <button type="button" id="addon56CompleteReviveBtn"
+          style="width:100%;min-height:44px;border:none;border-radius:12px;
+          background:linear-gradient(135deg,#059669,#10b981);color:#ffffff;font-size:14px;font-weight:800;cursor:pointer;">
+          ${en ? 'Complete Quest & Revive (+15% HP)' : 'ยืนยันทำเควสสำเร็จ & คืนชีพ (+15% HP)'}
+        </button>
+      </div>
+    `;
+
+    modal.style.display = 'flex';
+
+    document.getElementById('addon56MinimizeReviveBtn')?.addEventListener('click', () => {
+      _revivalModalDismissedForDeathAt = dState.diedAt;
+      modal.style.display = 'none';
+    });
+
+    document.getElementById('addon56CompleteReviveBtn')?.addEventListener('click', () => {
+      const note = String(document.getElementById('addon56ReviveProofInput')?.value || '').trim();
+      if (note.length < 5) {
+        alert(en ? 'Please enter at least 5 characters to confirm.' : 'กรุณาพิมพ์ยืนยันอย่างน้อย 5 ตัวอักษร');
+        return;
+      }
+
+      // ฟื้นฟูเลือดเป็น 15% และหยุดการหักแต้มทันที
+      writeExactHp(REVIVE_HP_PERCENT);
+      currentUser.isDead = false;
+      delete currentUser.deathState;
+
+      if (typeof saveCurrentUser === 'function') saveCurrentUser();
+      modal.style.display = 'none';
+      if (typeof renderAll === 'function') renderAll();
+      updateCompanionDeathUi();
+
+      if (typeof window.showIosInAppBanner === 'function') {
+        window.showIosInAppBanner(
+          en
+            ? 'Character Revived with 15% HP! Point drain stopped.'
+            : 'คืนชีพสำเร็จ! ฟื้นฟูเลือด 15% และหยุดการลดแต้มแล้ว',
+          'success'
+        );
+      }
+    });
+  };
+
+  /* --- 5. Hook ปุ่ม "ทดลองเจ็บ" และฟังก์ชัน renderAll / bootApp --- */
+  function bindTestHurtButtonHook() {
+    const hurtBtn = Array.from(document.querySelectorAll('button')).find((b) => {
+      const t = (b.textContent || '').trim();
+      return t.includes('ทดลองเจ็บ') || t.includes('Test Hurt');
+    });
+    if (hurtBtn && !hurtBtn.dataset.addon56Bound) {
+      hurtBtn.dataset.addon56Bound = '1';
+      hurtBtn.addEventListener('click', () => {
+        setTimeout(() => {
+          // ลดทีละ 25% ต่อการกด 1 ครั้ง เพื่อให้กดทดสอบลดลงถึง 0% ได้จริง
+          const cur = readRawHp();
+          if (cur >= 50 && cur - 25 < 50) {
+            writeExactHp(cur - 25);
+            if (typeof saveCurrentUser === 'function') saveCurrentUser();
+          }
+          evaluateDeathAndDrainState(false);
+        }, 60);
+      });
+    }
+  }
+
+  const _prevRenderAll56 = window.renderAll;
+  window.renderAll = function() {
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      writeExactHp(readRawHp());
+    }
+    const res = typeof _prevRenderAll56 === 'function' ? _prevRenderAll56.apply(this, arguments) : undefined;
+    bindTestHurtButtonHook();
+    updateCompanionDeathUi();
+    return res;
+  };
+
+  function start56() {
+    if (_deathLoopTimer) clearInterval(_deathLoopTimer);
+    bindTestHurtButtonHook();
+    evaluateDeathAndDrainState(false);
+
+    _deathLoopTimer = setInterval(() => {
+      if (typeof currentUser === 'undefined' || !currentUser) return;
+      bindTestHurtButtonHook();
+      evaluateDeathAndDrainState(false);
+    }, TICK_CHECK_MS);
+  }
+
+  const _prevBootApp56 = window.bootApp;
+  window.bootApp = function(user) {
+    const res = typeof _prevBootApp56 === 'function' ? _prevBootApp56.apply(this, arguments) : undefined;
+    setTimeout(start56, 350);
+    return res;
+  };
+
+  if (typeof currentUser !== 'undefined' && currentUser?.id) {
+    setTimeout(start56, 350);
+  }
+})();
