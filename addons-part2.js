@@ -6051,3 +6051,257 @@
     consolidateAllRedundantLoops();
   }, 650);
 })();
+/* === 58. ELEVATE AI ASSISTANT FAB ABOVE BOTTOM BAR & SYNC VISIBILITY === */
+(function initAddon58() {
+  const ADDON58_STYLE_ID = 'addon58_ai_fab_styles';
+  const ADDON58_FAB_SELECTORS = [
+    '.chat-fab',
+    '#aiChatFab',
+    '#openAiChatBtn',
+    '.ai-fab',
+    'button[onclick*="toggleChat"]'
+  ];
+  const ADDON58_WIN_SELECTORS = [
+    '#chatWindow',
+    '.chat-window',
+    '#aiChatModal',
+    '#chatModal'
+  ];
+
+  let addon58_debounceTimer = null;
+  let addon58_lastPublicChatOpen = null;
+
+  /* --- 1. ค้นหาปุ่มผู้ช่วย AI และหน้าต่างแชท AI ตัวจริงใน DOM --- */
+  function addon58_getAiFabElement() {
+    for (let i = 0; i < ADDON58_FAB_SELECTORS.length; i++) {
+      const el = document.querySelector(ADDON58_FAB_SELECTORS[i]);
+      if (el) return el;
+    }
+    return null;
+  }
+
+  function addon58_getAiChatWindowElement() {
+    for (let i = 0; i < ADDON58_WIN_SELECTORS.length; i++) {
+      const el = document.querySelector(ADDON58_WIN_SELECTORS[i]);
+      if (el) return el;
+    }
+    return null;
+  }
+
+  function addon58_isPublicChatOpen() {
+    const pubModal = document.getElementById('addon51FriendChatModal');
+    if (!pubModal) return false;
+    const styleDisplay = pubModal.style.display;
+    const computedDisplay = window.getComputedStyle(pubModal).display;
+    return styleDisplay === 'flex' || (styleDisplay !== 'none' && computedDisplay !== 'none');
+  }
+
+  /* --- 2. ฉีด CSS ยกตำแหน่งปุ่ม AI FAB และปรับระยะหน้าต่างแชท AI บน iOS / Android --- */
+  function addon58_injectStyles() {
+    if (document.getElementById(ADDON58_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = ADDON58_STYLE_ID;
+    style.textContent = `
+      /* ยกปุ่ม LifeFlow AI Assistant FAB ให้อยู่เหนือแถบเมนูด้านล่าง (#addon51IgBottomBar) */
+      .chat-fab,
+      #aiChatFab,
+      #openAiChatBtn,
+      .ai-fab,
+      button[onclick*="toggleChat"],
+      .addon58_ai_fab_elevated {
+        position: fixed !important;
+        bottom: calc(82px + env(safe-area-inset-bottom, 0px)) !important;
+        right: 14px !important;
+        z-index: 9996 !important;
+        transition: opacity 0.18s ease, transform 0.18s ease !important;
+      }
+
+      /* ซ่อนปุ่มผู้ช่วย AI ชั่วคราวเมื่อเปิดแชทสาธารณะ */
+      body.addon58_public_chat_active .chat-fab,
+      body.addon58_public_chat_active #aiChatFab,
+      body.addon58_public_chat_active #openAiChatBtn,
+      body.addon58_public_chat_active .ai-fab,
+      body.addon58_public_chat_active button[onclick*="toggleChat"],
+      .addon58_ai_fab_hidden {
+        display: none !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+
+      /* ปรับระยะหน้าต่างแชท AI (#chatWindow) ไม่ให้ถูกแถบเมนูด้านล่างหรือคีย์บอร์ด iOS/Android บัง */
+      #chatWindow,
+      .chat-window,
+      .addon58_ai_win_elevated {
+        position: fixed !important;
+        right: 14px !important;
+        bottom: calc(142px + env(safe-area-inset-bottom, 0px)) !important;
+        max-height: calc(100dvh - 165px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+        z-index: 9997 !important;
+        padding-bottom: env(safe-area-inset-bottom, 0px) !important;
+      }
+
+      #chatWindow form,
+      .chat-window form {
+        padding-bottom: max(8px, env(safe-area-inset-bottom, 0px)) !important;
+      }
+
+      @media (max-width: 480px) {
+        #chatWindow,
+        .chat-window,
+        .addon58_ai_win_elevated {
+          left: 12px !important;
+          right: 12px !important;
+          width: auto !important;
+          max-width: none !important;
+        }
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- 3. อัปเดตตำแหน่งและสถานะการแสดงผลของปุ่ม AI และหน้าต่างแชท AI --- */
+  function addon58_syncAiFabAndWindow() {
+    addon58_injectStyles();
+
+    const fab = addon58_getAiFabElement();
+    const win = addon58_getAiChatWindowElement();
+    const pubOpen = addon58_isPublicChatOpen();
+
+    if (addon58_lastPublicChatOpen !== pubOpen) {
+      addon58_lastPublicChatOpen = pubOpen;
+      document.body.classList.toggle('addon58_public_chat_active', pubOpen);
+    }
+
+    if (fab) {
+      fab.classList.add('addon58_ai_fab_elevated');
+      if (pubOpen) {
+        fab.classList.add('addon58_ai_fab_hidden');
+        fab.style.setProperty('display', 'none', 'important');
+      } else {
+        fab.classList.remove('addon58_ai_fab_hidden');
+        fab.style.removeProperty('display');
+        fab.style.setProperty('bottom', 'calc(82px + env(safe-area-inset-bottom, 0px))', 'important');
+        fab.style.setProperty('right', '14px', 'important');
+        fab.style.setProperty('z-index', '9996', 'important');
+      }
+    }
+
+    if (win) {
+      win.classList.add('addon58_ai_win_elevated');
+      if (pubOpen && !win.classList.contains('hidden')) {
+        win.classList.add('hidden');
+      }
+      addon58_adjustForMobileKeyboard(win, fab);
+    }
+  }
+
+  /* --- 4. ปรับระยะอัตโนมัติเมื่อคีย์บอร์ดมือถือ (iOS Safari / Android) เด้งขึ้นมา --- */
+  function addon58_adjustForMobileKeyboard(winEl, fabEl) {
+    if (!window.visualViewport) return;
+    const vv = window.visualViewport;
+    const keyboardHeight = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+
+    if (keyboardHeight > 90) {
+      // คีย์บอร์ดกำลังเปิดอยู่ -> ดันหน้าต่างแชท AI ขึ้นเหนือคีย์บอร์ดทันที
+      if (winEl && !winEl.classList.contains('hidden')) {
+        winEl.style.setProperty('bottom', (keyboardHeight + 12) + 'px', 'important');
+        winEl.style.setProperty('max-height', Math.max(220, vv.height - 24) + 'px', 'important');
+      }
+      if (fabEl && !addon58_isPublicChatOpen()) {
+        fabEl.style.setProperty('bottom', (keyboardHeight + 12) + 'px', 'important');
+      }
+    } else {
+      // คีย์บอร์ดปิด -> คืนระยะมาตรฐานเหนือแถบเมนูด้านล่าง
+      if (winEl) {
+        winEl.style.setProperty('bottom', 'calc(142px + env(safe-area-inset-bottom, 0px))', 'important');
+        winEl.style.setProperty(
+          'max-height',
+          'calc(100dvh - 165px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))',
+          'important'
+        );
+      }
+      if (fabEl && !addon58_isPublicChatOpen()) {
+        fabEl.style.setProperty('bottom', 'calc(82px + env(safe-area-inset-bottom, 0px))', 'important');
+      }
+    }
+  }
+
+  /* --- 5. Non-Destructive Function Wrapping ครอบฟังก์ชันเดิม --- */
+  const addon58_prevToggleChat = window.toggleChat;
+  window.toggleChat = function() {
+    const res = typeof addon58_prevToggleChat === 'function'
+      ? addon58_prevToggleChat.apply(this, arguments)
+      : undefined;
+    addon58_syncAiFabAndWindow();
+    const chatInput = document.getElementById('chatInput');
+    const win = addon58_getAiChatWindowElement();
+    if (chatInput && win && !win.classList.contains('hidden')) {
+      setTimeout(() => chatInput.focus(), 60);
+    }
+    return res;
+  };
+
+  const addon58_prevOpenPublicChat = window.openFriendsRealtimeChatModal;
+  window.openFriendsRealtimeChatModal = async function() {
+    const res = typeof addon58_prevOpenPublicChat === 'function'
+      ? await addon58_prevOpenPublicChat.apply(this, arguments)
+      : undefined;
+    addon58_syncAiFabAndWindow();
+    return res;
+  };
+
+  const addon58_prevBootApp = window.bootApp;
+  window.bootApp = function() {
+    const res = typeof addon58_prevBootApp === 'function'
+      ? addon58_prevBootApp.apply(this, arguments)
+      : undefined;
+    setTimeout(addon58_syncAiFabAndWindow, 200);
+    return res;
+  };
+
+  /* --- 6. MutationObserver พร้อม Debounce เฝ้าดูการเปิด/ปิดหน้าต่างแชทสาธารณะ --- */
+  function addon58_scheduleSync() {
+    if (addon58_debounceTimer) clearTimeout(addon58_debounceTimer);
+    addon58_debounceTimer = setTimeout(addon58_syncAiFabAndWindow, 80);
+  }
+
+  function addon58_initObserverAndViewport() {
+    addon58_syncAiFabAndWindow();
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', addon58_scheduleSync);
+      window.visualViewport.addEventListener('scroll', addon58_scheduleSync);
+    }
+    window.addEventListener('resize', addon58_scheduleSync);
+
+    if (document.body) {
+      const observer = new MutationObserver((mutations) => {
+        for (let i = 0; i < mutations.length; i++) {
+          const t = mutations[i].target;
+          if (
+            t &&
+            (t.id === 'addon51FriendChatModal' ||
+              t.id === 'addon51IgBottomBar' ||
+              t.id === 'chatWindow' ||
+              t === document.body)
+          ) {
+            addon58_scheduleSync();
+            break;
+          }
+        }
+      });
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['style', 'class']
+      });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon58_initObserverAndViewport);
+  } else {
+    addon58_initObserverAndViewport();
+  }
+})();
