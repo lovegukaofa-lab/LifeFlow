@@ -3792,3 +3792,61 @@
 
   setTimeout(start52, 400);
 })();
+/* === 53. REPLACE PAPER PLANE ICON WITH PEN SVG ICON (NO EMOJI) === */
+(function replacePaperPlaneWithPenSvg() {
+  function createPenSvg(size, strokeWidth) {
+    return (
+      '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" ' +
+      'stroke="#ffffff" stroke-width="' + strokeWidth + '" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M12 20h9"></path>' +
+      '<path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>' +
+      '</svg>'
+    );
+  }
+
+  function applyPenIcons() {
+    // 1. ปุ่มหลักบนแถบด้านล่าง (#addon51NavChatBtn)
+    const navBtn = document.getElementById('addon51NavChatBtn');
+    if (navBtn) {
+      const oldSvg = navBtn.querySelector('svg');
+      if (oldSvg && !navBtn.dataset.penReplaced) {
+        oldSvg.outerHTML = createPenSvg(22, 2);
+        navBtn.dataset.penReplaced = '1';
+      }
+    }
+
+    // 2. ไอคอนวงกลมตรงส่วนหัวของหน้าต่างแชท (#addon51FriendChatModal)
+    const modal = document.getElementById('addon51FriendChatModal');
+    if (modal) {
+      const headerSvg = modal.querySelector('div:first-child svg');
+      if (headerSvg && !headerSvg.dataset.penReplaced) {
+        headerSvg.outerHTML = createPenSvg(18, 2.2);
+        const newHeaderSvg = modal.querySelector('div:first-child svg');
+        if (newHeaderSvg) newHeaderSvg.dataset.penReplaced = '1';
+      }
+
+      // 3. ปุ่มส่งข้อความข้างช่องพิมพ์ (#addon51ChatSendBtn)
+      const sendBtn = document.getElementById('addon51ChatSendBtn');
+      if (sendBtn && !sendBtn.dataset.penReplaced) {
+        sendBtn.innerHTML = createPenSvg(18, 2.2);
+        sendBtn.dataset.penReplaced = '1';
+      }
+    }
+  }
+
+  const obs = new MutationObserver(applyPenIcons);
+
+  function start53() {
+    applyPenIcons();
+    if (document.body) {
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', start53);
+  } else {
+    start53();
+  }
+  setInterval(applyPenIcons, 800);
+})();
