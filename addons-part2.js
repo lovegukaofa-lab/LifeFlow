@@ -4852,3 +4852,146 @@
     setTimeout(start56, 350);
   }
 })();
+/* === FIX: ANTI-REPEAT POPUP & ONE-TIME PENALTY LOCK (IOS & ANDROID) === */
+(function initAntiRepeatPopupAndPenaltyLock() {
+  const LOCK_STORAGE_KEY = 'lifeflow_event_locks_v1';
+
+  function getEventLocks() {
+    try {
+      return JSON.parse(localStorage.getItem(LOCK_STORAGE_KEY) || '{}');
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function setEventLock(lockId) {
+    if (!lockId) return;
+    const locks = getEventLocks();
+    locks[lockId] = Date.now();
+    // ล้าง lock เก่าที่เกิน 7 วันเพื่อประหยัดพื้นที่
+    const cutoff = Date.now() - 7 * 86400000;
+    Object.keys(locks).forEach(k => {
+      if (locks[k] < cutoff) delete locks[k];
+    });
+    try {
+      localStorage.setItem(LOCK_STORAGE_KEY, JSON.stringify(locks));
+    } catch (e) {}
+  }
+
+  function hasEventLock(lockId) {
+    return Boolean(lockId && getEventLocks()[lockId]);
+  }
+
+  function getUserKey() {
+    if (typeof currentUser === 'undefined' || !currentUser?.id) return '';
+    return encodeURIComponent(String(currentUser.id).trim().toLowerCase()).replace(/\./g, '%2E');
+  }
+
+  function syncPatchToCloud(patchObj) {
+    const key = getUserKey();
+    const dbUrl = typeof FIREBASE_DB_URL !== 'undefined'
+      ? FIREBASE_DB_URL
+      : 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+    if (!key || !patchObj) return;
+
+    fetch(`${dbUrl}/users/${key}.json`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify(patchObj)
+    }).catch(() => {});
+  }
+
+  /* 1. ล็อกเควสประจำวัน (Section 22) ไม่ให้เด้งซ้ำเมื่อรีเฟรชหน้าเว็บ */
+  const _origOpenDailyQuest = window.openDailyQuestModal;
+  window.openDailyQuestModal = function(isManualOpen = false) {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    const today = typeof window.todayStr === 'function'
+      ? window.todayStr()
+      : new Date().toISOString().split('T')[0];
+
+    const popupLockId = `dq_auto_popup_${currentUser.id}_${today}`;
+
+    if (!isManualOpen) {
+      if (hasEventLock(popupLockId)) return;
+      if (currentUser.dailyQuest && currentUser.dailyQuest.date === today && currentUser.dailyQuest.status !== 'pending') {
+        setEventLock(popupLockId);
+        return;
+      }
+      setEventLock(popupLockId);
+    }
+
+    if (typeof _origOpenDailyQuest === 'function') {
+      return _origOpenDailyQuest.apply(this, arguments);
+    }
+  };
+
+  /* 2. ล็อกการหักแต้มเควสล้มเหลวข้ามวัน (Section 22) ให้หักครั้งเดียวและบันทึกขึ้น Cloud ทันที */
+  const _origSaveUserLock = window.saveCurrentUser;
+  window.saveCurrentUser = function() {
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      const q = currentUser.dailyQuest;
+      if (q && q.id && (q.status === 'failed' || q.status === 'completed' || q.status === 'declined')) {
+        setEventLock(`dq_state_${currentUser.id}_${q.id}`);
+      }
+
+      // ล็อกประวัติการหักแต้มจาก Fraud Report (Section 19) ลง localStorage ถาวร
+      if (Array.isArray(currentUser.proofLogs)) {
+        currentUser.proofLogs.forEach(lg => {
+          if (lg?.id && lg?.pendingPenalty?.applied) {
+            setEventLock(`fraud_pen_${currentUser.id}_${lg.id}`);
+          }
+        });
+      }
+    }
+
+    const res = typeof _origSaveUserLock === 'function'
+      ? _origSaveUserLock.apply(this, arguments)
+      : undefined;
+
+    // ส่ง PATCH เฉพาะจุดสำคัญขึ้น Firebase ทันทีป้องกันข้อมูลเก่าทับตอนรีเฟรช
+    if (typeof currentUser !== 'undefined' && currentUser?.id) {
+      syncPatchToCloud({
+        points: currentUser.points,
+        hp: currentUser.hp,
+        lastLoginDate: currentUser.lastLoginDate,
+        dailyQuest: currentUser.dailyQuest || null,
+        proofLogs: currentUser.proofLogs || [],
+        shameBanner: currentUser.shameBanner || ''
+      });
+    }
+    return res;
+  };
+
+  /* 3. ป้องกัน syncCloudSocialState ดึงข้อมูลเก่ามาหักแต้มซ้ำตอนรีเฟรช */
+  const _origSyncCloudLock = window.syncCloudSocialState;
+  window.syncCloudSocialState = async function() {
+    if (typeof currentUser !== 'undefined' && currentUser && Array.isArray(currentUser.proofLogs)) {
+      currentUser.proofLogs.forEach(lg => {
+        if (lg?.id && hasEventLock(`fraud_pen_${currentUser.id}_${lg.id}`) && lg.pendingPenalty) {
+          lg.pendingPenalty.applied = true;
+          lg.penalized = true;
+        }
+      });
+    }
+
+    const res = typeof _origSyncCloudLock === 'function'
+      ? await _origSyncCloudLock.apply(this, arguments)
+      : undefined;
+
+    if (typeof currentUser !== 'undefined' && currentUser && Array.isArray(currentUser.proofLogs)) {
+      let fixed = false;
+      currentUser.proofLogs.forEach(lg => {
+        if (lg?.id && hasEventLock(`fraud_pen_${currentUser.id}_${lg.id}`) && lg.pendingPenalty && !lg.pendingPenalty.applied) {
+          lg.pendingPenalty.applied = true;
+          lg.penalized = true;
+          fixed = true;
+        }
+      });
+      if (fixed && typeof window.saveCurrentUser === 'function') {
+        window.saveCurrentUser();
+      }
+    }
+    return res;
+  };
+})();
