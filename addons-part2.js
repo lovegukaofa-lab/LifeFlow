@@ -4995,3 +4995,109 @@
     return res;
   };
 })();
+/* === FIX: PUBLIC CHAT KEYBOARD VIEWPORT & MESSAGE STABILITY === */
+(function initPublicChatStabilityFix() {
+  // 1. CSS จัดการความสูงตอนเปิดคีย์บอร์ดบนมือถือ (Android & iOS) และซ่อนแถบเมนูล่างตอนเข้าห้องแชท
+  const styleId = 'lifeflow-chat-viewport-fix-style';
+  if (!document.getElementById(styleId)) {
+    const st = document.createElement('style');
+    st.id = styleId;
+    st.textContent = `
+      body.chat-modal-open {
+        overflow: hidden !important;
+        position: fixed !important;
+        width: 100% !important;
+      }
+      /* ซ่อนแถบเมนูด้านล่าง (TH-EN / ปุ่มดินสอ) ชั่วคราวตอนเปิดแชท เพื่อไม่ให้คีย์บอร์ดดันขึ้นมาบัง */
+      body.chat-modal-open #bottomFloatingDock,
+      body.chat-modal-open .bottom-nav-bar,
+      body.chat-modal-open [id*="bottomBar"] {
+        display: none !important;
+      }
+      /* ล็อกกล่องแชทให้พอดีกับพื้นที่เหนือคีย์บอร์ดจริง */
+      .lf-chat-fixed-viewport {
+        position: fixed !important;
+        top: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        height: 100dvh !important;
+        max-height: 100dvh !important;
+        display: flex !important;
+        flex-direction: column !important;
+        z-index: 99990 !important;
+      }
+    `;
+    document.head.appendChild(st);
+  }
+
+  // 2. ปรับความสูงตาม visualViewport อัตโนมัติเมื่อคีย์บอร์ดเด้งขึ้น/หุบลง
+  function syncChatHeightWithKeyboard() {
+    const chatModal = document.querySelector('#publicChatModal, [id*="publicChat"], [id*="ephemeralChat"]');
+    if (!chatModal) return;
+
+    const isVisible = chatModal.style.display !== 'none' && !chatModal.classList.contains('hidden');
+    if (isVisible) {
+      document.body.classList.add('chat-modal-open');
+      chatModal.classList.add('lf-chat-fixed-viewport');
+      if (window.visualViewport) {
+        chatModal.style.height = `${window.visualViewport.height}px`;
+        chatModal.style.top = `${window.visualViewport.offsetTop}px`;
+      }
+      // เลื่อนดูข้อความล่าสุดอัตโนมัติ
+      const msgBox = chatModal.querySelector('[id*="Messages"], [id*="msgList"], .chat-messages');
+      if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
+    } else {
+      document.body.classList.remove('chat-modal-open');
+    }
+  }
+
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncChatHeightWithKeyboard);
+    window.visualViewport.addEventListener('scroll', syncChatHeightWithKeyboard);
+  }
+
+  // ตรวจจับการเปิด/ปิดหน้าต่างแชท
+  const observer = new MutationObserver(() => syncChatHeightWithKeyboard());
+  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
+
+  // 3. แก้ปัญหาข้อความฝั่งเพื่อนหายๆ มาๆ (ป้องกันการล้างหน้าจอก่อนโหลดเสร็จ + รองรับ timestamp ทุกรูปแบบ)
+  const CHAT_CACHE_KEY = 'lifeflow_public_chat_cache_v1';
+  const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+
+  window.normalizeChatTimestamp = function(rawTs) {
+    if (!rawTs) return Date.now();
+    if (typeof rawTs === 'number') {
+      // รองรับทั้งหน่วยวินาที (10 หลัก) และมิลลิวินาที (13 หลัก)
+      return rawTs < 1e12 ? rawTs * 1000 : rawTs;
+    }
+    const parsed = Date.parse(rawTs);
+    return isNaN(parsed) ? Date.now() : parsed;
+  };
+
+  window.mergeAndFilterChatMessages = function(incomingList) {
+    let cached = [];
+    try {
+      cached = JSON.parse(localStorage.getItem(CHAT_CACHE_KEY) || '[]');
+    } catch (e) {}
+
+    const map = new Map();
+    const now = Date.now();
+
+    // รวมข้อความเก่าในแคชกับข้อความใหม่ที่เพิ่งดึงจาก Firebase
+    [...cached, ...(Array.isArray(incomingList) ? incomingList : [])].forEach(msg => {
+      if (!msg || !msg.text) return;
+      const ts = window.normalizeChatTimestamp(msg.ts || msg.timestamp || msg.createdAt);
+      // เผื่อเวลาเครื่องคลาดเคลื่อน 5 นาที (ไม่ให้ตัดข้อความเพื่อนทิ้งก่อนเวลา)
+      if (now - ts <= TWO_HOURS_MS + 300000) {
+        const id = msg.id || `${msg.senderId || msg.uid || 'u'}_${ts}_${msg.text.slice(0, 12)}`;
+        map.set(id, { ...msg, id, ts });
+      }
+    });
+
+    const merged = Array.from(map.values()).sort((a, b) => a.ts - b.ts);
+    try {
+      localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(merged));
+    } catch (e) {}
+    return merged;
+  };
+})();
