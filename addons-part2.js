@@ -4852,30 +4852,22 @@
     setTimeout(start56, 350);
   }
 })();
-/* === FIX: ANTI-REPEAT POPUP & ONE-TIME PENALTY LOCK (IOS & ANDROID) === */
-(function initAntiRepeatPopupAndPenaltyLock() {
+/* === SECTION 57: ANTI-REPEAT POPUP & ONE-TIME PENALTY LOCK (IOS & ANDROID) === */
+(function initSection57AntiRepeatLock() {
   const LOCK_STORAGE_KEY = 'lifeflow_event_locks_v1';
 
   function getEventLocks() {
-    try {
-      return JSON.parse(localStorage.getItem(LOCK_STORAGE_KEY) || '{}');
-    } catch (e) {
-      return {};
-    }
+    try { return JSON.parse(localStorage.getItem(LOCK_STORAGE_KEY) || '{}'); }
+    catch (e) { return {}; }
   }
 
   function setEventLock(lockId) {
     if (!lockId) return;
     const locks = getEventLocks();
     locks[lockId] = Date.now();
-    // ล้าง lock เก่าที่เกิน 7 วันเพื่อประหยัดพื้นที่
     const cutoff = Date.now() - 7 * 86400000;
-    Object.keys(locks).forEach(k => {
-      if (locks[k] < cutoff) delete locks[k];
-    });
-    try {
-      localStorage.setItem(LOCK_STORAGE_KEY, JSON.stringify(locks));
-    } catch (e) {}
+    Object.keys(locks).forEach(k => { if (locks[k] < cutoff) delete locks[k]; });
+    try { localStorage.setItem(LOCK_STORAGE_KEY, JSON.stringify(locks)); } catch (e) {}
   }
 
   function hasEventLock(lockId) {
@@ -4883,7 +4875,7 @@
   }
 
   function getUserKey() {
-    if (typeof currentUser === 'undefined' || !currentUser?.id) return '';
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.id) return '';
     return encodeURIComponent(String(currentUser.id).trim().toLowerCase()).replace(/\./g, '%2E');
   }
 
@@ -4891,10 +4883,10 @@
     const key = getUserKey();
     const dbUrl = typeof FIREBASE_DB_URL !== 'undefined'
       ? FIREBASE_DB_URL
-      : 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+      : ['https:/', 'lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app'].join('/');
     if (!key || !patchObj) return;
 
-    fetch(`${dbUrl}/users/${key}.json`, {
+    fetch([dbUrl, 'users', key + '.json'].join('/'), {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       keepalive: true,
@@ -4902,7 +4894,6 @@
     }).catch(() => {});
   }
 
-  /* 1. ล็อกเควสประจำวัน (Section 22) ไม่ให้เด้งซ้ำเมื่อรีเฟรชหน้าเว็บ */
   const _origOpenDailyQuest = window.openDailyQuestModal;
   window.openDailyQuestModal = function(isManualOpen = false) {
     if (typeof currentUser === 'undefined' || !currentUser) return;
@@ -4910,7 +4901,7 @@
       ? window.todayStr()
       : new Date().toISOString().split('T')[0];
 
-    const popupLockId = `dq_auto_popup_${currentUser.id}_${today}`;
+    const popupLockId = 'dq_auto_popup_' + currentUser.id + '_' + today;
 
     if (!isManualOpen) {
       if (hasEventLock(popupLockId)) return;
@@ -4926,20 +4917,17 @@
     }
   };
 
-  /* 2. ล็อกการหักแต้มเควสล้มเหลวข้ามวัน (Section 22) ให้หักครั้งเดียวและบันทึกขึ้น Cloud ทันที */
   const _origSaveUserLock = window.saveCurrentUser;
   window.saveCurrentUser = function() {
     if (typeof currentUser !== 'undefined' && currentUser) {
       const q = currentUser.dailyQuest;
       if (q && q.id && (q.status === 'failed' || q.status === 'completed' || q.status === 'declined')) {
-        setEventLock(`dq_state_${currentUser.id}_${q.id}`);
+        setEventLock('dq_state_' + currentUser.id + '_' + q.id);
       }
-
-      // ล็อกประวัติการหักแต้มจาก Fraud Report (Section 19) ลง localStorage ถาวร
       if (Array.isArray(currentUser.proofLogs)) {
         currentUser.proofLogs.forEach(lg => {
-          if (lg?.id && lg?.pendingPenalty?.applied) {
-            setEventLock(`fraud_pen_${currentUser.id}_${lg.id}`);
+          if (lg && lg.id && lg.pendingPenalty && lg.pendingPenalty.applied) {
+            setEventLock('fraud_pen_' + currentUser.id + '_' + lg.id);
           }
         });
       }
@@ -4949,8 +4937,7 @@
       ? _origSaveUserLock.apply(this, arguments)
       : undefined;
 
-    // ส่ง PATCH เฉพาะจุดสำคัญขึ้น Firebase ทันทีป้องกันข้อมูลเก่าทับตอนรีเฟรช
-    if (typeof currentUser !== 'undefined' && currentUser?.id) {
+    if (typeof currentUser !== 'undefined' && currentUser && currentUser.id) {
       syncPatchToCloud({
         points: currentUser.points,
         hp: currentUser.hp,
@@ -4963,12 +4950,11 @@
     return res;
   };
 
-  /* 3. ป้องกัน syncCloudSocialState ดึงข้อมูลเก่ามาหักแต้มซ้ำตอนรีเฟรช */
   const _origSyncCloudLock = window.syncCloudSocialState;
   window.syncCloudSocialState = async function() {
     if (typeof currentUser !== 'undefined' && currentUser && Array.isArray(currentUser.proofLogs)) {
       currentUser.proofLogs.forEach(lg => {
-        if (lg?.id && hasEventLock(`fraud_pen_${currentUser.id}_${lg.id}`) && lg.pendingPenalty) {
+        if (lg && lg.id && hasEventLock('fraud_pen_' + currentUser.id + '_' + lg.id) && lg.pendingPenalty) {
           lg.pendingPenalty.applied = true;
           lg.penalized = true;
         }
@@ -4982,7 +4968,7 @@
     if (typeof currentUser !== 'undefined' && currentUser && Array.isArray(currentUser.proofLogs)) {
       let fixed = false;
       currentUser.proofLogs.forEach(lg => {
-        if (lg?.id && hasEventLock(`fraud_pen_${currentUser.id}_${lg.id}`) && lg.pendingPenalty && !lg.pendingPenalty.applied) {
+        if (lg && lg.id && hasEventLock('fraud_pen_' + currentUser.id + '_' + lg.id) && lg.pendingPenalty && !lg.pendingPenalty.applied) {
           lg.pendingPenalty.applied = true;
           lg.penalized = true;
           fixed = true;
@@ -4995,9 +4981,9 @@
     return res;
   };
 })();
-/* === FIX: PUBLIC CHAT KEYBOARD VIEWPORT & MESSAGE STABILITY === */
-(function initPublicChatStabilityFix() {
-  // 1. CSS จัดการความสูงตอนเปิดคีย์บอร์ดบนมือถือ (Android & iOS) และซ่อนแถบเมนูล่างตอนเข้าห้องแชท
+
+/* === SECTION 58: PUBLIC CHAT KEYBOARD VIEWPORT & MESSAGE STABILITY === */
+(function initSection58PublicChatFix() {
   const styleId = 'lifeflow-chat-viewport-fix-style';
   if (!document.getElementById(styleId)) {
     const st = document.createElement('style');
@@ -5008,13 +4994,11 @@
         position: fixed !important;
         width: 100% !important;
       }
-      /* ซ่อนแถบเมนูด้านล่าง (TH-EN / ปุ่มดินสอ) ชั่วคราวตอนเปิดแชท เพื่อไม่ให้คีย์บอร์ดดันขึ้นมาบัง */
       body.chat-modal-open #bottomFloatingDock,
       body.chat-modal-open .bottom-nav-bar,
       body.chat-modal-open [id*="bottomBar"] {
         display: none !important;
       }
-      /* ล็อกกล่องแชทให้พอดีกับพื้นที่เหนือคีย์บอร์ดจริง */
       .lf-chat-fixed-viewport {
         position: fixed !important;
         top: 0 !important;
@@ -5030,7 +5014,6 @@
     document.head.appendChild(st);
   }
 
-  // 2. ปรับความสูงตาม visualViewport อัตโนมัติเมื่อคีย์บอร์ดเด้งขึ้น/หุบลง
   function syncChatHeightWithKeyboard() {
     const chatModal = document.querySelector('#publicChatModal, [id*="publicChat"], [id*="ephemeralChat"]');
     if (!chatModal) return;
@@ -5040,10 +5023,9 @@
       document.body.classList.add('chat-modal-open');
       chatModal.classList.add('lf-chat-fixed-viewport');
       if (window.visualViewport) {
-        chatModal.style.height = `${window.visualViewport.height}px`;
-        chatModal.style.top = `${window.visualViewport.offsetTop}px`;
+        chatModal.style.height = window.visualViewport.height + 'px';
+        chatModal.style.top = window.visualViewport.offsetTop + 'px';
       }
-      // เลื่อนดูข้อความล่าสุดอัตโนมัติ
       const msgBox = chatModal.querySelector('[id*="Messages"], [id*="msgList"], .chat-messages');
       if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
     } else {
@@ -5056,18 +5038,15 @@
     window.visualViewport.addEventListener('scroll', syncChatHeightWithKeyboard);
   }
 
-  // ตรวจจับการเปิด/ปิดหน้าต่างแชท
   const observer = new MutationObserver(() => syncChatHeightWithKeyboard());
   observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
 
-  // 3. แก้ปัญหาข้อความฝั่งเพื่อนหายๆ มาๆ (ป้องกันการล้างหน้าจอก่อนโหลดเสร็จ + รองรับ timestamp ทุกรูปแบบ)
   const CHAT_CACHE_KEY = 'lifeflow_public_chat_cache_v1';
   const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
 
   window.normalizeChatTimestamp = function(rawTs) {
     if (!rawTs) return Date.now();
     if (typeof rawTs === 'number') {
-      // รองรับทั้งหน่วยวินาที (10 หลัก) และมิลลิวินาที (13 หลัก)
       return rawTs < 1e12 ? rawTs * 1000 : rawTs;
     }
     const parsed = Date.parse(rawTs);
@@ -5076,28 +5055,82 @@
 
   window.mergeAndFilterChatMessages = function(incomingList) {
     let cached = [];
-    try {
-      cached = JSON.parse(localStorage.getItem(CHAT_CACHE_KEY) || '[]');
-    } catch (e) {}
+    try { cached = JSON.parse(localStorage.getItem(CHAT_CACHE_KEY) || '[]'); } catch (e) {}
 
     const map = new Map();
     const now = Date.now();
 
-    // รวมข้อความเก่าในแคชกับข้อความใหม่ที่เพิ่งดึงจาก Firebase
     [...cached, ...(Array.isArray(incomingList) ? incomingList : [])].forEach(msg => {
       if (!msg || !msg.text) return;
       const ts = window.normalizeChatTimestamp(msg.ts || msg.timestamp || msg.createdAt);
-      // เผื่อเวลาเครื่องคลาดเคลื่อน 5 นาที (ไม่ให้ตัดข้อความเพื่อนทิ้งก่อนเวลา)
       if (now - ts <= TWO_HOURS_MS + 300000) {
-        const id = msg.id || `${msg.senderId || msg.uid || 'u'}_${ts}_${msg.text.slice(0, 12)}`;
+        const id = msg.id || (msg.senderId || msg.uid || 'u') + '_' + ts + '_' + msg.text.slice(0, 12);
         map.set(id, { ...msg, id, ts });
       }
     });
 
     const merged = Array.from(map.values()).sort((a, b) => a.ts - b.ts);
-    try {
-      localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(merged));
-    } catch (e) {}
+    try { localStorage.setItem(CHAT_CACHE_KEY, JSON.stringify(merged)); } catch (e) {}
     return merged;
   };
+})();
+
+/* === SECTION 59: STOP MISSED-DAY DEDUCTION LOOP & ONE-TIME REFUND === */
+(function initSection59MissedDayGuard() {
+  const today = new Date().toISOString().split('T')[0];
+  const LOCAL_LOCK_KEY = 'lifeflow_missed_day_checked_' + today;
+
+  const _origAlert = window.alert;
+  window.alert = function(msg) {
+    const text = String(msg || '');
+    const isMissedDayAlert =
+      text.includes('คุณหายไป') ||
+      text.includes('โดนหัก -') ||
+      (text.toLowerCase().includes('missed') && text.toLowerCase().includes('day'));
+
+    if (isMissedDayAlert) {
+      if (localStorage.getItem(LOCAL_LOCK_KEY) === '1') {
+        if (typeof currentUser !== 'undefined' && currentUser) {
+          currentUser.lastLoginDate = today;
+          if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+        }
+        return;
+      }
+      localStorage.setItem(LOCAL_LOCK_KEY, '1');
+      if (typeof currentUser !== 'undefined' && currentUser) {
+        currentUser.lastLoginDate = today;
+      }
+    }
+    return _origAlert.apply(this, arguments);
+  };
+
+  function enforceTodayLoginDate() {
+    if (typeof currentUser === 'undefined' || !currentUser || !currentUser.id) return;
+    if (currentUser.lastLoginDate !== today) {
+      currentUser.lastLoginDate = today;
+      localStorage.setItem(LOCAL_LOCK_KEY, '1');
+      if (typeof window.saveCurrentUser === 'function') {
+        window.saveCurrentUser();
+      }
+    }
+  }
+
+  enforceTodayLoginDate();
+  setTimeout(enforceTodayLoginDate, 300);
+  setTimeout(enforceTodayLoginDate, 1500);
+
+  // คืน 16 แต้มที่โดนหักเกินไป 1 ครั้ง
+  const REFUND_KEY = 'lifeflow_refund_2026_12_06_done';
+  if (localStorage.getItem(REFUND_KEY) !== '1') {
+    const timer = setInterval(() => {
+      if (typeof currentUser !== 'undefined' && currentUser && currentUser.id) {
+        clearInterval(timer);
+        localStorage.setItem(REFUND_KEY, '1');
+        currentUser.points = Number(currentUser.points || 0) + 16;
+        currentUser.lastLoginDate = today;
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+        if (typeof window.renderAll === 'function') window.renderAll();
+      }
+    }, 400);
+  }
 })();
