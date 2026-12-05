@@ -2603,3 +2603,689 @@
     });
   };
 })();
+/* === 51. INSTAGRAM-STYLE BOTTOM NAV BAR & MUTUAL-FRIENDS REALTIME CHAT === */
+(function initIgBottomNavAndFriendChat() {
+  const DB_URL = typeof FIREBASE_DB_URL !== 'undefined'
+    ? FIREBASE_DB_URL
+    : ['https:/', 'lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app'].join('/');
+
+  const CHAT_POLL_MS = 3500;
+  const LAST_READ_KEY_PREFIX = 'lifeflow_friend_chat_last_read_';
+
+  let _chatPollTimer = null;
+  let _cachedFriendIds = new Set();
+  let _cachedUserProfiles = {};
+  let _lastProfileSyncAt = 0;
+  let _latestVisibleMessages = [];
+
+  function isEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function safeKey(id) {
+    if (typeof safeCloudKey === 'function') return safeCloudKey(id);
+    return encodeURIComponent(String(id || '').trim().toLowerCase()).replace(/\./g, '%2E');
+  }
+
+  function normId(id) {
+    return String(id || '').trim().toLowerCase();
+  }
+
+  function formatChatTime(ts) {
+    const d = new Date(Number(ts) || Date.now());
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const now = new Date();
+    const isToday =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    if (isToday) return hh + ':' + mm;
+    const dd = String(d.getDate()).padStart(2, '0');
+    const mo = String(d.getMonth() + 1).padStart(2, '0');
+    return dd + '/' + mo + ' ' + hh + ':' + mm;
+  }
+
+  function getLastReadTs() {
+    if (typeof currentUser === 'undefined' || !currentUser?.id) return 0;
+    return Number(localStorage.getItem(LAST_READ_KEY_PREFIX + normId(currentUser.id)) || 0);
+  }
+
+  function setLastReadTs(ts) {
+    if (typeof currentUser === 'undefined' || !currentUser?.id) return;
+    localStorage.setItem(LAST_READ_KEY_PREFIX + normId(currentUser.id), String(ts || Date.now()));
+    updateChatUnreadDot();
+  }
+
+  /* --- 1. ดึงรายชื่อเพื่อนแท้จริง (Mutual Friends) จาก Firebase & Local --- */
+  function extractFriendIdsFromUserObj(uObj) {
+    const ids = new Set();
+    if (!uObj || typeof uObj !== 'object') return ids;
+
+    const rawSources = [uObj.friends, uObj.friendList, uObj.social?.friends];
+    rawSources.forEach((src) => {
+      if (Array.isArray(src)) {
+        src.forEach((item) => {
+          if (typeof item === 'string' && item.trim()) ids.add(normId(item));
+          else if (item && typeof item === 'object' && (item.id || item.friendId || item.userId)) {
+            ids.add(normId(item.id || item.friendId || item.userId));
+          }
+        });
+      } else if (src && typeof src === 'object') {
+        Object.entries(src).forEach(([k, val]) => {
+          if (val === true || (val && typeof val === 'object' && val.status !== 'pending' && val.status !== 'blocked')) {
+            const candidate = (val && typeof val === 'object' && (val.id || val.userId)) ? (val.id || val.userId) : k;
+            if (candidate) ids.add(normId(candidate));
+          }
+        });
+      }
+    });
+    return ids;
+  }
+
+  async function syncFriendNetwork(force = false) {
+    if (typeof currentUser === 'undefined' || !currentUser?.id) return;
+    const myId = normId(currentUser.id);
+    const now = Date.now();
+
+    // อัปเดตจากข้อมูล local ก่อนเสมอ
+    const localFriends = extractFriendIdsFromUserObj(currentUser);
+    localFriends.forEach((fid) => {
+      if (fid && fid !== myId) _cachedFriendIds.add(fid);
+    });
+
+    if (!force && now - _lastProfileSyncAt < 15000 && Object.keys(_cachedUserProfiles).length > 0) {
+      return;
+    }
+
+    try {
+      const usersEndpoint = [DB_URL, 'users.json'].join('/');
+      const res = await fetch(usersEndpoint);
+      const allUsers = await res.json();
+      if (allUsers && typeof allUsers === 'object') {
+        _lastProfileSyncAt = now;
+        const profilesMap = {};
+        let cloudMe = null;
+
+        Object.values(allUsers).forEach((u) => {
+          if (!u || !u.id) return;
+          const uid = normId(u.id);
+          profilesMap[uid] = u;
+          if (uid === myId) cloudMe = u;
+        });
+
+        _cachedUserProfiles = profilesMap;
+
+        // รวมรายชื่อเพื่อนของฉันทั้งจาก Local และ Cloud
+        const myFriendPool = new Set([...localFriends, ...extractFriendIdsFromUserObj(cloudMe)]);
+        const verifiedMutual = new Set();
+
+        myFriendPool.forEach((fid) => {
+          if (!fid || fid === myId) return;
+          const friendProfile = profilesMap[fid];
+          if (!friendProfile) {
+            verifiedMutual.add(fid);
+            return;
+          }
+          // ตรวจสอบว่าเป็นเพื่อนกันทั้งสองฝั่ง (หรืออยู่ในลิสต์เพื่อนที่ยืนยันแล้ว)
+          const theirFriends = extractFriendIdsFromUserObj(friendProfile);
+          if (theirFriends.size === 0 || theirFriends.has(myId)) {
+            verifiedMutual.add(fid);
+          }
+        });
+
+        _cachedFriendIds = verifiedMutual;
+      }
+    } catch (e) {}
+  }
+
+  /* --- 2. กรองสิทธิ์การมองเห็นแชท (เห็นเฉพาะเพื่อนตัวเอง ไม่เห็นเพื่อนของเพื่อน) --- */
+  function canISeeMessage(msg) {
+    if (!msg || typeof msg !== 'object') return false;
+    if (typeof currentUser === 'undefined' || !currentUser?.id) return false;
+
+    const myId = normId(currentUser.id);
+    const senderId = normId(msg.senderId);
+    if (!senderId) return false;
+
+    // 1) ข้อความของฉันเอง -> เห็นได้เสมอ
+    if (senderId === myId) return true;
+
+    // 2) ผู้ส่งต้องอยู่ในรายชื่อเพื่อนของฉัน (_cachedFriendIds) เท่านั้น
+    if (!_cachedFriendIds.has(senderId)) return false;
+
+    // 3) ตรวจสอบผู้รับอนุญาต (visibleTo): ผู้ส่งต้องอนุญาตให้ฉันเห็นข้อความนี้ด้วย
+    if (Array.isArray(msg.visibleTo) && msg.visibleTo.length > 0) {
+      const allowedSet = new Set(msg.visibleTo.map(normId));
+      if (!allowedSet.has(myId)) return false;
+    }
+
+    return true;
+  }
+
+  /* --- 3. CSS และแถบนำทางด้านล่างสไตล์ Instagram (Dark Capsule + SVG) --- */
+  function injectIgBottomNavStyles() {
+    if (document.getElementById('addon51-ig-nav-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'addon51-ig-nav-styles';
+    style.textContent = `
+      body {
+        padding-bottom: calc(78px + env(safe-area-inset-bottom, 0px)) !important;
+      }
+      #addon51IgBottomBar {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 9990;
+        background: rgba(11, 15, 25, 0.96);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
+        border-top: 1px solid rgba(148, 163, 184, 0.14);
+        padding: 8px 14px calc(10px + env(safe-area-inset-bottom, 0px)) 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-around;
+        box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.45);
+      }
+      .addon51-nav-btn {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 56px;
+        height: 40px;
+        padding: 0 16px;
+        border-radius: 999px;
+        border: none;
+        background: transparent;
+        color: #f8fafc;
+        cursor: pointer;
+        transition: background 0.18s ease, transform 0.12s ease;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .addon51-nav-btn:active {
+        transform: scale(0.93);
+      }
+      .addon51-nav-btn.active {
+        background: #262930;
+      }
+      .addon51-red-dot {
+        position: absolute;
+        top: 6px;
+        right: 12px;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: #ff3040;
+        border: 1.5px solid #0b0f19;
+        display: none;
+      }
+      .addon51-red-dot.show {
+        display: block;
+      }
+      .addon51-avatar-ring {
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        overflow: hidden;
+        border: 1.5px solid rgba(248, 250, 252, 0.65);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #1e293b;
+      }
+      .addon51-avatar-ring img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+      /* ขยับปุ่มลอยเดิมให้ไม่โดนแถบด้านล่างบัง */
+      #addonLangToggleBtn,
+      button[onclick*="toggleAddonForceLang"] {
+        bottom: calc(82px + env(safe-area-inset-bottom, 0px)) !important;
+      }
+      #aiChatFab,
+      #openAiChatBtn,
+      .ai-fab {
+        bottom: calc(82px + env(safe-area-inset-bottom, 0px)) !important;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function renderIgBottomNavBar() {
+    if (typeof currentUser === 'undefined' || !currentUser?.id) return;
+    injectIgBottomNavStyles();
+
+    let bar = document.getElementById('addon51IgBottomBar');
+    if (!bar) {
+      bar = document.createElement('nav');
+      bar.id = 'addon51IgBottomBar';
+      bar.setAttribute('aria-label', 'Bottom Navigation');
+      document.body.appendChild(bar);
+    }
+
+    const avatarUrl = currentUser.avatar || currentUser.photo || '';
+    const avatarInner = avatarUrl
+      ? '<img src="' + esc(avatarUrl) + '" alt="Me" />'
+      : '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f8fafc" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.8-4 14.2-4 16 0"/></svg>';
+
+    bar.innerHTML = `
+      <!-- 1. Home (ปุ่มแคปซูลสีเทาเข้มแบบในภาพ) -->
+      <button type="button" class="addon51-nav-btn active" data-nav="home" title="Home">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="#f8fafc">
+          <path d="M12.71 2.29a1 1 0 0 0-1.42 0l-9 9a1 1 0 0 0 1.42 1.42L4 12.41V20a2 2 0 0 0 2 2h4a1 1 0 0 0 1-1v-5h2v5a1 1 0 0 0 1 1h4a2 2 0 0 0 2-2v-7.59l.29.3a1 1 0 0 0 1.42-1.42l-9-9z"/>
+        </svg>
+      </button>
+
+      <!-- 2. Play / Timetable & Quests -->
+      <button type="button" class="addon51-nav-btn" data-nav="schedule" title="Schedule">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f8fafc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="18" height="18" rx="5" ry="5"></rect>
+          <polygon points="10 8 16 12 10 16 10 8" fill="#f8fafc" stroke="none"></polygon>
+        </svg>
+      </button>
+
+      <!-- 3. Paper Plane: Friend-Only Realtime Chat (ฟังก์ชันหลักที่ขอ) -->
+      <button type="button" class="addon51-nav-btn" data-nav="friend_chat" id="addon51NavChatBtn" title="Friends Chat">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f8fafc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="22" y1="2" x2="11" y2="13"></line>
+          <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+        </svg>
+        <span class="addon51-red-dot" id="addon51ChatUnreadDot"></span>
+      </button>
+
+      <!-- 4. Search / Find Friends -->
+      <button type="button" class="addon51-nav-btn" data-nav="search" title="Find Friends">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f8fafc" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7"></circle>
+          <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+        </svg>
+      </button>
+
+      <!-- 5. Profile / Bio -->
+      <button type="button" class="addon51-nav-btn" data-nav="profile" title="Profile">
+        <div class="addon51-avatar-ring">${avatarInner}</div>
+        <span class="addon51-red-dot show" style="right:11px;top:5px;"></span>
+      </button>
+    `;
+
+    bar.querySelectorAll('.addon51-nav-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.getAttribute('data-nav');
+        setActiveBottomNav(target);
+
+        if (target === 'home') {
+          closeFriendChatModal();
+          if (typeof window.showSection === 'function') window.showSection('today');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } else if (target === 'schedule') {
+          closeFriendChatModal();
+          if (typeof window.openTimetableGrid === 'function') {
+            window.openTimetableGrid();
+          } else if (typeof window.openBioWorkScheduleModal === 'function') {
+            window.openBioWorkScheduleModal();
+          }
+        } else if (target === 'friend_chat') {
+          window.openFriendsRealtimeChatModal();
+        } else if (target === 'search') {
+          closeFriendChatModal();
+          if (typeof window.openGameFriendManagerModal === 'function') {
+            window.openGameFriendManagerModal();
+          } else if (typeof window.openFriendsModal === 'function') {
+            window.openFriendsModal();
+          }
+        } else if (target === 'profile') {
+          closeFriendChatModal();
+          if (typeof window.openBioModal === 'function') {
+            window.openBioModal();
+          }
+        }
+      });
+    });
+
+    updateChatUnreadDot();
+  }
+
+  function setActiveBottomNav(navName) {
+    const bar = document.getElementById('addon51IgBottomBar');
+    if (!bar) return;
+    bar.querySelectorAll('.addon51-nav-btn').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-nav') === navName);
+    });
+  }
+
+  function updateChatUnreadDot() {
+    const dot = document.getElementById('addon51ChatUnreadDot');
+    if (!dot || typeof currentUser === 'undefined' || !currentUser?.id) return;
+
+    const myId = normId(currentUser.id);
+    const lastRead = getLastReadTs();
+    const modalOpen = document.getElementById('addon51FriendChatModal')?.style.display === 'flex';
+
+    if (modalOpen) {
+      dot.classList.remove('show');
+      return;
+    }
+
+    const hasUnread = _latestVisibleMessages.some(
+      (m) => normId(m.senderId) !== myId && Number(m.timestamp || 0) > lastRead
+    );
+    dot.classList.toggle('show', hasUnread);
+  }
+
+  /* --- 4. ระบบดึง & ส่งข้อความแชทเรียลไทม์เฉพาะกลุ่มเพื่อน --- */
+  async function fetchVisibleFriendMessages() {
+    if (typeof currentUser === 'undefined' || !currentUser?.id) return [];
+    await syncFriendNetwork(false);
+
+    try {
+      const chatEndpoint = [DB_URL, 'friendRoomChat.json'].join('/');
+      const res = await fetch(chatEndpoint);
+      const raw = await res.json();
+      if (!raw || typeof raw !== 'object') {
+        _latestVisibleMessages = [];
+        updateChatUnreadDot();
+        return [];
+      }
+
+      const list = Object.entries(raw)
+        .map(([key, val]) => ({ _key: key, ...(val || {}) }))
+        .filter((msg) => canISeeMessage(msg))
+        .sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0))
+        .slice(-80);
+
+      _latestVisibleMessages = list;
+      updateChatUnreadDot();
+      return list;
+    } catch (e) {
+      return _latestVisibleMessages;
+    }
+  }
+
+  async function sendFriendChatMessage(text) {
+    const cleanText = String(text || '').trim();
+    if (!cleanText || typeof currentUser === 'undefined' || !currentUser?.id) return false;
+
+    await syncFriendNetwork(true);
+
+    const myId = normId(currentUser.id);
+    const myName = currentUser.name || currentUser.displayName || currentUser.id;
+    const myAvatar = currentUser.avatar || currentUser.photo || '';
+
+    // ระบุรายชื่อผู้มีสิทธิ์เห็นข้อความนี้: ตัวฉัน + เพื่อนแท้จริงของฉันเท่านั้น
+    const allowedReceivers = Array.from(new Set([myId, ...Array.from(_cachedFriendIds)]));
+
+    const payload = {
+      id: 'fmsg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      senderId: myId,
+      senderDisplayId: currentUser.id,
+      senderName: myName,
+      senderAvatar: myAvatar,
+      text: cleanText,
+      timestamp: Date.now(),
+      visibleTo: allowedReceivers
+    };
+
+    try {
+      const chatEndpoint = [DB_URL, 'friendRoomChat.json'].join('/');
+      const res = await fetch(chatEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) return false;
+
+      setLastReadTs(payload.timestamp);
+      await refreshChatModalMessages(true);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /* --- 5. หน้าต่างแชทเรียลไทม์ (Modal สไตล์ DM / Friends Room) --- */
+  function closeFriendChatModal() {
+    const modal = document.getElementById('addon51FriendChatModal');
+    if (modal) modal.style.display = 'none';
+    setActiveBottomNav('home');
+  }
+
+  async function refreshChatModalMessages(forceScrollBottom = false) {
+    const listBox = document.getElementById('addon51ChatMessagesBox');
+    const countLabel = document.getElementById('addon51FriendCountLabel');
+    if (!listBox || typeof currentUser === 'undefined' || !currentUser?.id) return;
+
+    const en = isEn();
+    const myId = normId(currentUser.id);
+    const prevScrollBottom = listBox.scrollHeight - listBox.scrollTop - listBox.clientHeight < 60;
+
+    const msgs = await fetchVisibleFriendMessages();
+
+    if (countLabel) {
+      const fCount = _cachedFriendIds.size;
+      countLabel.textContent = en
+        ? 'Mutual Friends Only (' + fCount + ' friends)'
+        : 'เห็นเฉพาะเพื่อนของคุณเท่านั้น (' + fCount + ' คน)';
+    }
+
+    if (!msgs.length) {
+      listBox.innerHTML = `
+        <div style="text-align:center;padding:36px 16px;color:#94a3b8;font-size:12px;line-height:1.6;">
+          <div style="font-size:28px;margin-bottom:8px;">💬</div>
+          <div style="font-weight:800;color:#e2e8f0;margin-bottom:4px;">
+            ${en ? 'Private Mutual-Friends Chat' : 'ห้องแชทส่วนตัวเฉพาะเพื่อนของคุณ'}
+          </div>
+          <div>
+            ${en
+              ? 'Only you and your confirmed friends can see messages here. Friends-of-friends cannot see your chat.'
+              : 'ข้อความในนี้จะมองเห็นเฉพาะคุณและเพื่อนที่เป็นเพื่อนกันจริงเท่านั้น (เพื่อนของเพื่อนจะมองไม่เห็น)'}
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    listBox.innerHTML = msgs
+      .map((m) => {
+        const isMe = normId(m.senderId) === myId;
+        const senderProf = _cachedUserProfiles[normId(m.senderId)] || {};
+        const displayName = m.senderName || senderProf.name || m.senderDisplayId || m.senderId;
+        const avatar = m.senderAvatar || senderProf.avatar || '';
+        const initial = esc(String(displayName).charAt(0).toUpperCase() || '?');
+
+        const avatarHtml = avatar
+          ? '<img src="' + esc(avatar) + '" style="width:28px;height:28px;border-radius:50%;object-fit:cover;flex-shrink:0;" />'
+          : '<div style="width:28px;height:28px;border-radius:50%;background:#1e293b;border:1px solid rgba(56,189,248,0.4);color:#38bdf8;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;">' + initial + '</div>';
+
+        if (isMe) {
+          return `
+            <div style="display:flex;flex-direction:column;align-items:flex-end;margin-bottom:10px;">
+              <div style="max-width:78%;padding:9px 13px;border-radius:18px 18px 4px 18px;
+                background:linear-gradient(135deg,#0284c7,#2563eb);color:#ffffff;font-size:13px;line-height:1.4;word-break:break-word;">
+                ${esc(m.text)}
+              </div>
+              <div style="font-size:9px;color:#64748b;margin-top:3px;padding-right:4px;">
+                ${esc(formatChatTime(m.timestamp))}
+              </div>
+            </div>
+          `;
+        }
+
+        return `
+          <div style="display:flex;align-items:flex-end;gap:8px;margin-bottom:10px;">
+            ${avatarHtml}
+            <div style="max-width:76%;">
+              <div style="font-size:10px;font-weight:700;color:#94a3b8;margin-bottom:2px;padding-left:4px;">
+                ${esc(displayName)}
+              </div>
+              <div style="padding:9px 13px;border-radius:18px 18px 18px 4px;
+                background:#1e293b;border:1px solid rgba(148,163,184,0.2);color:#f8fafc;font-size:13px;line-height:1.4;word-break:break-word;">
+                ${esc(m.text)}
+              </div>
+              <div style="font-size:9px;color:#64748b;margin-top:3px;padding-left:4px;">
+                ${esc(formatChatTime(m.timestamp))}
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const newestTs = Number(msgs[msgs.length - 1]?.timestamp || 0);
+    if (newestTs > getLastReadTs()) {
+      setLastReadTs(newestTs);
+    }
+
+    if (forceScrollBottom || prevScrollBottom) {
+      listBox.scrollTop = listBox.scrollHeight;
+    }
+  }
+
+  window.openFriendsRealtimeChatModal = async function() {
+    if (typeof currentUser === 'undefined' || !currentUser?.id) return;
+    const en = isEn();
+    setActiveBottomNav('friend_chat');
+
+    let modal = document.getElementById('addon51FriendChatModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'addon51FriendChatModal';
+      modal.style.cssText =
+        'position:fixed;inset:0;bottom:calc(58px + env(safe-area-inset-bottom,0px));z-index:9985;' +
+        'background:#0b0f19;display:flex;flex-direction:column;';
+      document.body.appendChild(modal);
+    }
+
+    modal.innerHTML = `
+      <!-- Header -->
+      <div style="padding:12px 14px;background:#111625;border-bottom:1px solid rgba(148,163,184,0.16);
+        display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <div style="width:36px;height:36px;border-radius:50%;background:linear-gradient(135deg,#0ea5e9,#6366f1);
+            display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="22" y1="2" x2="11" y2="13"></line>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+            </svg>
+          </div>
+          <div style="min-width:0;">
+            <div style="font-size:14px;font-weight:800;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              ${en ? 'Friends Realtime Chat' : 'แชทเรียลไทม์กับเพื่อน'}
+            </div>
+            <div id="addon51FriendCountLabel" style="font-size:10px;color:#38bdf8;font-weight:700;">
+              ${en ? 'Syncing friends...' : 'กำลังตรวจสอบรายชื่อเพื่อน...'}
+            </div>
+          </div>
+        </div>
+
+        <button type="button" id="addon51CloseChatBtn"
+          style="padding:6px 11px;border-radius:10px;border:1px solid rgba(148,163,184,0.28);background:#1e293b;color:#f8fafc;font-size:12px;font-weight:800;cursor:pointer;">
+          ✕
+        </button>
+      </div>
+
+      <!-- Messages List -->
+      <div id="addon51ChatMessagesBox"
+        style="flex:1;overflow-y:auto;padding:14px;-webkit-overflow-scrolling:touch;">
+      </div>
+
+      <!-- Input Bar -->
+      <form id="addon51ChatForm"
+        style="padding:10px 12px;background:#111625;border-top:1px solid rgba(148,163,184,0.16);display:flex;gap:8px;align-items:center;">
+        <input id="addon51ChatInput" type="text" autocomplete="off"
+          placeholder="${en ? 'Message your friends...' : 'ส่งข้อความถึงเพื่อนของคุณ...'}"
+          style="flex:1;min-height:40px;padding:8px 14px;border-radius:999px;border:1px solid rgba(148,163,184,0.28);
+          background:#1e293b;color:#f8fafc;font-size:14px;outline:none;" />
+        <button type="submit" id="addon51ChatSendBtn"
+          style="min-width:44px;height:40px;border-radius:999px;border:none;background:linear-gradient(135deg,#0284c7,#2563eb);
+          color:#fff;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0 14px;">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="22" y1="2" x2="11" y2="13"></line>
+            <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+          </svg>
+        </button>
+      </form>
+    `;
+
+    modal.style.display = 'flex';
+
+    document.getElementById('addon51CloseChatBtn')?.addEventListener('click', closeFriendChatModal);
+
+    document.getElementById('addon51ChatForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const inp = document.getElementById('addon51ChatInput');
+      const sendBtn = document.getElementById('addon51ChatSendBtn');
+      const txt = String(inp?.value || '').trim();
+      if (!txt) return;
+
+      if (inp) inp.value = '';
+      if (sendBtn) sendBtn.disabled = true;
+      await sendFriendChatMessage(txt);
+      if (sendBtn) sendBtn.disabled = false;
+      inp?.focus();
+    });
+
+    await syncFriendNetwork(true);
+    await refreshChatModalMessages(true);
+  };
+
+  /* --- 6. ลูปซิงค์แชทเรียลไทม์เบื้องหลัง & Hook --- */
+  function startChatRealtimeLoop() {
+    if (_chatPollTimer) clearInterval(_chatPollTimer);
+    fetchVisibleFriendMessages();
+    _chatPollTimer = setInterval(() => {
+      if (typeof currentUser === 'undefined' || !currentUser?.id) return;
+      if (document.hidden) return;
+      const modalOpen = document.getElementById('addon51FriendChatModal')?.style.display === 'flex';
+      if (modalOpen) {
+        refreshChatModalMessages(false);
+      } else {
+        fetchVisibleFriendMessages();
+      }
+    }, CHAT_POLL_MS);
+  }
+
+  function init51() {
+    renderIgBottomNavBar();
+    startChatRealtimeLoop();
+  }
+
+  const _prevBootApp51 = window.bootApp;
+  window.bootApp = function(user) {
+    const res = typeof _prevBootApp51 === 'function' ? _prevBootApp51.apply(this, arguments) : undefined;
+    setTimeout(init51, 300);
+    return res;
+  };
+
+  const _prevToggleLang51 = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function() {
+    const res = typeof _prevToggleLang51 === 'function' ? _prevToggleLang51.apply(this, arguments) : undefined;
+    setTimeout(() => {
+      renderIgBottomNavBar();
+      if (document.getElementById('addon51FriendChatModal')?.style.display === 'flex') {
+        window.openFriendsRealtimeChatModal();
+      }
+    }, 80);
+    return res;
+  };
+
+  if (typeof currentUser !== 'undefined' && currentUser?.id) {
+    setTimeout(init51, 300);
+  }
+})();
