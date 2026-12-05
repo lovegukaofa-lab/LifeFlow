@@ -6248,3 +6248,230 @@
   }
   setTimeout(setupListenersAndObservers58, 500);
 })();
+/* === 59. IOS SAFARI / PWA SPLASH SCREEN UNLOCK, BLACK-SCREEN RECOVERY & MODAL GUARD === */
+(function initIosSplashAndBlackScreenFix59() {
+  const STYLE_ID = 'addon59-ios-splash-fix';
+  let _splashGuardObserver = null;
+  let _isRecoveringView = false;
+
+  /* 1. CSS Guard ป้องกัน .ios-full-modal หรือ Overlay เปล่าแอบบังหน้าจอ และรองรับ Safe Area / 100dvh บน iOS */
+  function injectIosSplashAndModalGuardCss() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      html, body {
+        min-height: 100dvh;
+        min-height: -webkit-fill-available;
+        background-color: var(--bg, #09090b);
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+      }
+
+      /* ป้องกัน .ios-full-modal ที่ยังไม่ได้เปิดใช้งาน (style="display: none" หรือ .hidden) แอบบังหน้าจอหรือดักการสัมผัส */
+      .ios-full-modal.hidden,
+      .ios-full-modal[style*="display: none"],
+      .ios-full-modal[style*="display:none"],
+      .modal-backdrop.hidden,
+      .modal-backdrop[style*="display: none"],
+      .modal-backdrop[style*="display:none"] {
+        display: none !important;
+        visibility: hidden !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
+        z-index: -1 !important;
+      }
+
+      /* จัดการความสูงและ Safe Area สำหรับ .ios-full-modal ที่กำลังเปิดแสดงผลอยู่จริง */
+      .ios-full-modal:not(.hidden):not([style*="display: none"]):not([style*="display:none"]) {
+        min-height: 100dvh !important;
+        height: 100dvh !important;
+        max-height: 100dvh !important;
+        padding-top: max(14px, env(safe-area-inset-top, 0px)) !important;
+        padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)) !important;
+        box-sizing: border-box !important;
+      }
+
+      /* ปลดล็อกและซ่อน Splash Screen ที่ถูกทำเครื่องหมายแล้วอย่างถาวร */
+      [data-addon59-splash-dismissed="1"] {
+        display: none !important;
+        visibility: hidden !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
+        z-index: -9999 !important;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  /* 2. ฟังก์ชันปลดล็อกหน้า Splash Screen อัตโนมัติ และไม่ให้กลับมาบังซ้ำ */
+  function dismissSplashElement(el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    // ห้ามแตะต้อง View หลักของแอปหรือหน้าล็อกอินเด็ดขาด
+    if (el.id === 'appView' || el.id === 'authView' || el.contains(document.getElementById('appView')) || el.contains(document.getElementById('authView'))) {
+      return false;
+    }
+    el.setAttribute('data-addon59-splash-dismissed', '1');
+    el.classList.add('hidden');
+    el.style.setProperty('display', 'none', 'important');
+    el.style.setProperty('visibility', 'hidden', 'important');
+    el.style.setProperty('opacity', '0', 'important');
+    el.style.setProperty('pointer-events', 'none', 'important');
+    return true;
+  }
+
+  function unlockStuckSplashScreens() {
+    // 2.1 ค้นหาจาก ID หรือ Class ที่เกี่ยวข้องกับ Splash Screen
+    const explicitSelectors = [
+      '#splashScreen', '#splash', '#appSplash', '#lifeflowSplash', '#bootSplash',
+      '.splash-screen', '.splash-overlay', '.app-splash', '[id*="splash" i]', '[class*="splash" i]'
+    ];
+    explicitSelectors.forEach((sel) => {
+      try {
+        document.querySelectorAll(sel).forEach((el) => dismissSplashElement(el));
+      } catch (e) {}
+    });
+
+    // 2.2 ตรวจจับกล่อง position: fixed เต็มจอที่มีโลโก้/ข้อความ LifeFlow โดยไม่มีปุ่มกดหรือช่องกรอกข้อมูล
+    const vw = window.innerWidth || document.documentElement.clientWidth || 375;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 667;
+
+    Array.from(document.body ? document.body.children : []).forEach((el) => {
+      if (!el || el.tagName === 'SCRIPT' || el.tagName === 'STYLE') return;
+      if (el.id === 'appView' || el.id === 'authView') return;
+      if (el.getAttribute('data-addon59-splash-dismissed') === '1') return;
+
+      const cs = window.getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return;
+
+      if (cs.position === 'fixed') {
+        const rect = el.getBoundingClientRect();
+        const coversScreen = rect.width >= vw * 0.85 && rect.height >= vh * 0.85;
+        const hasInteractiveControls = Boolean(el.querySelector('button, input, select, textarea, form, a[href]'));
+        const txt = (el.textContent || '').trim();
+        const hasLogoImg = Boolean(el.querySelector('img[src*="logo" i], svg'));
+        const isLifeFlowSplash = /LifeFlow/i.test(txt) || hasLogoImg;
+
+        // หากเป็นกล่องเต็มจอ ไม่มีปุ่มกด/ฟอร์มโต้ตอบใดๆ และเป็นหน้าโลโก้หรือหน้ามืดเปล่า -> ซ่อนออกทันที
+        if (coversScreen && !hasInteractiveControls && (isLifeFlowSplash || txt.length <= 80)) {
+          dismissSplashElement(el);
+        }
+      }
+    });
+  }
+
+  /* 3. ตรวจสอบสถานะการล็อกอินและกู้คืนหน้าจอ (#appView หรือ #authView) ป้องกันจอมืด */
+  function ensureActiveViewVisible() {
+    if (_isRecoveringView) return;
+    _isRecoveringView = true;
+
+    try {
+      injectIosSplashAndModalGuardCss();
+      unlockStuckSplashScreens();
+
+      const authView = document.getElementById('authView');
+      const appView = document.getElementById('appView');
+      if (!authView || !appView) return;
+
+      // ตรวจสอบสถานะผู้ใช้ปัจจุบันจากตัวแปร currentUser หรือ SESSION_KEY ใน localStorage
+      const sessionKeyName = typeof SESSION_KEY !== 'undefined' ? SESSION_KEY : 'lifeflow_current_user';
+      const savedUserId = localStorage.getItem(sessionKeyName);
+      let resolvedUser = typeof currentUser !== 'undefined' && currentUser && currentUser.id ? currentUser : null;
+
+      if (!resolvedUser && savedUserId) {
+        try {
+          const usersMap = typeof getUsers === 'function'
+            ? getUsers()
+            : JSON.parse(localStorage.getItem('lifeflow_users_v1') || '{}');
+          if (usersMap && usersMap[savedUserId]) {
+            resolvedUser = usersMap[savedUserId];
+            if (typeof currentUser !== 'undefined') {
+              currentUser = resolvedUser;
+            }
+          }
+        } catch (e) {}
+      }
+
+      if (resolvedUser && resolvedUser.id) {
+        // กรณีล็อกอินอยู่: ซ่อนหน้า Auth, เปิด #appView และเรียก renderAll() อย่างปลอดภัย
+        authView.classList.add('hidden');
+        authView.style.setProperty('display', 'none', 'important');
+
+        appView.classList.remove('hidden');
+        appView.style.removeProperty('display');
+
+        // ตรวจสอบว่าหากยังไม่ได้ bootApp (เช่น ถูกขัดจังหวะตอนเปิดแอป) ให้ bootApp หรือ renderAll อย่างปลอดภัย
+        if (typeof currentUser === 'undefined' || !currentUser || currentUser.id !== resolvedUser.id) {
+          if (typeof bootApp === 'function') {
+            bootApp(resolvedUser);
+            return;
+          }
+        }
+
+        if (typeof renderAll === 'function') {
+          try {
+            renderAll();
+          } catch (err) {}
+        }
+      } else {
+        // กรณียังไม่ได้ล็อกอิน: ซ่อน #appView และแสดง #authView ทันทีเพื่อแก้ปัญหาจอมืด
+        appView.classList.add('hidden');
+        appView.style.setProperty('display', 'none', 'important');
+
+        authView.classList.remove('hidden');
+        authView.style.removeProperty('display');
+      }
+    } finally {
+      _isRecoveringView = false;
+    }
+  }
+
+  /* 4. เฝ้าดู DOM เผื่อมีสคริปต์อื่นพยายามเปิด Splash Screen ซ้ำ และผูก Event บน iOS Safari / PWA */
+  function startSplashDomObserver() {
+    if (_splashGuardObserver || !document.body) return;
+    _splashGuardObserver = new MutationObserver(() => {
+      unlockStuckSplashScreens();
+    });
+    _splashGuardObserver.observe(document.body, {
+      childList: true,
+      subtree: false,
+      attributes: true,
+      attributeFilter: ['style', 'class']
+    });
+  }
+
+  // เรียกทำงานทันทีและตามจังหวะการโหลดของหน้าเว็บ
+  injectIosSplashAndModalGuardCss();
+  ensureActiveViewVisible();
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      startSplashDomObserver();
+      ensureActiveViewVisible();
+    });
+  } else {
+    startSplashDomObserver();
+  }
+
+  window.addEventListener('load', () => {
+    startSplashDomObserver();
+    ensureActiveViewVisible();
+  });
+
+  // กู้คืนหน้าจอทันทีเมื่อเปิดกลับมาจาก Back/Forward Cache หรือสลับแอปกลับมาบน iOS Safari / iOS PWA
+  window.addEventListener('pageshow', () => {
+    ensureActiveViewVisible();
+    setTimeout(ensureActiveViewVisible, 180);
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      ensureActiveViewVisible();
+      setTimeout(ensureActiveViewVisible, 180);
+    }
+  });
+
+  window.addEventListener('focus', () => {
+    ensureActiveViewVisible();
+  });
+})();
