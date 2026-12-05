@@ -6051,3 +6051,200 @@
     consolidateAllRedundantLoops();
   }, 650);
 })();
+/* === 58. LIFT AI CHATBOT FAB & TOP Z-INDEX CHAT WINDOW === */
+(function initLiftAiChatbot58() {
+  const STYLE_ID = 'addon58-ai-chat-lift-styles';
+
+  function injectAiChatLiftStyles() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      /* 1. ยกปุ่มเปิดแชทบอท AI ลอยขึ้นมาเหนือแถบเมนูสีดำด้านล่าง (#addon51IgBottomBar) */
+      #chatFab,
+      #aiChatFab,
+      #aiChatToggle,
+      #chatToggleBtn,
+      #openChatBtn,
+      #botFab,
+      .chat-fab,
+      .ai-chat-fab,
+      .addon58-ai-fab {
+        position: fixed !important;
+        bottom: calc(74px + env(safe-area-inset-bottom, 0px)) !important;
+        right: 14px !important;
+        z-index: 9992 !important;
+        margin: 0 !important;
+      }
+
+      /* 2. ดึงหน้าต่างแชทบอท AI ขึ้นมาอยู่ชั้นบนสุด และเว้นระยะให้พ้นแถบล่าง + คีย์บอร์ดมือถือ */
+      #chatBox,
+      #chatWindow,
+      #chatModal,
+      #aiChatBox,
+      #aiChatModal,
+      .chat-box,
+      .chat-window,
+      .addon58-ai-window {
+        position: fixed !important;
+        bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
+        right: 12px !important;
+        left: 12px !important;
+        max-width: 440px !important;
+        margin-left: auto !important;
+        max-height: calc(100dvh - 135px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+        z-index: 10050 !important;
+        padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px)) !important;
+        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.85) !important;
+        display: flex;
+        flex-direction: column;
+      }
+
+      /* เมื่อหน้าต่างแชทถูกสั่งซ่อนด้วย inline style หรือ class hidden ให้ซ่อนตามปกติ */
+      .addon58-ai-window[style*="display: none"],
+      .addon58-ai-window.hidden,
+      #chatBox[style*="display: none"],
+      #chatWindow[style*="display: none"],
+      #chatModal[style*="display: none"] {
+        display: none !important;
+      }
+
+      /* ป้องกัน iOS Safari ซูมหน้าจอเมื่อแตะช่องพิมพ์ #chatInput */
+      #chatInput {
+        font-size: 16px !important;
+        min-height: 40px !important;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function locateAiChatElements() {
+    const chatInput = document.getElementById('chatInput');
+    const chatMsgs = document.getElementById('chatMsgs');
+
+    // 1) ค้นหากล่องหน้าต่างแชทบอท AI ที่ครอบ #chatInput และ #chatMsgs
+    let chatWindow = null;
+    if (chatInput || chatMsgs) {
+      const anchor = chatInput || chatMsgs;
+      let cur = anchor.parentElement;
+      while (cur && cur !== document.body) {
+        const cs = window.getComputedStyle(cur);
+        const idCls = `${cur.id || ''} ${cur.className || ''}`.toLowerCase();
+        const txt = cur.textContent || '';
+
+        if (
+          cs.position === 'fixed' ||
+          idCls.includes('chat') ||
+          idCls.includes('modal') ||
+          idCls.includes('assistant') ||
+          txt.includes('LifeFlow AI') ||
+          txt.includes('AI Assistant')
+        ) {
+          // ตรวจสอบว่ากล่องนี้ครอบทั้งช่องแสดงข้อความและช่องพิมพ์ข้อความ
+          if ((!chatMsgs || cur.contains(chatMsgs)) && (!chatInput || cur.contains(chatInput))) {
+            chatWindow = cur;
+            if (cs.position === 'fixed') break;
+          }
+        }
+        cur = cur.parentElement;
+      }
+    }
+
+    if (chatWindow && !chatWindow.classList.contains('addon58-ai-window')) {
+      chatWindow.classList.add('addon58-ai-window');
+    }
+
+    // 2) ค้นหาปุ่มลอยเปิดแชทบอท AI มุมขวาล่าง
+    const knownFabIds = ['chatFab', 'aiChatFab', 'aiChatToggle', 'chatToggleBtn', 'openChatBtn', 'botFab'];
+    let chatFab = knownFabIds.map((id) => document.getElementById(id)).find(Boolean) || null;
+
+    if (!chatFab) {
+      const candidates = Array.from(document.querySelectorAll('button, div[role="button"], a'));
+      chatFab = candidates.find((el) => {
+        if (!el || el.closest('#addon51IgBottomBar') || el.closest('#addon51FriendChatModal')) return false;
+        if (chatWindow && chatWindow.contains(el)) return false;
+        if (el.id === 'addonLangSwitchPill' || el.id === 'addonLangToggleBtn') return false;
+
+        const onclickStr = String(el.getAttribute('onclick') || '');
+        const idCls = `${el.id || ''} ${el.className || ''}`.toLowerCase();
+        const cs = window.getComputedStyle(el);
+
+        // ตรวจจับจาก onclick ที่เปิดแชท หรือชื่อ class/id ที่เกี่ยวกับแชทบอทและวาง fixed มุมขวาล่าง
+        if (/toggleChat|openChat|chatBox|chatWindow|aiChat/i.test(onclickStr)) return true;
+        if (cs.position === 'fixed' && (idCls.includes('chat') || idCls.includes('bot') || idCls.includes('ai'))) {
+          const rightVal = parseFloat(cs.right);
+          const bottomVal = parseFloat(cs.bottom);
+          if (!Number.isNaN(rightVal) && rightVal <= 60 && !Number.isNaN(bottomVal) && bottomVal <= 120) {
+            return true;
+          }
+        }
+        return false;
+      }) || null;
+    }
+
+    if (chatFab) {
+      chatFab.classList.add('addon58-ai-fab');
+      chatFab.style.setProperty('position', 'fixed', 'important');
+      chatFab.style.setProperty('bottom', 'calc(74px + env(safe-area-inset-bottom, 0px))', 'important');
+      chatFab.style.setProperty('right', '14px', 'important');
+      chatFab.style.setProperty('z-index', '9992', 'important');
+    }
+
+    if (chatWindow) {
+      const isVisible = window.getComputedStyle(chatWindow).display !== 'none';
+      chatWindow.style.setProperty('z-index', '10050', 'important');
+      chatWindow.style.setProperty('bottom', 'calc(68px + env(safe-area-inset-bottom, 0px))', 'important');
+      chatWindow.style.setProperty('padding-bottom', 'calc(10px + env(safe-area-inset-bottom, 0px))', 'important');
+
+      // หากเปิดหน้าต่างแชทอยู่ ให้เลื่อน #chatMsgs ลงล่างสุดและปรับตำแหน่งตาม VisualViewport (คีย์บอร์ดมือถือ)
+      if (isVisible && window.visualViewport) {
+        const vv = window.visualViewport;
+        const keyboardOffset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+        if (keyboardOffset > 60) {
+          chatWindow.style.setProperty('bottom', `${keyboardOffset + 8}px`, 'important');
+          chatWindow.style.setProperty('max-height', `${Math.max(240, vv.height - 24)}px`, 'important');
+        }
+      }
+    }
+  }
+
+  function setupListenersAndObservers58() {
+    injectAiChatLiftStyles();
+    locateAiChatElements();
+
+    // อัปเดตทันทีเมื่อคีย์บอร์ดมือถือเด้งขึ้นหรือหดลง
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', locateAiChatElements);
+      window.visualViewport.addEventListener('scroll', locateAiChatElements);
+    }
+
+    // ติดตามการเปิด/ปิดหน้าต่างแชทบอท AI แบบเรียลไทม์
+    const observer = new MutationObserver(() => {
+      locateAiChatElements();
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'class']
+    });
+
+    // เมื่อกดช่องพิมพ์ #chatInput ให้เลื่อนข้อความแชทลงล่างสุดอัตโนมัติ
+    document.addEventListener('focusin', (e) => {
+      if (e.target && e.target.id === 'chatInput') {
+        setTimeout(() => {
+          locateAiChatElements();
+          const msgs = document.getElementById('chatMsgs');
+          if (msgs) msgs.scrollTop = msgs.scrollHeight;
+        }, 120);
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', setupListenersAndObservers58);
+  } else {
+    setupListenersAndObservers58();
+  }
+  setTimeout(setupListenersAndObservers58, 500);
+})();
