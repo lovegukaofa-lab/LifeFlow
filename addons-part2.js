@@ -4106,3 +4106,288 @@
 
   setTimeout(startSingleCleanLoop, 900);
 })();
+/* === 55. LOCK CHAT CONTAINER AGAINST LEGACY POLLING OVERWRITES === */
+(function lockChatContainerAgainstLegacyLoops() {
+  const DB_URL = typeof FIREBASE_DB_URL !== 'undefined'
+    ? FIREBASE_DB_URL
+    : ['https:/', 'lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app'].join('/');
+
+  const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+  const POLL_MS = 2500;
+  const LAST_READ_KEY = 'lifeflow_public_ephemeral_chat_read_';
+
+  let _profiles55 = {};
+  let _lastProfAt55 = 0;
+  let _cachedMsgs55 = [];
+  let _lastHtml55 = '';
+  let _timer55 = null;
+
+  function isEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function normId(id) {
+    return String(id || '').trim().toLowerCase();
+  }
+
+  function formatTime24(ts) {
+    const d = new Date(Number(ts) || Date.now());
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+
+  function formatRemain(ts) {
+    const en = isEn();
+    const leftMs = Math.max(0, Number(ts) + TWO_HOURS_MS - Date.now());
+    const mins = Math.ceil(leftMs / 60000);
+    if (mins >= 60) {
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      return en ? `${h}h ${m}m left` : `เหลือ ${h} ชม. ${m} น.`;
+    }
+    return en ? `${mins}m left` : `เหลือ ${mins} น.`;
+  }
+
+  /* --- 1. ป้องกันลูปเก่า (ส่วนที่ 51/52/54) ไม่ให้แอบเขียนทับกล่องแชท --- */
+  function protectChatBox(box) {
+    if (!box || box._addon55Protected) return;
+    box._addon55Protected = true;
+
+    const nativeDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+    if (!nativeDesc || !nativeDesc.set) return;
+
+    Object.defineProperty(box, 'innerHTML', {
+      configurable: true,
+      get() {
+        return nativeDesc.get.call(this);
+      },
+      set(val) {
+        // อนุญาตเฉพาะเมื่อสั่งเขียนผ่านฟังก์ชันของเรา (_allowWrite55) เท่านั้น
+        if (window._allowWrite55) {
+          nativeDesc.set.call(this, val);
+        }
+      }
+    });
+  }
+
+  function writeSafeHtmlToChatBox(box, html) {
+    if (!box) return;
+    protectChatBox(box);
+    if (html === _lastHtml55) return;
+    _lastHtml55 = html;
+    window._allowWrite55 = true;
+    try {
+      box.innerHTML = html;
+    } finally {
+      window._allowWrite55 = false;
+    }
+  }
+
+  /* --- 2. ซิงค์โปรไฟล์ทั้งหมด --- */
+  async function syncProfiles55() {
+    const now = Date.now();
+    if (now - _lastProfAt55 < 15000 && Object.keys(_profiles55).length > 0) return;
+    try {
+      const res = await fetch([DB_URL, 'users.json'].join('/'));
+      const data = await res.json();
+      if (data && typeof data === 'object') {
+        _lastProfAt55 = now;
+        const map = {};
+        Object.values(data).forEach((u) => {
+          if (u && u.id) map[normId(u.id)] = u;
+        });
+        _profiles55 = map;
+      }
+    } catch (e) {}
+  }
+
+  /* --- 3. ดึงข้อความสาธารณะ + ลบอัตโนมัติเมื่อครบ 2 ชั่วโมง --- */
+  async function fetchMessages55() {
+    if (typeof currentUser === 'undefined' || !currentUser?.id) return _cachedMsgs55;
+    await syncProfiles55();
+
+    try {
+      const res = await fetch([DB_URL, 'friendRoomChat.json'].join('/'));
+      const raw = await res.json();
+      if (!raw || typeof raw !== 'object') {
+        _cachedMsgs55 = [];
+        updateUnreadDot55();
+        return [];
+      }
+
+      const now = Date.now();
+      const valid = [];
+
+      Object.entries(raw).forEach(([fbKey, msg]) => {
+        if (!msg || typeof msg !== 'object') return;
+        const ts = Number(msg.timestamp || 0);
+        if (!ts || now - ts >= TWO_HOURS_MS) {
+          fetch([DB_URL, 'friendRoomChat', fbKey + '.json'].join('/'), { method: 'DELETE' }).catch(() => {});
+          return;
+        }
+        valid.push({ _fbKey: fbKey, ...msg });
+      });
+
+      valid.sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0));
+      _cachedMsgs55 = valid.slice(-100);
+      updateUnreadDot55();
+      return _cachedMsgs55;
+    } catch (e) {
+      return _cachedMsgs55;
+    }
+  }
+
+  function updateUnreadDot55() {
+    const dot = document.getElementById('addon51ChatUnreadDot');
+    if (!dot || typeof currentUser === 'undefined' || !currentUser?.id) return;
+    const modalOpen = document.getElementById('addon51FriendChatModal')?.style.display === 'flex';
+    if (modalOpen) {
+      dot.classList.remove('show');
+      return;
+    }
+    const myId = normId(currentUser.id);
+    const lastRead = Number(localStorage.getItem(LAST_READ_KEY + myId) || 0);
+    const hasNew = _cachedMsgs55.some((m) => normId(m.senderId) !== myId && Number(m.timestamp || 0) > lastRead);
+    dot.classList.toggle('show', hasNew);
+  }
+
+  /* --- 4. เรนเดอร์ข้อความลงกล่องแชทอย่างเสถียร --- */
+  async function renderChat55(forceScrollBottom = false) {
+    const box = document.getElementById('addon51ChatMessagesBox');
+    if (!box || typeof currentUser === 'undefined' || !currentUser?.id) return;
+
+    protectChatBox(box);
+
+    const en = isEn();
+    const myId = normId(currentUser.id);
+    const wasAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 75;
+
+    const msgs = await fetchMessages55();
+
+    if (!msgs.length) {
+      const emptyHtml = `
+        <div style="text-align:center;padding:40px 18px;color:#94a3b8;font-size:12px;line-height:1.6;">
+          <div style="font-weight:800;color:#f8fafc;margin-bottom:4px;">
+            ${en ? 'Global 2-Hour Ephemeral Chat' : 'ห้องแชทสาธารณะ (ข้อความหายใน 2 ชม.)'}
+          </div>
+          <div>
+            ${en
+              ? 'Everyone can see messages here. Auto-deletes after 2 hours & screenshots are blocked.'
+              : 'ทุกคนสามารถเห็นและคุยกันในหน้านี้ได้ ข้อความจะถูกลบอัตโนมัติใน 2 ชั่วโมง และป้องกันการแคปหน้าจอ'}
+          </div>
+        </div>
+      `;
+      writeSafeHtmlToChatBox(box, emptyHtml);
+      return;
+    }
+
+    const html = msgs
+      .map((m) => {
+        const isMe = normId(m.senderId) === myId;
+        const prof = _profiles55[normId(m.senderId)] || {};
+        const name = m.senderName || prof.name || m.senderDisplayId || m.senderId || 'User';
+        const avatar = m.senderAvatar || prof.avatar || '';
+        const initial = esc(String(name).charAt(0).toUpperCase() || '?');
+        const remain = formatRemain(m.timestamp);
+
+        const avatarEl = avatar
+          ? `<img src="${esc(avatar)}" style="width:30px;height:30px;border-radius:50%;object-fit:cover;flex-shrink:0;" />`
+          : `<div style="width:30px;height:30px;border-radius:50%;background:#1e293b;border:1px solid rgba(56,189,248,0.45);color:#38bdf8;font-size:12px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;">${initial}</div>`;
+
+        if (isMe) {
+          return `
+            <div style="display:flex;flex-direction:column;align-items:flex-end;margin-bottom:10px;">
+              <div style="max-width:78%;padding:9px 13px;border-radius:18px 18px 4px 18px;
+                background:linear-gradient(135deg,#0284c7,#2563eb);color:#ffffff;font-size:13px;line-height:1.4;word-break:break-word;">
+                ${esc(m.text)}
+              </div>
+              <div style="font-size:9px;color:#64748b;margin-top:3px;padding-right:4px;">
+                ${esc(formatTime24(m.timestamp))} • ${esc(remain)}
+              </div>
+            </div>
+          `;
+        }
+
+        return `
+          <div style="display:flex;align-items:flex-end;gap:8px;margin-bottom:10px;">
+            ${avatarEl}
+            <div style="max-width:76%;">
+              <div style="font-size:10px;font-weight:800;color:#38bdf8;margin-bottom:2px;padding-left:4px;">
+                ${esc(name)}
+              </div>
+              <div style="padding:9px 13px;border-radius:18px 18px 18px 4px;
+                background:#1e293b;border:1px solid rgba(148,163,184,0.22);color:#f8fafc;font-size:13px;line-height:1.4;word-break:break-word;">
+                ${esc(m.text)}
+              </div>
+              <div style="font-size:9px;color:#64748b;margin-top:3px;padding-left:4px;">
+                ${esc(formatTime24(m.timestamp))} • ${esc(remain)}
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    writeSafeHtmlToChatBox(box, html);
+
+    const lastTs = Number(msgs[msgs.length - 1]?.timestamp || Date.now());
+    localStorage.setItem(LAST_READ_KEY + myId, String(lastTs));
+    updateUnreadDot55();
+
+    if (forceScrollBottom || wasAtBottom) {
+      box.scrollTop = box.scrollHeight;
+    }
+  }
+
+  /* --- 5. Hook ตอนเปิดหน้าต่างแชทและส่งข้อความใหม่ --- */
+  const _prevOpen54 = window.openFriendsRealtimeChatModal;
+  window.openFriendsRealtimeChatModal = async function() {
+    _lastHtml55 = '';
+    if (typeof _prevOpen54 === 'function') {
+      await _prevOpen54.apply(this, arguments);
+    }
+    const box = document.getElementById('addon51ChatMessagesBox');
+    protectChatBox(box);
+    await renderChat55(true);
+
+    // ผูก submit ของฟอร์มส่งข้อความให้รีเฟรชผ่าน renderChat55 ทันที
+    const form = document.getElementById('addon51ChatForm');
+    if (form && !form._addon55Hooked) {
+      form._addon55Hooked = true;
+      form.addEventListener('submit', () => {
+        setTimeout(() => renderChat55(true), 350);
+        setTimeout(() => renderChat55(true), 900);
+      });
+    }
+  };
+
+  function start55() {
+    if (_timer55) clearInterval(_timer55);
+    fetchMessages55();
+    _timer55 = setInterval(() => {
+      if (typeof currentUser === 'undefined' || !currentUser?.id) return;
+      if (document.hidden) return;
+      const modalOpen = document.getElementById('addon51FriendChatModal')?.style.display === 'flex';
+      if (modalOpen) {
+        renderChat55(false);
+      } else {
+        fetchMessages55();
+      }
+    }, POLL_MS);
+  }
+
+  setTimeout(start55, 500);
+})();
