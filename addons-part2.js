@@ -4852,3 +4852,1202 @@
     setTimeout(start56, 350);
   }
 })();
+/* === 57. ADMIN MODE (admin1 & adminnam) & COMPREHENSIVE BUG FIXES === */
+(function initAdminModeAndBugFixes57() {
+  const DB_URL = typeof FIREBASE_DB_URL !== 'undefined'
+    ? FIREBASE_DB_URL
+    : ['https:/', 'lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app'].join('/');
+
+  const ADMIN_ACCOUNTS = {
+    admin1: { id: 'admin1', pass: 'admin1', name: 'Admin 1 (ผู้ดูแลระบบ)' },
+    adminnam: { id: 'adminnam', pass: 'adminnam', name: 'Admin Nam (ผู้ดูแลระบบ)' }
+  };
+
+  const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+  const LAST_READ_KEY = 'lifeflow_public_ephemeral_chat_read_';
+
+  let _cleanChatTimer57 = null;
+  let _cleanWorkTimer57 = null;
+  let _profiles57 = {};
+  let _lastProfSync57 = 0;
+  let _cachedMsgs57 = [];
+  let _lastChatHtml57 = '';
+
+  function isEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function normId(id) {
+    return String(id || '').trim().toLowerCase();
+  }
+
+  function isAdminUser(userObj) {
+    const u = userObj || (typeof currentUser !== 'undefined' ? currentUser : null);
+    if (!u || !u.id) return false;
+    const uid = normId(u.id);
+    return uid === 'admin1' || uid === 'adminnam' || Boolean(u.isAdmin);
+  }
+
+  function getTodayLocalIso() {
+    if (typeof window.todayStr === 'function') return window.todayStr(0);
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function getTodayDayKey() {
+    const keys = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    return keys[new Date().getDay()] || 'Mon';
+  }
+
+  /* ==========================================================================
+     1. หยุดลูปหักแต้มข้ามวันรัวๆ (อัปเดต lastLoginDate & lastPenaltyDate เสมอ)
+     ========================================================================== */
+  function normalizeUserDates(u) {
+    if (!u || typeof u !== 'object') return;
+    const today = getTodayLocalIso();
+    u.lastLoginDate = today;
+    u.lastPenaltyDate = today;
+  }
+
+  // Override processDailyCheckInAndPenalties เพื่อป้องกัน Popup "คุณหายไป X วัน!" เด้งซ้ำวนลูป
+  const _prevDailyCheckIn57 = window.processDailyCheckInAndPenalties;
+  window.processDailyCheckInAndPenalties = function() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    const today = getTodayLocalIso();
+    const guardKey = `lifeflow_daily_checked_${normId(currentUser.id)}_${today}`;
+
+    // หากวันนี้ประมวลผลไปแล้ว หรือเป็นแอดมิน -> อัปเดตวันที่เป็นปัจจุบันและข้ามการเด้งซ้ำ
+    if (sessionStorage.getItem(guardKey) === '1' || isAdminUser(currentUser)) {
+      normalizeUserDates(currentUser);
+      if (typeof saveCurrentUser === 'function') saveCurrentUser();
+      return;
+    }
+
+    sessionStorage.setItem(guardKey, '1');
+    const res = typeof _prevDailyCheckIn57 === 'function'
+      ? _prevDailyCheckIn57.apply(this, arguments)
+      : undefined;
+
+    normalizeUserDates(currentUser);
+    if (typeof saveCurrentUser === 'function') saveCurrentUser();
+    return res;
+  };
+
+  // Override syncCloudSocialState ไม่ให้ดึงวันที่เก่าจาก Cloud มาทับจนลูปหักแต้มทำงานซ้ำ
+  const _prevSyncCloud57 = window.syncCloudSocialState;
+  window.syncCloudSocialState = async function() {
+    const res = typeof _prevSyncCloud57 === 'function'
+      ? await _prevSyncCloud57.apply(this, arguments)
+      : undefined;
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      normalizeUserDates(currentUser);
+    }
+    return res;
+  };
+
+  /* ==========================================================================
+     2. ระบบบัญชีแอดมินเฉพาะกิจ (admin1 / adminnam) & ซ่อนปุ่มทดลองจากผู้ใช้ทั่วไป
+     ========================================================================== */
+  function createDefaultAdminProfile(adminDef) {
+    const today = getTodayLocalIso();
+    return {
+      id: adminDef.id,
+      pass: adminDef.pass,
+      name: adminDef.name,
+      isAdmin: true,
+      points: 999,
+      hp: 100,
+      lastLoginDate: today,
+      lastPenaltyDate: today,
+      inv: { skip: 99, freeze: 99 },
+      customRewards: [],
+      exam: null,
+      memo: 'Admin Control Account',
+      items: [],
+      cloudFriends: [],
+      friendRequests: [],
+      sentRequests: [],
+      settings: { lang: 'th', theme: 'red', pause: false, roast: 'sarcastic', sound: true, apiKey: '' }
+    };
+  }
+
+  // Override handleAuth เพื่อรองรับการล็อกอิน admin1 และ adminnam ทันที
+  const _prevHandleAuth57 = window.handleAuth;
+  window.handleAuth = async function(e) {
+    const idInp = document.getElementById('authId');
+    const passInp = document.getElementById('authPass');
+    const rawId = normId(idInp?.value);
+    const rawPass = String(passInp?.value || '').trim();
+
+    if (ADMIN_ACCOUNTS[rawId] && authMode === 'login') {
+      e.preventDefault();
+      const adminDef = ADMIN_ACCOUNTS[rawId];
+      if (rawPass !== adminDef.pass) {
+        alert('รหัสผ่านแอดมินไม่ถูกต้อง');
+        return;
+      }
+
+      const btn = document.getElementById('authSubmitBtn');
+      const origText = btn ? btn.textContent : 'เข้าสู่ระบบ';
+      if (btn) {
+        btn.textContent = 'กำลังเข้าสู่ระบบแอดมิน...';
+        btn.disabled = true;
+      }
+
+      try {
+        const users = typeof getUsers === 'function' ? getUsers() : {};
+        let adminUser = users[adminDef.id];
+
+        try {
+          const res = await fetch(`${FIREBASE_DB_URL}/users/${adminDef.id}.json`);
+          const cloudAdmin = await res.json();
+          if (cloudAdmin && cloudAdmin.id) {
+            adminUser = cloudAdmin;
+          }
+        } catch (err) {}
+
+        if (!adminUser) {
+          adminUser = createDefaultAdminProfile(adminDef);
+        }
+
+        adminUser.isAdmin = true;
+        adminUser.pass = adminDef.pass;
+        normalizeUserDates(adminUser);
+
+        users[adminDef.id] = adminUser;
+        if (typeof saveUsers === 'function') saveUsers(users);
+        localStorage.setItem(SESSION_KEY, adminDef.id);
+
+        if (typeof bootApp === 'function') bootApp(adminUser);
+        if (typeof saveCurrentUser === 'function') saveCurrentUser();
+      } finally {
+        if (btn) {
+          btn.textContent = origText;
+          btn.disabled = false;
+        }
+      }
+      return;
+    }
+
+    const res = typeof _prevHandleAuth57 === 'function'
+      ? await _prevHandleAuth57.apply(this, arguments)
+      : undefined;
+
+    if (typeof currentUser !== 'undefined' && currentUser) {
+      normalizeUserDates(currentUser);
+    }
+    return res;
+  };
+
+  /* --- ซ่อนปุ่มทดลองจากผู้ใช้ทั่วไป 100% + แสดงปุ่ม ADMIN เฉพาะ admin1 / adminnam --- */
+  function injectGlobalStyles57() {
+    if (document.getElementById('addon57-global-styles')) return;
+    const style = document.createElement('style');
+    style.id = 'addon57-global-styles';
+    style.textContent = `
+      /* ยกตำแหน่งปุ่ม TH -> EN ให้พ้นแถบเมนูด้านล่าง */
+      #addonLangSwitchPill,
+      #addonLangToggleBtn,
+      button[onclick*="toggleAddonForceLang"] {
+        bottom: calc(74px + env(safe-area-inset-bottom, 0px)) !important;
+      }
+
+      /* บังคับกล่องตัวละครคู่ใจให้อยู่ในตำแหน่งปกติใต้โปรไฟล์ เลื่อนตามหน้าจอ ไม่ลอยทับเนื้อหา */
+      #addonRpgCompanionBox {
+        position: static !important;
+        top: auto !important;
+        bottom: auto !important;
+        left: auto !important;
+        right: auto !important;
+        transform: none !important;
+        z-index: 1 !important;
+        margin: 10px 0 12px 0 !important;
+        width: 100% !important;
+        box-sizing: border-box !important;
+      }
+
+      /* ซ่อนปุ่มทดลองและกู้คืนตารางจากผู้ใช้ทั่วไปเมื่อไม่ใช่แอดมิน */
+      body:not(.is-admin-mode) .rpg-test-hurt-btn,
+      body:not(.is-admin-mode) #lfGuard32RecoveryBtn,
+      body:not(.is-admin-mode) #addon57AdminTopBtn,
+      body:not(.is-admin-mode) #addon57AdminModal {
+        display: none !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function enforceAdminVisibilityAndPositioning() {
+    injectGlobalStyles57();
+    const admin = isAdminUser();
+    document.body.classList.toggle('is-admin-mode', admin);
+
+    // 1) จัดการปุ่มทดลองเจ็บ และปุ่มกู้คืนตารางเรียน
+    document.querySelectorAll('.rpg-test-hurt-btn, #lfGuard32RecoveryBtn').forEach((el) => {
+      if (admin) {
+        el.style.removeProperty('display');
+      } else {
+        el.style.setProperty('display', 'none', 'important');
+      }
+    });
+
+    // ซ่อนปุ่มที่ข้อความระบุว่า "ทดลองเจ็บ" หรือ "กู้คืนตารางเรียน" สำหรับผู้ใช้ทั่วไป
+    document.querySelectorAll('button').forEach((btn) => {
+      if (btn.closest('#addon57AdminModal')) return;
+      const t = (btn.textContent || '').trim();
+      if (t.includes('ทดลองเจ็บ') || t.includes('กู้คืนตารางเรียน')) {
+        if (admin) {
+          btn.style.removeProperty('display');
+        } else {
+          btn.style.setProperty('display', 'none', 'important');
+        }
+      }
+    });
+
+    // 2) ปุ่ม 🛠️ ADMIN มุมบนขวา
+    const existingAdminBtn = document.getElementById('addon57AdminTopBtn');
+    if (!admin) {
+      if (existingAdminBtn) existingAdminBtn.remove();
+      const adminModal = document.getElementById('addon57AdminModal');
+      if (adminModal) adminModal.style.display = 'none';
+    } else if (!existingAdminBtn) {
+      const userMenu = document.getElementById('userMenu');
+      const topRightWrap = userMenu?.parentElement?.parentElement || document.querySelector('.topbar .container');
+      if (topRightWrap) {
+        const adminBtn = document.createElement('button');
+        adminBtn.id = 'addon57AdminTopBtn';
+        adminBtn.type = 'button';
+        adminBtn.className = 'btn btn-sm';
+        adminBtn.style.cssText =
+          'background:linear-gradient(135deg,#dc2626,#991b1b);border:1px solid #f87171;' +
+          'color:#ffffff;font-weight:800;font-size:11px;padding:7px 10px;border-radius:9px;' +
+          'box-shadow:0 2px 10px rgba(220,38,38,0.45);white-space:nowrap;';
+        adminBtn.textContent = '🛠️ ADMIN';
+        adminBtn.onclick = () => window.openAdminControlModal();
+
+        const friendBtn = document.getElementById('topRightFriendsBtn');
+        if (friendBtn && friendBtn.parentNode) {
+          friendBtn.parentNode.insertBefore(adminBtn, friendBtn);
+        } else {
+          topRightWrap.appendChild(adminBtn);
+        }
+      }
+    }
+
+    // 3) จัดตำแหน่ง #addonRpgCompanionBox ให้วางต่อท้าย Profile Status Bar ตามปกติ
+    const companionBox = document.getElementById('addonRpgCompanionBox');
+    const profHpBar = document.getElementById('profHpFill');
+    const profileCard = profHpBar ? profHpBar.closest('.card') : null;
+    if (companionBox) {
+      companionBox.style.position = 'static';
+      if (profileCard && profileCard.parentNode && companionBox.previousElementSibling !== profileCard) {
+        profileCard.insertAdjacentElement('afterend', companionBox);
+      }
+    }
+
+    // 4) ยกตำแหน่งปุ่มสลับภาษา #addonLangSwitchPill ให้พ้นแถบด้านล่าง
+    const langPill = document.getElementById('addonLangSwitchPill') || document.getElementById('addonLangToggleBtn');
+    if (langPill) {
+      const chatModalOpen = document.getElementById('addon51FriendChatModal')?.style.display === 'flex';
+      if (!chatModalOpen) {
+        langPill.style.bottom = 'calc(74px + env(safe-area-inset-bottom, 0px))';
+      }
+    }
+  }
+
+  /* ==========================================================================
+     3. หน้าต่างควบคุมพิเศษสำหรับแอดมิน (Admin Control Panel Modal)
+     ========================================================================== */
+  window.openAdminControlModal = function() {
+    if (!isAdminUser()) return;
+
+    let modal = document.getElementById('addon57AdminModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'addon57AdminModal';
+      modal.style.cssText =
+        'position:fixed;inset:0;z-index:10100;background:rgba(2,6,23,0.85);backdrop-filter:blur(6px);' +
+        'display:flex;align-items:center;justify-content:center;padding:14px;';
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) modal.style.display = 'none';
+      });
+      document.body.appendChild(modal);
+    }
+
+    const curHp = Number(currentUser?.hp ?? 100);
+    const curPts = Number(currentUser?.points ?? 0);
+
+    modal.innerHTML = `
+      <div style="width:100%;max-width:440px;max-height:88dvh;overflow-y:auto;border-radius:18px;padding:16px;
+        background:#0f172a;border:1.5px solid #ef4444;color:#f8fafc;box-shadow:0 16px 40px rgba(0,0,0,0.8);">
+        
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid #1e293b;">
+          <div>
+            <div style="font-size:16px;font-weight:800;color:#f87171;">🛠️ ADMIN CONTROL PANEL</div>
+            <div style="font-size:11px;color:#94a3b8;">บัญชี: <b>${esc(currentUser.id)}</b> • HP: <b>${curHp}%</b> • แต้ม: <b>${curPts} pts</b></div>
+          </div>
+          <button type="button" onclick="document.getElementById('addon57AdminModal').style.display='none'"
+            style="padding:6px 11px;border-radius:9px;border:1px solid #334155;background:#1e293b;color:#fff;font-weight:800;cursor:pointer;">✕</button>
+        </div>
+
+        <!-- 1. ควบคุม HP -->
+        <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:11px;margin-bottom:10px;">
+          <div style="font-size:12px;font-weight:800;color:#38bdf8;margin-bottom:8px;">❤️ ควบคุมหลอดเลือด (HP Control)</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+            <button type="button" onclick="window.adminActionHp(-35)" class="btn btn-sm" style="background:rgba(245,158,11,0.18);border-color:#f59e0b;color:#fcd34d;">ลด HP -35%</button>
+            <button type="button" onclick="window.adminActionHp('kill')" class="btn btn-danger btn-sm">ตายทันที (0%)</button>
+            <button type="button" onclick="window.adminActionHp('full')" class="btn btn-ok btn-sm">เลือดเต็ม 100%</button>
+          </div>
+        </div>
+
+        <!-- 2. ควบคุมแต้มสะสม -->
+        <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:11px;margin-bottom:10px;">
+          <div style="font-size:12px;font-weight:800;color:#34d399;margin-bottom:8px;">💎 ควบคุมแต้มสะสม (Points Control)</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+            <button type="button" onclick="window.adminActionPoints('add200')" class="btn btn-ok btn-sm">เพิ่ม +200 แต้ม</button>
+            <button type="button" onclick="window.adminActionPoints('zero')" class="btn btn-sm" style="border-color:#64748b;color:#cbd5e1;">รีเซ็ต 0 แต้ม</button>
+            <button type="button" onclick="window.adminActionPoints('neg20')" class="btn btn-danger btn-sm">ติดลบ -20 แต้ม</button>
+          </div>
+        </div>
+
+        <!-- 3. ควบคุม Daily Quest -->
+        <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:11px;margin-bottom:10px;">
+          <div style="font-size:12px;font-weight:800;color:#c084fc;margin-bottom:8px;">📜 ควบคุม Daily Quest</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <button type="button" onclick="window.adminRerollDailyQuest()" class="btn btn-sm" style="background:rgba(168,85,247,0.18);border-color:#a855f7;color:#e9d5ff;">🎲 สุ่มเควสใหม่ทันที</button>
+            <button type="button" onclick="window.adminSkipQuestTimer()" class="btn btn-sm" style="background:rgba(14,165,233,0.18);border-color:#38bdf8;color:#7dd3fc;">⏩ ข้ามเวลาเป็น 00:00:00</button>
+          </div>
+        </div>
+
+        <!-- 4. เครื่องมือทดสอบระบบ -->
+        <div style="background:#020617;border:1px solid #1e293b;border-radius:12px;padding:11px;">
+          <div style="font-size:12px;font-weight:800;color:#fbbf24;margin-bottom:8px;">🧰 เครื่องมือทดสอบระบบ (System Tools)</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <button type="button" onclick="window.adminTestAlertSound()" class="btn btn-sm">🔊 ทดสอบเสียงแจ้งเตือน</button>
+            <button type="button" onclick="window.adminToggleShameBanner()" class="btn btn-sm">🚨 เปิด/ปิดป้ายประจาน</button>
+            <button type="button" onclick="window.adminRecoverSchedule()" class="btn btn-sm">📅 กู้คืนตารางเรียน</button>
+            <button type="button" onclick="window.adminClearPublicChat()" class="btn btn-danger btn-sm">🗑️ ล้างห้องแชทสาธารณะ</button>
+          </div>
+        </div>
+      </div>
+    `;
+    modal.style.display = 'flex';
+  };
+
+  window.adminActionHp = function(mode) {
+    if (!isAdminUser() || !currentUser) return;
+    if (mode === 'kill') {
+      if (typeof window.damageUserHp === 'function') {
+        window.damageUserHp(100);
+      } else {
+        currentUser.hp = 0;
+        if ('health' in currentUser) currentUser.health = 0;
+        if (typeof saveCurrentUser === 'function') saveCurrentUser();
+        if (typeof renderAll === 'function') renderAll();
+      }
+      document.getElementById('addon57AdminModal').style.display = 'none';
+      return;
+    }
+
+    if (mode === 'full') {
+      currentUser.hp = 100;
+      if ('health' in currentUser) currentUser.health = 100;
+      currentUser.isDead = false;
+      delete currentUser.deathState;
+    } else {
+      const next = Math.max(0, Math.min(100, Number(currentUser.hp || 0) + Number(mode)));
+      currentUser.hp = next;
+      if ('health' in currentUser) currentUser.health = next;
+      if (next === 0 && typeof window.damageUserHp === 'function') {
+        window.damageUserHp(0);
+      }
+    }
+    if (typeof saveCurrentUser === 'function') saveCurrentUser();
+    if (typeof renderAll === 'function') renderAll();
+    window.openAdminControlModal();
+  };
+
+  window.adminActionPoints = function(mode) {
+    if (!isAdminUser() || !currentUser) return;
+    if (mode === 'add200') currentUser.points = Number(currentUser.points || 0) + 200;
+    else if (mode === 'zero') currentUser.points = 0;
+    else if (mode === 'neg20') currentUser.points = -20;
+
+    if (typeof saveCurrentUser === 'function') saveCurrentUser();
+    if (typeof renderAll === 'function') renderAll();
+    window.openAdminControlModal();
+  };
+
+  window.adminRerollDailyQuest = function() {
+    if (!isAdminUser() || !currentUser) return;
+    // ล้างสถานะเควสรายวันเดิมเพื่อให้ระบบสุ่มชุดใหม่ทันที
+    delete currentUser.dailyQuestState;
+    delete currentUser.rpgDailyQuest;
+    delete currentUser.dailyQuests;
+    Object.keys(localStorage).forEach((k) => {
+      if (k.includes('daily_quest') || k.includes('rpgQuest')) localStorage.removeItem(k);
+    });
+    if (typeof saveCurrentUser === 'function') saveCurrentUser();
+    if (typeof renderAll === 'function') renderAll();
+
+    document.getElementById('addon57AdminModal').style.display = 'none';
+    const qBtn = document.getElementById('topRightQuestBtn');
+    if (qBtn) qBtn.click();
+    else alert('รีเซ็ตและสุ่ม Daily Quest ใหม่เรียบร้อย!');
+  };
+
+  window.adminSkipQuestTimer = function() {
+    if (!isAdminUser() || !currentUser) return;
+    const pastTs = Date.now() - 86400000;
+    [currentUser.dailyQuestState, currentUser.rpgDailyQuest, currentUser.activeQuest].forEach((qObj) => {
+      if (qObj && typeof qObj === 'object') {
+        if ('endTs' in qObj) qObj.endTs = pastTs;
+        if ('unlockAt' in qObj) qObj.unlockAt = pastTs;
+        if ('expiresAt' in qObj) qObj.expiresAt = pastTs;
+        if ('startTime' in qObj) qObj.startTime = pastTs;
+        if (qObj.active && typeof qObj.active === 'object') {
+          qObj.active.endTs = pastTs;
+          qObj.active.unlockAt = pastTs;
+          qObj.active.startTime = pastTs;
+        }
+      }
+    });
+    if (typeof saveCurrentUser === 'function') saveCurrentUser();
+    if (typeof renderAll === 'function') renderAll();
+    alert('ข้ามเวลานับถอยหลังเควสเป็น 00:00:00 เรียบร้อย! สามารถกดถ่ายรูปส่งหลักฐานได้ทันที');
+  };
+
+  window.adminTestAlertSound = function() {
+    if (typeof window.speakRoastAlert === 'function') {
+      window.speakRoastAlert('ทดสอบระบบเสียงแจ้งเตือนแอดมิน ลุกขึ้นมาทำภารกิจได้แล้ว!');
+    } else if (typeof playSirenAndRoast === 'function') {
+      playSirenAndRoast();
+    }
+  };
+
+  window.adminToggleShameBanner = function() {
+    if (!isAdminUser() || !currentUser) return;
+    if (currentUser.shameTitle || currentUser.shameBanner) {
+      delete currentUser.shameTitle;
+      delete currentUser.shameBanner;
+      alert('ปิดป้ายประจาน (Shame Banner) เรียบร้อย');
+    } else {
+      currentUser.shameTitle = 'F อยู่ใกล้ (Admin Test Mode)';
+      currentUser.shameBanner = {
+        title: 'F อยู่ใกล้ (Admin Test)',
+        expiresAt: Date.now() + 86400000
+      };
+      alert('เปิดป้ายประจาน (Shame Banner) เรียบร้อย');
+    }
+    if (typeof saveCurrentUser === 'function') saveCurrentUser();
+    if (typeof renderAll === 'function') renderAll();
+    window.openAdminControlModal();
+  };
+
+  window.adminRecoverSchedule = function() {
+    const recBtn = document.getElementById('lfGuard32RecoveryBtn');
+    if (recBtn) {
+      recBtn.click();
+      return;
+    }
+    try {
+      const backupRaw = localStorage.getItem(`lf_items_backup_${currentUser.id}`);
+      if (backupRaw) {
+        const parsed = JSON.parse(backupRaw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          currentUser.items = parsed;
+          if (typeof saveCurrentUser === 'function') saveCurrentUser();
+          if (typeof renderAll === 'function') renderAll();
+          alert(`กู้คืนตารางเรียนสำเร็จ (${parsed.length} รายการ)`);
+          return;
+        }
+      }
+    } catch (e) {}
+    alert('ไม่พบข้อมูลสำรองตารางเรียนในเครื่องนี้');
+  };
+
+  window.adminClearPublicChat = async function() {
+    if (!isAdminUser()) return;
+    if (!confirm('ยืนยันล้างข้อความทั้งหมดในห้องแชทสาธารณะใช่หรือไม่?')) return;
+    try {
+      await fetch([DB_URL, 'friendRoomChat.json'].join('/'), { method: 'DELETE' });
+      _cachedMsgs57 = [];
+      _lastChatHtml57 = '';
+      const box = document.getElementById('addon51ChatMessagesBox');
+      if (box) {
+        window._allowWrite55 = true;
+        window._allowWrite57 = true;
+        box.innerHTML = '';
+        window._allowWrite55 = false;
+        window._allowWrite57 = false;
+      }
+      alert('ล้างห้องแชทสาธารณะเรียบร้อยแล้ว!');
+    } catch (e) {
+      alert('ล้างห้องแชทไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต');
+    }
+  };
+
+  /* ==========================================================================
+     4. แก้ไขเสียงแจ้งเตือนใน Part 2 ให้เรียก window.speakRoastAlert อย่างถูกต้อง
+     ========================================================================== */
+  if (typeof window.speakRoastAlert !== 'function') {
+    window.speakRoastAlert = function(text) {
+      if (typeof currentUser !== 'undefined' && currentUser?.settings?.sound === false) return;
+      if ('speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(String(text || ''));
+          u.lang = isEn() ? 'en-US' : 'th-TH';
+          u.rate = 1.05;
+          window.speechSynthesis.speak(u);
+        } catch (e) {}
+      }
+    };
+  }
+  window.speak = function(text) {
+    window.speakRoastAlert(text);
+  };
+
+  /* ==========================================================================
+     5. เชื่อมตารางทำงาน (work) กับระบบหลัก + แสดงใน #todayList + แก้ Countdown (ส่วนที่ 26)
+     ========================================================================== */
+  function syncWorkItemsFields() {
+    if (typeof currentUser === 'undefined' || !Array.isArray(currentUser?.items)) return;
+    let changed = false;
+    currentUser.items.forEach((it) => {
+      if (!it || (it.type !== 'work' && it.type !== 'work_event')) return;
+      if (it.title && !it.name) { it.name = it.title; changed = true; }
+      if (it.name && !it.title) { it.title = it.name; changed = true; }
+      if (it.startTime && !it.start) { it.start = it.startTime; changed = true; }
+      if (it.start && !it.startTime) { it.startTime = it.start; changed = true; }
+      if (it.endTime && !it.end) { it.end = it.endTime; changed = true; }
+      if (it.end && !it.endTime) { it.endTime = it.end; changed = true; }
+      if (!it.hours && it.start && it.end && typeof calcHours === 'function') {
+        it.hours = calcHours(it.start, it.end);
+        changed = true;
+      }
+    });
+    if (changed && typeof saveCurrentUser === 'function') {
+      saveCurrentUser();
+    }
+  }
+
+  // Override getFreeSlotsForDate เพื่อให้นับรวมตารางทำงาน (work) และอีเว้นท์ (work_event) ในการวิเคราะห์เวลาว่าง & AI
+  const _prevGetFreeSlots57 = window.getFreeSlotsForDate;
+  window.getFreeSlotsForDate = function(dateStr) {
+    if (typeof currentUser === 'undefined' || !Array.isArray(currentUser?.items)) {
+      return typeof _prevGetFreeSlots57 === 'function' ? _prevGetFreeSlots57.apply(this, arguments) : [];
+    }
+
+    const dObj = typeof parseLocalDateSafe === 'function' ? parseLocalDateSafe(dateStr) : new Date(dateStr);
+    const dow = dObj.getDay();
+    const dayKeys = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const targetDayKey = dayKeys[dow];
+
+    const busy = currentUser.items
+      .filter((i) => {
+        if (!i) return false;
+        if (i.type === 'class') return Number(i.day) === dow;
+        if (i.type === 'work') {
+          return i.workMode === 'specific'
+            ? Array.isArray(i.specificDates) && i.specificDates.includes(dateStr)
+            : Array.isArray(i.days) && i.days.includes(targetDayKey);
+        }
+        return i.date === dateStr;
+      })
+      .map((i) => {
+        const s = timeToMins(i.start || i.startTime || '00:00');
+        const e = timeToMins(i.end || i.endTime || '00:00');
+        return [Math.max(360, s), Math.min(1380, e)];
+      })
+      .filter(([s, e]) => e > s)
+      .sort((a, b) => a[0] - b[0]);
+
+    const merged = [];
+    for (const b of busy) {
+      if (!merged.length || merged[merged.length - 1][1] < b[0]) merged.push([...b]);
+      else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], b[1]);
+    }
+
+    const free = [];
+    let cursor = 360;
+    for (const [s, e] of merged) {
+      if (s > cursor) free.push([cursor, s]);
+      cursor = Math.max(cursor, e);
+    }
+    if (cursor < 1380) free.push([cursor, 1380]);
+    return free;
+  };
+
+  /* --- แสดงรายการทำงานของวันนี้ใน #todayList คู่กับปุ่มถ่ายรูปเข้างาน (+15 แต้ม) --- */
+  function injectTodayWorkItemsIntoDashboard() {
+    const todayList = document.getElementById('todayList');
+    if (!todayList || typeof currentUser === 'undefined' || !Array.isArray(currentUser?.items)) return;
+
+    const todayIso = getTodayLocalIso();
+    const todayKey = getTodayDayKey();
+    const en = isEn();
+
+    const todayWorks = currentUser.items.filter((it) => {
+      if (!it || it.type !== 'work') return false;
+      return it.workMode === 'specific'
+        ? Array.isArray(it.specificDates) && it.specificDates.includes(todayIso)
+        : Array.isArray(it.days) && it.days.includes(todayKey);
+    });
+
+    // ลบกล่องเก่าออกก่อนเพื่อไม่ให้ซ้ำซ้อน
+    todayList.querySelectorAll('.addon57-today-work-row').forEach((el) => el.remove());
+    if (!todayWorks.length) return;
+
+    const placeholder = Array.from(todayList.children).find(
+      (el) => (el.textContent || '').includes('วันนี้ยังไม่มีรายการที่ต้องทำ')
+    );
+    if (placeholder) placeholder.remove();
+
+    todayWorks.forEach((w) => {
+      const checkedToday = w.lastCheckedInDate === todayIso;
+      const startT = w.startTime || w.start || '09:00';
+      const endT = w.endTime || w.end || '18:00';
+      const titleTxt = w.title || w.name || 'Work';
+
+      const row = document.createElement('div');
+      row.className = 'item-row addon57-today-work-row';
+      row.dataset.itemName = titleTxt;
+      row.dataset.itemStart = startT;
+      row.dataset.itemEnd = endT;
+
+      row.innerHTML = `
+        <div>
+          <div class="flex-center" style="margin-bottom:4px;">
+            <strong>💼 ${esc(titleTxt)}</strong>
+            <span style="font-size:12px;color:var(--muted);">(${esc(startT)} - ${esc(endT)})</span>
+          </div>
+          ${
+            checkedToday
+              ? `<span class="badge badge-ok">${en ? 'Checked in today' : 'ถ่ายรูปเข้างานวันนี้แล้ว'}</span>`
+              : `<span class="badge" style="background:rgba(14,165,233,0.16);border-color:#38bdf8;color:#7dd3fc;">${
+                  en ? 'Work Shift Today' : 'ตารางทำงานวันนี้'
+                }</span>`
+          }
+        </div>
+        <div class="flex-center">
+          ${
+            checkedToday
+              ? `<button type="button" class="btn btn-ok btn-sm" disabled>${en ? '✅ Verified' : '✅ เข้างานแล้ว'}</button>`
+              : `<button type="button" class="btn btn-primary btn-sm" style="background:linear-gradient(135deg,#0284c7,#2563eb);"
+                  onclick="window.verifyWorkCheckInWithPhoto('${esc(w.id)}')">
+                  ${en ? '📸 Check-in (+15)' : '📸 ถ่ายรูปเข้างาน (+15)'}
+                </button>`
+          }
+        </div>
+      `;
+
+      const eventBox = document.getElementById('addon44DashboardEventBox');
+      if (eventBox && eventBox.parentNode === todayList) {
+        eventBox.insertAdjacentElement('afterend', row);
+      } else {
+        todayList.prepend(row);
+      }
+    });
+  }
+
+  /* --- แก้ตัวนับถอยหลัง (Countdown Fix ส่วนที่ 26): จับคู่แถวด้วยชื่อและเวลาจริงแทน Index --- */
+  function fixCountdownMatchingByRealNameAndTime() {
+    const todayList = document.getElementById('todayList');
+    if (!todayList || typeof currentUser === 'undefined' || !Array.isArray(currentUser?.items)) return;
+
+    const now = new Date();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    const todayIso = getTodayLocalIso();
+    const dow = now.getDay();
+    const todayKey = getTodayDayKey();
+    const en = isEn();
+
+    const activeTodayItems = currentUser.items.filter((it) => {
+      if (!it) return false;
+      if (it.type === 'class') return Number(it.day) === dow;
+      if (it.type === 'work') {
+        return it.workMode === 'specific'
+          ? Array.isArray(it.specificDates) && it.specificDates.includes(todayIso)
+          : Array.isArray(it.days) && it.days.includes(todayKey);
+      }
+      return it.date === todayIso;
+    });
+
+    const rows = Array.from(todayList.querySelectorAll('.item-row'));
+    rows.forEach((row) => {
+      const rowText = row.textContent || '';
+      const matched = activeTodayItems.find((it) => {
+        const nm = String(it.name || it.title || '').trim();
+        const st = String(it.start || it.startTime || '').trim();
+        const ed = String(it.end || it.endTime || '').trim();
+        return nm && st && rowText.includes(nm) && (rowText.includes(st) || rowText.includes(ed));
+      });
+
+      if (!matched) return;
+
+      const isDone = matched.type === 'class'
+        ? matched.lastCheckedDate === todayIso
+        : (matched.type === 'work' ? matched.lastCheckedInDate === todayIso : Boolean(matched.done));
+
+      const sMins = timeToMins(matched.start || matched.startTime || '00:00');
+      const eMins = timeToMins(matched.end || matched.endTime || '00:00');
+
+      let cdBadge = row.querySelector('.addon57-real-countdown');
+      if (!cdBadge) {
+        // ซ่อนป้ายนับถอยหลังตัวเก่าที่อิง Index ผิดพลาด (ถ้ามี)
+        row.querySelectorAll('[class*="countdown"], [data-countdown]').forEach((oldCd) => {
+          if (!oldCd.classList.contains('addon57-real-countdown')) {
+            oldCd.style.display = 'none';
+          }
+        });
+        cdBadge = document.createElement('span');
+        cdBadge.className = 'addon57-real-countdown';
+        cdBadge.style.cssText = 'display:inline-block;font-size:11px;font-weight:700;margin-left:6px;color:#38bdf8;';
+        const titleRow = row.querySelector('.flex-center') || row.firstElementChild;
+        if (titleRow) titleRow.appendChild(cdBadge);
+      }
+
+      if (isDone) {
+        cdBadge.textContent = '';
+        return;
+      }
+
+      if (nowMins < sMins) {
+        const diff = sMins - nowMins;
+        const h = Math.floor(diff / 60);
+        const m = diff % 60;
+        const timeStr = h > 0 ? `${h} ชม. ${m} น.` : `${m} นาที`;
+        cdBadge.style.color = '#38bdf8';
+        cdBadge.textContent = en ? `• Starts in ${h > 0 ? `${h}h ${m}m` : `${m}m`}` : `• เริ่มในอีก ${timeStr}`;
+      } else if (nowMins >= sMins && nowMins <= eMins) {
+        const left = eMins - nowMins;
+        cdBadge.style.color = '#34d399';
+        cdBadge.textContent = en ? `• Ongoing (${left}m left)` : `• กำลังดำเนินอยู่ (เหลือ ${left} น.)`;
+      } else {
+        cdBadge.style.color = '#f87171';
+        cdBadge.textContent = en ? '• Time passed' : '• เลยเวลาแล้ว';
+      }
+    });
+  }
+
+  /* ==========================================================================
+     6. แก้หน้าแชทเรียลไทม์ (Optimistic UI + ซ่อนแถบล่าง & ปุ่มภาษาตอนเปิดแชท)
+     ========================================================================== */
+  function setBottomWidgetsHiddenForChat(hidden) {
+    const bottomBar = document.getElementById('addon51IgBottomBar');
+    const langPill = document.getElementById('addonLangSwitchPill') || document.getElementById('addonLangToggleBtn');
+    const musicContainer = document.getElementById('floatingMusicContainer');
+
+    if (bottomBar) {
+      bottomBar.style.setProperty('display', hidden ? 'none' : 'flex', 'important');
+    }
+    if (langPill) {
+      langPill.style.setProperty('display', hidden ? 'none' : 'flex', 'important');
+    }
+    if (musicContainer && hidden) {
+      musicContainer.style.setProperty('display', 'none', 'important');
+    } else if (musicContainer && !hidden) {
+      musicContainer.style.removeProperty('display');
+    }
+  }
+
+  function formatTime24(ts) {
+    const d = new Date(Number(ts) || Date.now());
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+
+  function formatRemain57(ts) {
+    const en = isEn();
+    const leftMs = Math.max(0, Number(ts) + TWO_HOURS_MS - Date.now());
+    const mins = Math.ceil(leftMs / 60000);
+    if (mins >= 60) {
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      return en ? `${h}h ${m}m left` : `เหลือ ${h} ชม. ${m} น.`;
+    }
+    return en ? `${mins}m left` : `เหลือ ${mins} น.`;
+  }
+
+  function buildChatHtml57(msgs) {
+    const en = isEn();
+    const myId = normId(currentUser?.id);
+
+    if (!msgs.length) {
+      return `
+        <div style="text-align:center;padding:40px 18px;color:#94a3b8;font-size:12px;line-height:1.6;">
+          <div style="font-weight:800;color:#f8fafc;margin-bottom:4px;">
+            ${en ? 'Global 2-Hour Ephemeral Chat' : 'ห้องแชทสาธารณะ (ข้อความหายใน 2 ชม.)'}
+          </div>
+          <div>
+            ${en
+              ? 'Everyone can see messages here. Auto-deletes after 2 hours & screenshots are blocked.'
+              : 'ทุกคนสามารถเห็นและคุยกันในหน้านี้ได้ ข้อความจะถูกลบอัตโนมัติใน 2 ชั่วโมง และป้องกันการแคปหน้าจอ'}
+          </div>
+        </div>
+      `;
+    }
+
+    return msgs
+      .map((m) => {
+        const isMe = normId(m.senderId) === myId;
+        const prof = _profiles57[normId(m.senderId)] || {};
+        const name = m.senderName || prof.name || m.senderDisplayId || m.senderId || 'User';
+        const avatar = m.senderAvatar || prof.avatar || '';
+        const initial = esc(String(name).charAt(0).toUpperCase() || '?');
+        const remain = m._optimistic ? (en ? 'Sending...' : 'กำลังส่ง...') : formatRemain57(m.timestamp);
+
+        const avatarEl = avatar
+          ? `<img src="${esc(avatar)}" style="width:30px;height:30px;border-radius:50%;object-fit:cover;flex-shrink:0;" />`
+          : `<div style="width:30px;height:30px;border-radius:50%;background:#1e293b;border:1px solid rgba(56,189,248,0.45);color:#38bdf8;font-size:12px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;">${initial}</div>`;
+
+        if (isMe) {
+          return `
+            <div style="display:flex;flex-direction:column;align-items:flex-end;margin-bottom:10px;opacity:${m._optimistic ? '0.82' : '1'};">
+              <div style="max-width:78%;padding:9px 13px;border-radius:18px 18px 4px 18px;
+                background:linear-gradient(135deg,#0284c7,#2563eb);color:#ffffff;font-size:13px;line-height:1.4;word-break:break-word;">
+                ${esc(m.text)}
+              </div>
+              <div style="font-size:9px;color:#64748b;margin-top:3px;padding-right:4px;">
+                ${esc(formatTime24(m.timestamp))} • ${esc(remain)}
+              </div>
+            </div>
+          `;
+        }
+
+        return `
+          <div style="display:flex;align-items:flex-end;gap:8px;margin-bottom:10px;">
+            ${avatarEl}
+            <div style="max-width:76%;">
+              <div style="font-size:10px;font-weight:800;color:#38bdf8;margin-bottom:2px;padding-left:4px;">
+                ${esc(name)}
+              </div>
+              <div style="padding:9px 13px;border-radius:18px 18px 18px 4px;
+                background:#1e293b;border:1px solid rgba(148,163,184,0.22);color:#f8fafc;font-size:13px;line-height:1.4;word-break:break-word;">
+                ${esc(m.text)}
+              </div>
+              <div style="font-size:9px;color:#64748b;margin-top:3px;padding-left:4px;">
+                ${esc(formatTime24(m.timestamp))} • ${esc(remain)}
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function applyChatHtmlUnblocked(box, html, forceScrollBottom = false) {
+    if (!box) return;
+    const wasAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+    if (html !== _lastChatHtml57) {
+      _lastChatHtml57 = html;
+      // ปลดล็อกทั้งตัวแปรเก่า (_allowWrite55) และเขียนผ่าน Native Setter
+      window._allowWrite55 = true;
+      try {
+        const nativeDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+        if (nativeDesc && nativeDesc.set) {
+          nativeDesc.set.call(box, html);
+        } else {
+          box.innerHTML = html;
+        }
+      } finally {
+        window._allowWrite55 = false;
+      }
+    }
+    if (forceScrollBottom || wasAtBottom) {
+      box.scrollTop = box.scrollHeight;
+    }
+  }
+
+  async function syncProfiles57() {
+    const now = Date.now();
+    if (now - _lastProfSync57 < 15000 && Object.keys(_profiles57).length > 0) return;
+    try {
+      const res = await fetch([DB_URL, 'users.json'].join('/'));
+      const data = await res.json();
+      if (data && typeof data === 'object') {
+        _lastProfSync57 = now;
+        const map = {};
+        Object.values(data).forEach((u) => {
+          if (u && u.id) map[normId(u.id)] = u;
+        });
+        _profiles57 = map;
+      }
+    } catch (e) {}
+  }
+
+  async function fetchAndRenderChat57(forceBottom = false) {
+    if (typeof currentUser === 'undefined' || !currentUser?.id) return;
+    await syncProfiles57();
+
+    try {
+      const res = await fetch([DB_URL, 'friendRoomChat.json'].join('/'));
+      const raw = await res.json();
+      const now = Date.now();
+      const serverList = [];
+
+      if (raw && typeof raw === 'object') {
+        Object.entries(raw).forEach(([fbKey, msg]) => {
+          if (!msg || typeof msg !== 'object') return;
+          const ts = Number(msg.timestamp || 0);
+          if (!ts || now - ts >= TWO_HOURS_MS) {
+            fetch([DB_URL, 'friendRoomChat', fbKey + '.json'].join('/'), { method: 'DELETE' }).catch(() => {});
+            return;
+          }
+          serverList.push({ _fbKey: fbKey, ...msg });
+        });
+      }
+
+      // คงข้อความ Optimistic ที่กำลังส่งไว้จนกว่าเซิร์ฟเวอร์จะตอบกลับครบ
+      const serverIds = new Set(serverList.map((m) => m.id));
+      const pendingOptimistic = _cachedMsgs57.filter(
+        (m) => m._optimistic && !serverIds.has(m.id) && now - Number(m.timestamp || 0) < 15000
+      );
+
+      const merged = [...serverList, ...pendingOptimistic]
+        .sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0))
+        .slice(-100);
+
+      _cachedMsgs57 = merged;
+
+      const dot = document.getElementById('addon51ChatUnreadDot');
+      const modal = document.getElementById('addon51FriendChatModal');
+      const modalOpen = modal && modal.style.display === 'flex';
+      const myId = normId(currentUser.id);
+
+      if (dot) {
+        if (modalOpen) {
+          dot.classList.remove('show');
+        } else {
+          const lastRead = Number(localStorage.getItem(LAST_READ_KEY + myId) || 0);
+          const hasNew = merged.some((m) => normId(m.senderId) !== myId && Number(m.timestamp || 0) > lastRead);
+          dot.classList.toggle('show', hasNew);
+        }
+      }
+
+      if (modalOpen) {
+        const box = document.getElementById('addon51ChatMessagesBox');
+        applyChatHtmlUnblocked(box, buildChatHtml57(merged), forceBottom);
+        if (merged.length) {
+          const lastTs = Number(merged[merged.length - 1]?.timestamp || Date.now());
+          localStorage.setItem(LAST_READ_KEY + myId, String(lastTs));
+        }
+      }
+    } catch (e) {}
+  }
+
+  window.openFriendsRealtimeChatModal = async function() {
+    if (typeof currentUser === 'undefined' || !currentUser?.id) return;
+    const en = isEn();
+
+    // ซ่อนแถบเมนูด้านล่างและปุ่ม TH -> EN ชั่วคราวขณะเปิดห้องแชท
+    setBottomWidgetsHiddenForChat(true);
+
+    let modal = document.getElementById('addon51FriendChatModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'addon51FriendChatModal';
+      document.body.appendChild(modal);
+    }
+
+    // ขยายเต็มความสูงถึงขอบล่างจริงเมื่อแถบล่างถูกซ่อนไว้
+    modal.style.cssText =
+      'position:fixed;inset:0;bottom:0;z-index:10050;background:#0b0f19;display:flex;flex-direction:column;' +
+      'padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);';
+    modal.classList.add('anti-capture-active');
+    modal.oncontextmenu = (e) => e.preventDefault();
+    modal.oncopy = (e) => e.preventDefault();
+
+    const penSvg =
+      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>';
+
+    modal.innerHTML = `
+      <div style="padding:12px 14px;background:#111625;border-bottom:1px solid rgba(148,163,184,0.16);
+        display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <div style="width:36px;height:36px;border-radius:50%;background:linear-gradient(135deg,#0ea5e9,#6366f1);
+            display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            ${penSvg}
+          </div>
+          <div style="min-width:0;">
+            <div style="font-size:14px;font-weight:800;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              ${en ? 'Global Realtime Chat' : 'แชทเรียลไทม์ (เห็นทุกคน)'}
+            </div>
+            <div style="font-size:10px;color:#fbbf24;font-weight:700;">
+              ${en ? 'Auto-deletes in 2h • Anti-Screenshot' : 'ลบอัตโนมัติใน 2 ชม. • ป้องกันแคปหน้าจอ'}
+            </div>
+          </div>
+        </div>
+
+        <button type="button" id="addon57CloseChatBtn"
+          style="padding:7px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.28);background:#1e293b;color:#f8fafc;font-size:12px;font-weight:800;cursor:pointer;">
+          ✕
+        </button>
+      </div>
+
+      <div id="addon51ChatMessagesBox"
+        style="flex:1;overflow-y:auto;padding:14px;-webkit-overflow-scrolling:touch;">
+      </div>
+
+      <form id="addon51ChatForm"
+        style="padding:10px 12px;background:#111625;border-top:1px solid rgba(148,163,184,0.16);display:flex;gap:8px;align-items:center;">
+        <input id="addon51ChatInput" type="text" autocomplete="off"
+          placeholder="${en ? 'Message everyone (disappears in 2h)...' : 'พิมพ์ข้อความถึงทุกคน (หายใน 2 ชม.)...'}"
+          style="flex:1;min-height:42px;padding:8px 14px;border-radius:999px;border:1px solid rgba(148,163,184,0.28);
+          background:#1e293b;color:#f8fafc;font-size:16px;outline:none;" />
+        <button type="submit" id="addon51ChatSendBtn"
+          style="min-width:46px;height:42px;border-radius:999px;border:none;background:linear-gradient(135deg,#0284c7,#2563eb);
+          color:#fff;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0 14px;">
+          ${penSvg}
+        </button>
+      </form>
+    `;
+
+    modal.style.display = 'flex';
+    _lastChatHtml57 = '';
+
+    // แสดงข้อความที่มีอยู่ในแคชทันทีโดยไม่รอโหลดใหม่
+    const box = document.getElementById('addon51ChatMessagesBox');
+    applyChatHtmlUnblocked(box, buildChatHtml57(_cachedMsgs57), true);
+
+    document.getElementById('addon57CloseChatBtn')?.addEventListener('click', () => {
+      modal.style.display = 'none';
+      // คืนค่าแถบเมนูด้านล่างและปุ่ม TH -> EN กลับมาตามปกติ
+      setBottomWidgetsHiddenForChat(false);
+    });
+
+    document.getElementById('addon51ChatForm')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const inp = document.getElementById('addon51ChatInput');
+      const txt = String(inp?.value || '').trim();
+      if (!txt) return;
+      if (inp) inp.value = '';
+
+      const myId = normId(currentUser.id);
+      const optimisticMsg = {
+        id: 'pmsg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        senderId: myId,
+        senderDisplayId: currentUser.id,
+        senderName: currentUser.name || currentUser.displayName || currentUser.id,
+        senderAvatar: currentUser.avatar || currentUser.photo || '',
+        text: txt,
+        timestamp: Date.now(),
+        isPublic: true,
+        _optimistic: true
+      };
+
+      // Optimistic UI: แสดงข้อความขึ้นหน้าจอทันทีไม่ต้องรอเซิร์ฟเวอร์
+      _cachedMsgs57 = [..._cachedMsgs57, optimisticMsg];
+      applyChatHtmlUnblocked(document.getElementById('addon51ChatMessagesBox'), buildChatHtml57(_cachedMsgs57), true);
+      inp?.focus();
+
+      try {
+        const cleanPayload = { ...optimisticMsg };
+        delete cleanPayload._optimistic;
+        await fetch([DB_URL, 'friendRoomChat.json'].join('/'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(cleanPayload)
+        });
+        localStorage.setItem(LAST_READ_KEY + myId, String(cleanPayload.timestamp));
+        await fetchAndRenderChat57(true);
+      } catch (err) {}
+    });
+
+    await fetchAndRenderChat57(true);
+  };
+
+  /* ==========================================================================
+     7. รวมลูปซ้ำซ้อน (Stop Loop Conflicts) จากส่วนที่ 46, 47, 48, 51, 52, 54, 55
+     ========================================================================== */
+  function consolidateAllRedundantLoops() {
+    // ล้าง setInterval ส่วนเกินที่ถูกสร้างสะสมไว้จากส่วนก่อนหน้า
+    const probeId = setInterval(() => {}, 999999);
+    clearInterval(probeId);
+    for (let i = Math.max(1, probeId - 45); i < probeId; i++) {
+      clearInterval(i);
+    }
+
+    // คืนชีพ Loop หลักของระบบแจ้งเตือนตารางเรียน (ทุก 15 วินาที)
+    if (typeof checkScheduleAlarms === 'function') {
+      setInterval(checkScheduleAlarms, 15000);
+    }
+
+    // Loop เดียวสำหรับดูแล UI งาน + แอดมิน + Countdown (ทุก 2 วินาที)
+    if (_cleanWorkTimer57) clearInterval(_cleanWorkTimer57);
+    _cleanWorkTimer57 = setInterval(() => {
+      if (typeof currentUser === 'undefined' || !currentUser?.id) return;
+      enforceAdminVisibilityAndPositioning();
+      syncWorkItemsFields();
+      injectTodayWorkItemsIntoDashboard();
+      fixCountdownMatchingByRealNameAndTime();
+
+      if (typeof window.evaluateDeathAndDrainState === 'function') {
+        window.evaluateDeathAndDrainState(false);
+      }
+    }, 2000);
+
+    // Loop เดียวสำหรับซิงค์แชทสาธารณะเรียลไทม์ (ทุก 3 วินาที)
+    if (_cleanChatTimer57) clearInterval(_cleanChatTimer57);
+    fetchAndRenderChat57(false);
+    _cleanChatTimer57 = setInterval(() => {
+      if (typeof currentUser === 'undefined' || !currentUser?.id) return;
+      if (document.hidden) return;
+      fetchAndRenderChat57(false);
+    }, 3000);
+  }
+
+  /* --- Hook ครอบ renderAll & bootApp --- */
+  const _prevRenderAll57 = window.renderAll;
+  window.renderAll = function() {
+    syncWorkItemsFields();
+    const res = typeof _prevRenderAll57 === 'function' ? _prevRenderAll57.apply(this, arguments) : undefined;
+    injectTodayWorkItemsIntoDashboard();
+    fixCountdownMatchingByRealNameAndTime();
+    enforceAdminVisibilityAndPositioning();
+    return res;
+  };
+
+  const _prevBootApp57 = window.bootApp;
+  window.bootApp = function(user) {
+    if (user) normalizeUserDates(user);
+    const res = typeof _prevBootApp57 === 'function' ? _prevBootApp57.apply(this, arguments) : undefined;
+    setTimeout(() => {
+      enforceAdminVisibilityAndPositioning();
+      syncWorkItemsFields();
+      injectTodayWorkItemsIntoDashboard();
+      fixCountdownMatchingByRealNameAndTime();
+      consolidateAllRedundantLoops();
+    }, 450);
+    return res;
+  };
+
+  // เริ่มทำงานทันทีหากผู้ใช้ล็อกอินอยู่แล้ว
+  setTimeout(() => {
+    if (typeof currentUser !== 'undefined' && currentUser?.id) {
+      normalizeUserDates(currentUser);
+      enforceAdminVisibilityAndPositioning();
+      syncWorkItemsFields();
+      injectTodayWorkItemsIntoDashboard();
+      fixCountdownMatchingByRealNameAndTime();
+    }
+    consolidateAllRedundantLoops();
+  }, 650);
+})();
