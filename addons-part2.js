@@ -1993,3 +1993,343 @@
   }
   setInterval(cleanBioBtn, 800);
 })();
+/* === 49. WEEKLY TIMETABLE GRID VIEW FOR WORK & SPECIAL EVENTS === */
+(function initWorkTimetableGrid() {
+  const DAYS = [
+    { key: 'Mon', th: 'จ.', en: 'Mon', jsDay: 1 },
+    { key: 'Tue', th: 'อ.', en: 'Tue', jsDay: 2 },
+    { key: 'Wed', th: 'พ.', en: 'Wed', jsDay: 3 },
+    { key: 'Thu', th: 'พฤ.', en: 'Thu', jsDay: 4 },
+    { key: 'Fri', th: 'ศ.', en: 'Fri', jsDay: 5 },
+    { key: 'Sat', th: 'ส.', en: 'Sat', jsDay: 6 },
+    { key: 'Sun', th: 'อา.', en: 'Sun', jsDay: 0 }
+  ];
+
+  function isEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+      return String(currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function parseHour(hhmm, fallback) {
+    const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return fallback;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    return h + min / 60;
+  }
+
+  /* --- แปลงวันที่ YYYY-MM-DD เป็น Day Key (Mon..Sun) และเช็กว่าอยู่ในสัปดาห์นี้ไหม --- */
+  function getCurrentWeekDatesMap() {
+    const now = new Date();
+    const jsDay = now.getDay(); // 0=Sun..6=Sat
+    const diffToMon = jsDay === 0 ? -6 : 1 - jsDay;
+    const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMon);
+
+    const map = {};
+    DAYS.forEach((d, idx) => {
+      const dt = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + idx);
+      const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      map[d.key] = {
+        iso,
+        shortDate: `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}`,
+        isToday:
+          dt.getFullYear() === now.getFullYear() &&
+          dt.getMonth() === now.getMonth() &&
+          dt.getDate() === now.getDate()
+      };
+    });
+    return map;
+  }
+
+  /* --- ตรวจสอบว่างาน/อีเว้นท์นี้ลงในวัน dayKey ของสัปดาห์ปัจจุบันหรือไม่ --- */
+  function getItemsForDay(dayKey, weekDatesMap) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return [];
+    const dateIso = weekDatesMap[dayKey]?.iso || '';
+    const result = [];
+
+    currentUser.items.forEach((item) => {
+      if (!item) return;
+      if (item.type === 'work') {
+        const matchWeekly = item.workMode !== 'specific' && Array.isArray(item.days) && item.days.includes(dayKey);
+        const matchSpecific = item.workMode === 'specific' && Array.isArray(item.specificDates) && item.specificDates.includes(dateIso);
+        if (matchWeekly || matchSpecific) {
+          result.push(item);
+        }
+      } else if (item.type === 'work_event' && item.date === dateIso) {
+        result.push(item);
+      }
+    });
+
+    return result;
+  }
+
+  /* --- คำนวณช่วงชั่วโมง (Start Hour -> End Hour) แบบไดนามิก --- */
+  function computeHourRange(weekDatesMap) {
+    let minH = 8;
+    let maxH = 21;
+
+    DAYS.forEach((d) => {
+      getItemsForDay(d.key, weekDatesMap).forEach((it) => {
+        const s = Math.floor(parseHour(it.startTime, 9));
+        const e = Math.ceil(parseHour(it.endTime, 18));
+        if (s < minH) minH = Math.max(0, s);
+        if (e > maxH) maxH = Math.min(24, e);
+      });
+    });
+
+    const hours = [];
+    for (let h = minH; h < maxH; h++) hours.push(h);
+    return hours;
+  }
+
+  /* --- Modal ตรวจสอบ/แก้ไข/ลบ/ถ่ายรูป เมื่อจิ้มที่ช่องในตาราง Grid --- */
+  window.inspectWorkGridItem = function(itemId) {
+    if (typeof currentUser === 'undefined' || !currentUser || !Array.isArray(currentUser.items)) return;
+    const item = currentUser.items.find((it) => String(it.id) === String(itemId));
+    if (!item) return;
+
+    const en = isEn();
+    const isEvent = item.type === 'work_event';
+    const panel = document.getElementById('addon49GridInspector');
+    if (!panel) return;
+
+    panel.innerHTML = `
+      <div style="padding:12px;border-radius:14px;border:1px solid ${isEvent ? '#f59e0b' : '#38bdf8'};
+        background:${isEvent ? 'rgba(245,158,11,0.12)' : 'rgba(14,165,233,0.12)'};margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+          <div>
+            <div style="font-size:14px;font-weight:800;color:${isEvent ? '#fbbf24' : '#38bdf8'};">
+              ${isEvent ? '✨' : '💼'} ${esc(item.title)}
+            </div>
+            <div style="font-size:11px;color:var(--text,#f8fafc);margin-top:3px;">
+              ⏰ ${esc(item.startTime)} - ${esc(item.endTime)}
+              ${isEvent && item.date ? ` • 📅 ${esc(item.date)}` : ''}
+            </div>
+          </div>
+          <button type="button" onclick="document.getElementById('addon49GridInspector').innerHTML=''"
+            style="padding:4px 8px;border-radius:8px;border:1px solid rgba(148,163,184,0.3);background:transparent;color:#94a3b8;font-size:11px;cursor:pointer;">✕</button>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;">
+          ${
+            typeof window.verifyWorkCheckInWithPhoto === 'function'
+              ? `<button type="button" onclick="window.verifyWorkCheckInWithPhoto('${esc(item.id)}')"
+                  style="padding:6px 10px;border-radius:9px;border:none;background:linear-gradient(135deg,#0284c7,#2563eb);color:#fff;font-size:11px;font-weight:800;cursor:pointer;">
+                  ${en ? '📸 Photo Check-in' : '📸 ถ่ายรูปเข้างาน'}
+                </button>`
+              : ''
+          }
+          <button type="button" onclick="window.${isEvent ? 'editEventItemInBioModal' : 'editWorkItemInBioModal'}('${esc(item.id)}')"
+            style="padding:6px 10px;border-radius:9px;border:1px solid rgba(148,163,184,0.35);background:var(--bg,#0f172a);color:var(--text,#f8fafc);font-size:11px;font-weight:700;cursor:pointer;">
+            ${en ? '✏️ Edit' : '✏️ แก้ไข'}
+          </button>
+          <button type="button" onclick="window.deleteWork47('${esc(item.id)}')"
+            style="padding:6px 10px;border-radius:9px;border:1px solid rgba(248,113,113,0.4);background:rgba(248,113,113,0.12);color:#f87171;font-size:11px;font-weight:700;cursor:pointer;">
+            ${en ? '🗑️ Delete' : '🗑️ ลบ'}
+          </button>
+        </div>
+      </div>
+    `;
+  };
+
+  /* --- Override openBioWorkScheduleModal ให้แสดงเป็นตาราง Grid สัปดาห์เต็มรูปแบบ --- */
+  window.openBioWorkScheduleModal = function() {
+    if (typeof currentUser === 'undefined' || !currentUser) return;
+    const en = isEn();
+
+    // ปรับชื่อปุ่มบนหน้าหลักให้สื่อว่าเป็นตาราง Grid
+    const dashBtn = document.getElementById('addon47DashWorkBtn');
+    if (dashBtn) {
+      dashBtn.textContent = en ? '💼 Work Schedule (Grid)' : '💼 ตารางทำงาน (Grid)';
+    }
+
+    let modal = document.getElementById('addon44BioWorkModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'addon44BioWorkModal';
+      modal.style.cssText =
+        'position:fixed;inset:0;z-index:10060;background:rgba(2,6,23,0.82);backdrop-filter:blur(5px);' +
+        'display:flex;align-items:center;justify-content:center;padding:10px;';
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) modal.style.display = 'none';
+      });
+      document.body.appendChild(modal);
+    }
+
+    const weekDatesMap = getCurrentWeekDatesMap();
+    const hours = computeHourRange(weekDatesMap);
+    const items = Array.isArray(currentUser.items) ? currentUser.items : [];
+    const upcomingEvents = items
+      .filter((it) => it && it.type === 'work_event')
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+
+    // สร้างหัวตาราง 7 วัน (จ. - อา.) พร้อมวันที่ของสัปดาห์นี้
+    const headerCellsHtml = DAYS.map((d) => {
+      const info = weekDatesMap[d.key];
+      const todayStyle = info.isToday
+        ? 'background:rgba(14,165,233,0.28);color:#38bdf8;border-bottom:2px solid #38bdf8;'
+        : 'background:rgba(15,23,42,0.9);color:#cbd5e1;';
+      return `
+        <th style="min-width:68px;padding:6px 4px;text-align:center;border:1px solid rgba(148,163,184,0.2);font-size:11px;${todayStyle}">
+          <div style="font-weight:800;">${en ? d.en : d.th}</div>
+          <div style="font-size:9px;opacity:0.8;">${info.shortDate}</div>
+        </th>
+      `;
+    }).join('');
+
+    // ติดตามเซลล์ที่ถูก rowSpan คลุมไปแล้วในแต่ละวัน
+    const skipMatrix = {};
+    DAYS.forEach((d) => (skipMatrix[d.key] = new Set()));
+
+    // สร้างแถวชั่วโมงในตาราง Grid
+    const bodyRowsHtml = hours
+      .map((hour) => {
+        const timeLabel = `${String(hour).padStart(2, '0')}:00`;
+        const dayCells = DAYS.map((d) => {
+          if (skipMatrix[d.key].has(hour)) return '';
+
+          const dayItems = getItemsForDay(d.key, weekDatesMap);
+          // หางาน/อีเว้นท์ที่เริ่มในชั่วโมงนี้
+          const startingItem = dayItems.find((it) => Math.floor(parseHour(it.startTime, 9)) === hour);
+
+          if (startingItem) {
+            const startH = Math.floor(parseHour(startingItem.startTime, hour));
+            const endH = Math.max(startH + 1, Math.ceil(parseHour(startingItem.endTime, hour + 1)));
+            const span = Math.min(endH - startH, hours[hours.length - 1] - hour + 1);
+
+            for (let k = 1; k < span; k++) {
+              skipMatrix[d.key].add(hour + k);
+            }
+
+            const isEvent = startingItem.type === 'work_event';
+            const cardBg = isEvent
+              ? 'linear-gradient(135deg,rgba(245,158,11,0.32),rgba(217,119,6,0.24))'
+              : 'linear-gradient(135deg,rgba(14,165,233,0.30),rgba(37,99,235,0.24))';
+            const cardBorder = isEvent ? '#f59e0b' : '#38bdf8';
+            const titleColor = isEvent ? '#fcd34d' : '#7dd3fc';
+
+            return `
+              <td rowspan="${span}" onclick="window.inspectWorkGridItem('${esc(startingItem.id)}')"
+                style="padding:4px;border:1px solid rgba(148,163,184,0.2);vertical-align:top;cursor:pointer;background:rgba(15,23,42,0.45);">
+                <div style="height:100%;min-height:${span * 34}px;padding:5px;border-radius:8px;border-left:3px solid ${cardBorder};
+                  background:${cardBg};display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;">
+                  <div style="font-size:10px;font-weight:800;color:${titleColor};line-height:1.2;word-break:break-word;">
+                    ${isEvent ? '✨' : '💼'} ${esc(startingItem.title)}
+                  </div>
+                  <div style="font-size:9px;color:#e2e8f0;margin-top:4px;opacity:0.9;">
+                    ${esc(startingItem.startTime)}-${esc(startingItem.endTime)}
+                  </div>
+                </div>
+              </td>
+            `;
+          }
+
+          return `<td style="height:36px;border:1px solid rgba(148,163,184,0.14);background:rgba(15,23,42,0.25);"></td>`;
+        }).join('');
+
+        return `
+          <tr>
+            <td style="position:sticky;left:0;z-index:2;background:#0f172a;padding:4px 6px;text-align:center;
+              border:1px solid rgba(148,163,184,0.22);font-size:10px;font-weight:700;color:#94a3b8;white-space:nowrap;">
+              ${timeLabel}
+            </td>
+            ${dayCells}
+          </tr>
+        `;
+      })
+      .join('');
+
+    const upcomingEventsChips = upcomingEvents.length
+      ? upcomingEvents
+          .map(
+            (ev) => `
+            <span onclick="window.inspectWorkGridItem('${esc(ev.id)}')"
+              style="display:inline-flex;align-items:center;gap:5px;padding:5px 9px;border-radius:999px;cursor:pointer;
+              background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.45);color:#fbbf24;font-size:11px;font-weight:700;">
+              ✨ ${esc(ev.title)} (${esc(ev.date)} ${esc(ev.startTime)})
+            </span>
+          `
+          )
+          .join(' ')
+      : '';
+
+    modal.innerHTML = `
+      <div style="width:100%;max-width:680px;max-height:90vh;display:flex;flex-direction:column;border-radius:18px;padding:14px;
+        background:var(--card,#1e293b);border:1px solid var(--border,rgba(148,163,184,0.3));color:var(--text,#f8fafc);">
+        
+        <!-- Header -->
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
+          <div>
+            <div style="font-size:15px;font-weight:800;color:#38bdf8;">
+              ${en ? '💼 Weekly Work Timetable (Grid)' : '💼 ตารางทำงานรายสัปดาห์ (Grid)'}
+            </div>
+            <div style="font-size:10px;color:var(--muted,#94a3b8);">
+              ${en ? 'Tap any shift block to Check-in, Edit, or Delete' : 'แตะที่ช่องงานในตารางเพื่อ ถ่ายรูปเช็กอิน / แก้ไข / ลบ'}
+            </div>
+          </div>
+          <button type="button" id="addon49CloseGridBtn"
+            style="padding:6px 11px;border-radius:10px;border:1px solid rgba(148,163,184,0.3);background:#0f172a;color:#f8fafc;font-size:12px;font-weight:800;cursor:pointer;">
+            ✕
+          </button>
+        </div>
+
+        <!-- พื้นที่แสดงกล่องแก้ไข (จากส่วนที่ 44) & กล่องรายละเอียดเมื่อกดจิ้มช่อง -->
+        <div id="addon44BioEditArea"></div>
+        <div id="addon49GridInspector"></div>
+
+        <!-- แถบอีเว้นท์พิเศษ (ถ้ามี) -->
+        ${
+          upcomingEventsChips
+            ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">${upcomingEventsChips}</div>`
+            : ''
+        }
+
+        <!-- ตาราง Grid เลื่อนซ้าย-ขวา / บน-ล่างได้ลื่นบนมือถือ -->
+        <div style="overflow:auto;border-radius:12px;border:1px solid rgba(148,163,184,0.25);-webkit-overflow-scrolling:touch;">
+          <table style="width:100%;border-collapse:collapse;table-layout:fixed;min-width:540px;">
+            <thead>
+              <tr>
+                <th style="position:sticky;left:0;z-index:3;width:48px;background:#0f172a;padding:6px 4px;
+                  border:1px solid rgba(148,163,184,0.22);font-size:10px;color:#94a3b8;">
+                  ${en ? 'Time' : 'เวลา'}
+                </th>
+                ${headerCellsHtml}
+              </tr>
+            </thead>
+            <tbody>
+              ${bodyRowsHtml}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    modal.style.display = 'flex';
+    document.getElementById('addon49CloseGridBtn')?.addEventListener('click', () => {
+      modal.style.display = 'none';
+    });
+  };
+
+  // อัปเดตชื่อปุ่มบนหน้าหลักให้เป็น "ตารางทำงาน (Grid)" ทันที
+  setInterval(() => {
+    const dashBtn = document.getElementById('addon47DashWorkBtn');
+    if (dashBtn) {
+      const en = isEn();
+      const targetText = en ? '💼 Work Schedule (Grid)' : '💼 ตารางทำงาน (Grid)';
+      if (dashBtn.textContent !== targetText) dashBtn.textContent = targetText;
+    }
+  }, 1000);
+})();
