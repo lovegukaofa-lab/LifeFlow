@@ -6051,3 +6051,321 @@
     consolidateAllRedundantLoops();
   }, 650);
 })();
+/* === 58. LIFT AI CHATBOT FAB & TOP Z-INDEX CHAT WINDOW === */
+(function initLiftAiChatbot58() {
+  const STYLE_ID = 'addon58-ai-chat-lift-styles';
+
+  function injectAiChatLiftStyles() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      /* 1. ยกปุ่มเปิดแชทบอท AI ลอยขึ้นมาเหนือแถบเมนูสีดำด้านล่าง (#addon51IgBottomBar) */
+      #chatFab,
+      #aiChatFab,
+      #aiChatToggle,
+      #chatToggleBtn,
+      #openChatBtn,
+      #botFab,
+      .chat-fab,
+      .ai-chat-fab,
+      .addon58-ai-fab {
+        position: fixed !important;
+        bottom: calc(74px + env(safe-area-inset-bottom, 0px)) !important;
+        right: 14px !important;
+        z-index: 9992 !important;
+        margin: 0 !important;
+      }
+
+      /* 2. ดึงหน้าต่างแชทบอท AI ขึ้นมาอยู่ชั้นบนสุด และเว้นระยะให้พ้นแถบล่าง + คีย์บอร์ดมือถือ */
+      #chatBox,
+      #chatWindow,
+      #chatModal,
+      #aiChatBox,
+      #aiChatModal,
+      .chat-box,
+      .chat-window,
+      .addon58-ai-window {
+        position: fixed !important;
+        bottom: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
+        right: 12px !important;
+        left: 12px !important;
+        max-width: 440px !important;
+        margin-left: auto !important;
+        max-height: calc(100dvh - 135px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+        z-index: 10050 !important;
+        padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px)) !important;
+        box-shadow: 0 18px 48px rgba(0, 0, 0, 0.85) !important;
+        display: flex;
+        flex-direction: column;
+      }
+
+      /* เมื่อหน้าต่างแชทถูกสั่งซ่อนด้วย inline style หรือ class hidden ให้ซ่อนตามปกติ */
+      .addon58-ai-window[style*="display: none"],
+      .addon58-ai-window.hidden,
+      #chatBox[style*="display: none"],
+      #chatWindow[style*="display: none"],
+      #chatModal[style*="display: none"] {
+        display: none !important;
+      }
+
+      /* ป้องกัน iOS Safari ซูมหน้าจอเมื่อแตะช่องพิมพ์ #chatInput */
+      #chatInput {
+        font-size: 16px !important;
+        min-height: 40px !important;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function locateAiChatElements() {
+    const chatInput = document.getElementById('chatInput');
+    const chatMsgs = document.getElementById('chatMsgs');
+
+    // 1) ค้นหากล่องหน้าต่างแชทบอท AI ที่ครอบ #chatInput และ #chatMsgs
+    let chatWindow = null;
+    if (chatInput || chatMsgs) {
+      const anchor = chatInput || chatMsgs;
+      let cur = anchor.parentElement;
+      while (cur && cur !== document.body) {
+        const cs = window.getComputedStyle(cur);
+        const idCls = `${cur.id || ''} ${cur.className || ''}`.toLowerCase();
+        const txt = cur.textContent || '';
+
+        if (
+          cs.position === 'fixed' ||
+          idCls.includes('chat') ||
+          idCls.includes('modal') ||
+          idCls.includes('assistant') ||
+          txt.includes('LifeFlow AI') ||
+          txt.includes('AI Assistant')
+        ) {
+          // ตรวจสอบว่ากล่องนี้ครอบทั้งช่องแสดงข้อความและช่องพิมพ์ข้อความ
+          if ((!chatMsgs || cur.contains(chatMsgs)) && (!chatInput || cur.contains(chatInput))) {
+            chatWindow = cur;
+            if (cs.position === 'fixed') break;
+          }
+        }
+        cur = cur.parentElement;
+      }
+    }
+
+    if (chatWindow && !chatWindow.classList.contains('addon58-ai-window')) {
+      chatWindow.classList.add('addon58-ai-window');
+    }
+
+    // 2) ค้นหาปุ่มลอยเปิดแชทบอท AI มุมขวาล่าง
+    const knownFabIds = ['chatFab', 'aiChatFab', 'aiChatToggle', 'chatToggleBtn', 'openChatBtn', 'botFab'];
+    let chatFab = knownFabIds.map((id) => document.getElementById(id)).find(Boolean) || null;
+
+    if (!chatFab) {
+      const candidates = Array.from(document.querySelectorAll('button, div[role="button"], a'));
+      chatFab = candidates.find((el) => {
+        if (!el || el.closest('#addon51IgBottomBar') || el.closest('#addon51FriendChatModal')) return false;
+        if (chatWindow && chatWindow.contains(el)) return false;
+        if (el.id === 'addonLangSwitchPill' || el.id === 'addonLangToggleBtn') return false;
+
+        const onclickStr = String(el.getAttribute('onclick') || '');
+        const idCls = `${el.id || ''} ${el.className || ''}`.toLowerCase();
+        const cs = window.getComputedStyle(el);
+
+        // ตรวจจับจาก onclick ที่เปิดแชท หรือชื่อ class/id ที่เกี่ยวกับแชทบอทและวาง fixed มุมขวาล่าง
+        if (/toggleChat|openChat|chatBox|chatWindow|aiChat/i.test(onclickStr)) return true;
+        if (cs.position === 'fixed' && (idCls.includes('chat') || idCls.includes('bot') || idCls.includes('ai'))) {
+          const rightVal = parseFloat(cs.right);
+          const bottomVal = parseFloat(cs.bottom);
+          if (!Number.isNaN(rightVal) && rightVal <= 60 && !Number.isNaN(bottomVal) && bottomVal <= 120) {
+            return true;
+          }
+        }
+        return false;
+      }) || null;
+    }
+
+    if (chatFab) {
+      chatFab.classList.add('addon58-ai-fab');
+      chatFab.style.setProperty('position', 'fixed', 'important');
+      chatFab.style.setProperty('bottom', 'calc(74px + env(safe-area-inset-bottom, 0px))', 'important');
+      chatFab.style.setProperty('right', '14px', 'important');
+      chatFab.style.setProperty('z-index', '9992', 'important');
+    }
+
+    if (chatWindow) {
+      const isVisible = window.getComputedStyle(chatWindow).display !== 'none';
+      chatWindow.style.setProperty('z-index', '10050', 'important');
+      chatWindow.style.setProperty('bottom', 'calc(68px + env(safe-area-inset-bottom, 0px))', 'important');
+      chatWindow.style.setProperty('padding-bottom', 'calc(10px + env(safe-area-inset-bottom, 0px))', 'important');
+
+      // หากเปิดหน้าต่างแชทอยู่ ให้เลื่อน #chatMsgs ลงล่างสุดและปรับตำแหน่งตาม VisualViewport (คีย์บอร์ดมือถือ)
+      if (isVisible && window.visualViewport) {
+        const vv = window.visualViewport;
+        const keyboardOffset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+        if (keyboardOffset > 60) {
+          chatWindow.style.setProperty('bottom', `${keyboardOffset + 8}px`, 'important');
+          chatWindow.style.setProperty('max-height', `${Math.max(240, vv.height - 24)}px`, 'important');
+        }
+      }
+    }
+  }
+
+  function setupListenersAndObservers58() {
+    injectAiChatLiftStyles();
+    locateAiChatElements();
+
+    // อัปเดตทันทีเมื่อคีย์บอร์ดมือถือเด้งขึ้นหรือหดลง
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', locateAiChatElements);
+      window.visualViewport.addEventListener('scroll', locateAiChatElements);
+    }
+
+    // ติดตามการเปิด/ปิดหน้าต่างแชทบอท AI แบบเรียลไทม์
+    const observer = new MutationObserver(() => {
+      locateAiChatElements();
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'class']
+    });
+
+    // เมื่อกดช่องพิมพ์ #chatInput ให้เลื่อนข้อความแชทลงล่างสุดอัตโนมัติ
+    document.addEventListener('focusin', (e) => {
+      if (e.target && e.target.id === 'chatInput') {
+        setTimeout(() => {
+          locateAiChatElements();
+          const msgs = document.getElementById('chatMsgs');
+          if (msgs) msgs.scrollTop = msgs.scrollHeight;
+        }, 120);
+      }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', setupListenersAndObservers58);
+  } else {
+    setupListenersAndObservers58();
+  }
+  setTimeout(setupListenersAndObservers58, 500);
+})();
+/* === 59. SCOPE RPG COMPANION BOX EXCLUSIVELY TO DASHBOARD / TODAY VIEW === */
+(function initDashboardOnlyCompanion59() {
+  let _isRelocating59 = false;
+
+  function findDashboardSection() {
+    // 1. ค้นหาจาก ID มาตรฐานของหน้าหลัก
+    const byId = document.getElementById('sec-today') || document.getElementById('sec-dashboard');
+    if (byId) return byId;
+
+    // 2. ค้นหาจาก <section> ที่ครอบ #todayList หรือการ์ด "รายการที่ต้องทำในวันนี้"
+    const todayList = document.getElementById('todayList');
+    if (todayList) {
+      const sec = todayList.closest('section, [id^="sec-"], .section, .tab-content');
+      if (sec) return sec;
+    }
+
+    const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4, .card-title, strong, div'));
+    const todayHeading = headings.find((el) => {
+      if (el.children.length > 2) return false;
+      const txt = (el.textContent || '').trim();
+      return txt === 'รายการที่ต้องทำในวันนี้' || txt === "Today's Tasks" || txt === "Today's Dashboard";
+    });
+    if (todayHeading) {
+      return todayHeading.closest('section, [id^="sec-"], .section');
+    }
+
+    return null;
+  }
+
+  function isDashboardActive(dashSec) {
+    if (!dashSec) return false;
+    if (dashSec.classList.contains('hidden')) return false;
+    const cs = window.getComputedStyle(dashSec);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    return dashSec.offsetParent !== null;
+  }
+
+  function syncCompanionToDashboardOnly() {
+    if (_isRelocating59) return;
+    _isRelocating59 = true;
+
+    try {
+      const companionBox = document.getElementById('addonRpgCompanionBox');
+      if (!companionBox) return;
+
+      const dashSec = findDashboardSection();
+      if (!dashSec) {
+        companionBox.style.setProperty('display', 'none', 'important');
+        return;
+      }
+
+      // 1. ย้าย #addonRpgCompanionBox เข้าไปอยู่ภายใน <section> ของหน้า Dashboard โดยตรง
+      if (!dashSec.contains(companionBox)) {
+        const widgetBox = dashSec.querySelector('#addonWidgetBox');
+        const todayList = dashSec.querySelector('#todayList');
+        const todayCard = todayList ? todayList.closest('.card') : null;
+
+        if (widgetBox && widgetBox.parentNode === dashSec) {
+          widgetBox.insertAdjacentElement('afterend', companionBox);
+        } else if (todayCard && todayCard.parentNode === dashSec) {
+          todayCard.insertAdjacentElement('beforebegin', companionBox);
+        } else {
+          dashSec.prepend(companionBox);
+        }
+      }
+
+      // 2. ตรวจสอบว่าหน้า Dashboard กำลังแสดงผลอยู่หรือไม่
+      if (isDashboardActive(dashSec)) {
+        companionBox.style.setProperty('display', 'block', 'important');
+      } else {
+        companionBox.style.setProperty('display', 'none', 'important');
+      }
+    } finally {
+      _isRelocating59 = false;
+    }
+  }
+
+  // ติดตามการเปลี่ยนหน้าเมนูและการสลับ Tab แบบเรียลไทม์
+  function setupDashboardCompanionObservers59() {
+    syncCompanionToDashboardOnly();
+
+    const observer = new MutationObserver(() => {
+      syncCompanionToDashboardOnly();
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'class']
+    });
+
+    document.addEventListener('click', (e) => {
+      if (e.target.closest('button, [role="tab"], .nav-item, a')) {
+        setTimeout(syncCompanionToDashboardOnly, 30);
+        setTimeout(syncCompanionToDashboardOnly, 180);
+      }
+    });
+
+    window.addEventListener('hashchange', syncCompanionToDashboardOnly);
+  }
+
+  // Hook ครอบฟังก์ชันสลับหน้าและ renderAll
+  ['renderAll', 'showSection', 'switchTab', 'navTo', 'openSection'].forEach((fnName) => {
+    const orig = window[fnName];
+    if (typeof orig === 'function') {
+      window[fnName] = function() {
+        const res = orig.apply(this, arguments);
+        syncCompanionToDashboardOnly();
+        return res;
+      };
+    }
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', setupDashboardCompanionObservers59);
+  } else {
+    setupDashboardCompanionObservers59();
+  }
+  setTimeout(syncCompanionToDashboardOnly, 500);
+  setTimeout(syncCompanionToDashboardOnly, 1200);
+})();
