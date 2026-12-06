@@ -10345,3 +10345,992 @@
     cozy_bootstrap();
   }
 })();
+/* === 66. 8-HOUR PUBLIC Q&A FORUM & ADMIN MODERATION (APPEND-ONLY) === */
+(function initAddon66() {
+  const ADDON66_EIGHT_HOURS_MS = 8 * 60 * 60 * 1000; // 28,800,000 ms
+  const ADDON66_LAST_SEEN_KEY = 'addon66_forum_last_seen_ts_v1';
+  const ADDON66_STYLE_ID = 'addon66_forum_styles';
+  const ADDON66_BTN_ID = 'addon66NavForumBtn';
+  const ADDON66_MODAL_ID = 'addon66ForumModal';
+
+  let addon66_threadsMap = {};
+  let addon66_activeThreadId = null;
+  let addon66_isCreating = false;
+  let addon66_pollTimer = null;
+  let addon66_isSyncing = false;
+  let addon66_observerGuard = false;
+  let addon66_hiddenElsBackup = [];
+
+  /* --- 1. Helpers: ภาษา, ผู้ใช้ปัจจุบัน, สิทธิ์แอดมิน, Firebase URL --- */
+  function addon66_isEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+        return String(currentUser.settings.lang).toLowerCase() === 'en';
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function addon66_getUser() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) return currentUser;
+    } catch (e) {}
+    return window.currentUser || null;
+  }
+
+  function addon66_getUserId(u) {
+    if (!u) return '';
+    return String(u.id || u.username || u.userId || u.email || u.name || '').trim();
+  }
+
+  function addon66_isAdmin() {
+    const u = addon66_getUser();
+    if (!u) return false;
+    if (u.isAdmin === true) return true;
+    const rawId = String(u.id || u.username || u.userId || '').toLowerCase().trim();
+    const rawName = String(u.name || '').toLowerCase().trim();
+    return (
+      rawId === 'admin1' ||
+      rawId === 'adminnam' ||
+      rawName === 'admin1' ||
+      rawName === 'adminnam'
+    );
+  }
+
+  function addon66_getDbBaseUrl() {
+    let raw = '';
+    try {
+      if (typeof FIREBASE_DB_URL !== 'undefined' && FIREBASE_DB_URL) raw = FIREBASE_DB_URL;
+    } catch (e) {}
+    if (!raw && window.FIREBASE_DB_URL) raw = window.FIREBASE_DB_URL;
+    if (!raw) raw = 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+    return String(raw).replace(/\/+$/, '');
+  }
+
+  function addon66_esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function addon66_formatRemaining(createdAt) {
+    const en = addon66_isEn();
+    const remMs = Math.max(0, ADDON66_EIGHT_HOURS_MS - (Date.now() - Number(createdAt || 0)));
+    const totalMins = Math.ceil(remMs / 60000);
+    const hrs = Math.floor(totalMins / 60);
+    const mins = totalMins % 60;
+    if (en) {
+      return hrs > 0 ? `${hrs}h ${mins}m left` : `${mins}m left`;
+    }
+    return hrs > 0 ? `เหลือ ${hrs} ชม. ${mins} น.` : `เหลือ ${mins} น.`;
+  }
+
+  function addon66_formatTimeAgo(ts) {
+    const en = addon66_isEn();
+    const diffSec = Math.max(1, Math.floor((Date.now() - Number(ts || 0)) / 1000));
+    if (diffSec < 60) return en ? 'Just now' : 'เมื่อสักครู่';
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return en ? `${diffMin}m ago` : `${diffMin} นาทีที่แล้ว`;
+    const diffHr = Math.floor(diffMin / 60);
+    return en ? `${diffHr}h ago` : `${diffHr} ชม.ที่แล้ว`;
+  }
+
+  function addon66_avatarHtml(name, avatarUrl, size = 34) {
+    const safeName = addon66_esc(name || 'User');
+    const initial = addon66_esc((String(name || 'U').trim()[0] || 'U').toUpperCase());
+    if (avatarUrl && typeof avatarUrl === 'string' && avatarUrl.trim().length > 4) {
+      return `<img src="${addon66_esc(avatarUrl)}" alt="${safeName}" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;border:1.5px solid #F4C95D;flex-shrink:0;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><div style="display:none;width:${size}px;height:${size}px;border-radius:50%;background:#263B55;color:#F4C95D;font-weight:700;font-size:${Math.round(size * 0.42)}px;align-items:center;justify-content:center;flex-shrink:0;">${initial}</div>`;
+    }
+    return `<div style="display:flex;width:${size}px;height:${size}px;border-radius:50%;background:#263B55;color:#F4C95D;font-weight:700;font-size:${Math.round(size * 0.42)}px;align-items:center;justify-content:center;border:1.5px solid rgba(244,201,93,0.45);flex-shrink:0;">${initial}</div>`;
+  }
+
+  /* --- 2. ฉีด CSS สำหรับ Modal & Bottom Bar --- */
+  function addon66_injectStyles() {
+    if (document.getElementById(ADDON66_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = ADDON66_STYLE_ID;
+    style.textContent = `
+      #${ADDON66_BTN_ID} {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        background: transparent;
+        border: none;
+        color: inherit;
+        cursor: pointer;
+        padding: 6px 12px;
+        border-radius: 12px;
+        font-weight: 600;
+        font-size: 13px;
+        transition: transform 0.14s ease, background-color 0.18s ease;
+      }
+      #${ADDON66_BTN_ID}:active {
+        transform: scale(0.95);
+      }
+      #addon66ForumUnreadDot {
+        position: absolute;
+        top: 4px;
+        right: 6px;
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        background: #EF4444;
+        border: 1.5px solid #17233B;
+        display: none;
+      }
+      #${ADDON66_MODAL_ID} {
+        position: fixed;
+        inset: 0;
+        z-index: 10050;
+        background: rgba(17, 24, 39, 0.72);
+        backdrop-filter: blur(6px);
+        display: none;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: calc(10px + env(safe-area-inset-top, 0px)) 10px calc(10px + env(safe-area-inset-bottom, 0px)) 10px;
+      }
+      .addon66_sheet {
+        width: 100%;
+        max-width: 680px;
+        height: calc(100dvh - 20px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+        max-height: 860px;
+        background: var(--card, #FFFFFF);
+        color: var(--text, #26334A);
+        border: 1px solid var(--border, #E8E3D9);
+        border-radius: 20px;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+      }
+      .addon66_header {
+        background: #17233B;
+        color: #F3F0E8;
+        padding: 13px 16px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-shrink: 0;
+      }
+      .addon66_body {
+        flex: 1;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        padding: 14px;
+        background: var(--bg, #F4F0E7);
+      }
+      .addon66_thread_card {
+        background: var(--card, #FFFFFF);
+        border: 1px solid var(--border, #E8E3D9);
+        border-radius: 16px;
+        padding: 14px;
+        margin-bottom: 12px;
+        cursor: pointer;
+        transition: transform 0.14s ease, border-color 0.18s ease;
+        box-shadow: 0 3px 10px rgba(23, 35, 59, 0.05);
+      }
+      .addon66_thread_card:active {
+        transform: scale(0.99);
+      }
+      .addon66_expiry_pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 11px;
+        font-weight: 700;
+        padding: 3px 8px;
+        border-radius: 999px;
+        background: rgba(244, 201, 93, 0.22);
+        color: #8A6108;
+        border: 1px solid rgba(244, 201, 93, 0.5);
+      }
+      html[data-cozy-mode="cozy-dark"] .addon66_expiry_pill {
+        color: #F4C95D;
+      }
+      .addon66_del_btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 11px;
+        font-weight: 700;
+        padding: 4px 9px;
+        border-radius: 10px;
+        border: 1px solid #EF4444;
+        background: rgba(239, 68, 68, 0.12);
+        color: #DC2626;
+        cursor: pointer;
+      }
+      html[data-cozy-mode="cozy-dark"] .addon66_del_btn {
+        color: #FCA5A5;
+      }
+      .addon66_footer_bar {
+        padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)) 12px;
+        background: var(--card, #FFFFFF);
+        border-top: 1px solid var(--border, #E8E3D9);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+      .addon66_input {
+        width: 100%;
+        font-size: 16px !important;
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--border, #E8E3D9);
+        background: var(--card-2, #FAF8F3);
+        color: var(--text, #26334A);
+        outline: none;
+      }
+      .addon66_input:focus {
+        border-color: #65BFA5;
+      }
+      .addon66_primary_btn {
+        background: #65BFA5;
+        color: #17233B;
+        border: none;
+        border-radius: 12px;
+        padding: 10px 14px;
+        font-weight: 700;
+        font-size: 14px;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+      .addon66_comment_item {
+        background: var(--card, #FFFFFF);
+        border: 1px solid var(--border, #E8E3D9);
+        border-radius: 14px;
+        padding: 11px 12px;
+        margin-bottom: 10px;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- 3. วางปุ่มกระทู้ข้างปุ่มแชทสาธารณะใน #addon51IgBottomBar --- */
+  function addon66_mountNavButton() {
+    const bar = document.getElementById('addon51IgBottomBar');
+    if (!bar) return;
+
+    bar.style.display = 'flex';
+    bar.style.justifyContent = 'center';
+    bar.style.alignItems = 'center';
+    bar.style.gap = '16px';
+
+    let btn = document.getElementById(ADDON66_BTN_ID);
+    const en = addon66_isEn();
+
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = ADDON66_BTN_ID;
+      btn.type = 'button';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        addon66_openModal();
+      });
+
+      const chatBtn = document.getElementById('addon51NavChatBtn');
+      if (chatBtn && chatBtn.parentElement === bar) {
+        chatBtn.insertAdjacentElement('afterend', btn);
+      } else {
+        bar.appendChild(btn);
+      }
+    }
+
+    const dotVisible = document.getElementById('addon66ForumUnreadDot')?.style.display === 'block';
+    btn.innerHTML = `
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+        <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+        <line x1="12" y1="17" x2="12.01" y2="17"></line>
+      </svg>
+      <span>${en ? 'Q&A Forum' : 'กระทู้ถาม-ตอบ'}</span>
+      <span id="addon66ForumUnreadDot" style="display:${dotVisible ? 'block' : 'none'};"></span>
+    `;
+  }
+
+  /* --- 4. ซ่อน / คืนค่าปุ่มลอยตอนเปิด-ปิดหน้าต่างกระทู้ --- */
+  function addon66_toggleFloatingOverlays(hide) {
+    const selectors = [
+      '#addon51IgBottomBar',
+      '#addonLangSwitchPill',
+      '.chat-fab',
+      '#addonFloatingMusicPlayer',
+      '#floatingMusicDock',
+      '[id*="MusicPlayer"]',
+      '[id*="musicDock"]'
+    ];
+
+    if (hide) {
+      addon66_hiddenElsBackup = [];
+      selectors.forEach((sel) => {
+        document.querySelectorAll(sel).forEach((el) => {
+          if (el.id === ADDON66_MODAL_ID) return;
+          if (el.style.display !== 'none') {
+            addon66_hiddenElsBackup.push({ el, prevDisplay: el.style.display });
+            el.style.setProperty('display', 'none', 'important');
+          }
+        });
+      });
+    } else {
+      addon66_hiddenElsBackup.forEach(({ el, prevDisplay }) => {
+        if (el) {
+          el.style.removeProperty('display');
+          if (prevDisplay) el.style.display = prevDisplay;
+        }
+      });
+      addon66_hiddenElsBackup = [];
+      addon66_mountNavButton();
+    }
+  }
+
+  /* --- 5. Firebase Sync + ลบกระทู้อัตโนมัติเมื่อครบ 8 ชั่วโมง --- */
+  async function addon66_syncThreads(silent = true) {
+    if (addon66_isSyncing) return;
+    addon66_isSyncing = true;
+    const baseUrl = addon66_getDbBaseUrl();
+
+    try {
+      const res = await fetch(`${baseUrl}/publicThreads.json`, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      const now = Date.now();
+      const validMap = {};
+      const expiredIds = [];
+      let newestTs = 0;
+
+      if (data && typeof data === 'object') {
+        Object.keys(data).forEach((tid) => {
+          const item = data[tid];
+          if (!item || typeof item !== 'object') return;
+          const createdAt = Number(item.createdAt || 0);
+          if (!createdAt || now - createdAt >= ADDON66_EIGHT_HOURS_MS) {
+            expiredIds.push(tid);
+          } else {
+            validMap[tid] = { ...item, id: tid };
+            if (createdAt > newestTs) newestTs = createdAt;
+          }
+        });
+      }
+
+      // ยิง DELETE เฉพาะกระทู้ที่ครบ 8 ชั่วโมงออกจาก Firebase ทันที
+      if (expiredIds.length > 0) {
+        await Promise.allSettled(
+          expiredIds.map((tid) =>
+            fetch(`${baseUrl}/publicThreads/${encodeURIComponent(tid)}.json`, {
+              method: 'DELETE'
+            })
+          )
+        );
+      }
+
+      addon66_threadsMap = validMap;
+      addon66_updateUnreadDot(newestTs);
+
+      const modal = document.getElementById(ADDON66_MODAL_ID);
+      if (modal && modal.style.display === 'flex') {
+        addon66_renderModalContent();
+      }
+    } catch (err) {
+      if (!silent) console.warn('[Addon66] Sync error:', err);
+    } finally {
+      addon66_isSyncing = false;
+    }
+  }
+
+  function addon66_updateUnreadDot(newestTs) {
+    const dot = document.getElementById('addon66ForumUnreadDot');
+    if (!dot) return;
+    const modal = document.getElementById(ADDON66_MODAL_ID);
+    const isModalOpen = modal && modal.style.display === 'flex';
+    const lastSeen = Number(localStorage.getItem(ADDON66_LAST_SEEN_KEY) || 0);
+
+    if (isModalOpen && newestTs > 0) {
+      localStorage.setItem(ADDON66_LAST_SEEN_KEY, String(Math.max(lastSeen, newestTs)));
+      dot.style.display = 'none';
+      return;
+    }
+    dot.style.display = newestTs > lastSeen ? 'block' : 'none';
+  }
+
+  /* --- 6. สร้างกระทู้ใหม่ (Optimistic UI + PATCH /publicThreads/${threadId}.json) --- */
+  async function addon66_submitNewThread(title, body) {
+    const u = addon66_getUser();
+    const authorId = addon66_getUserId(u) || 'guest_' + Date.now();
+    const authorName = String(u?.name || u?.username || 'Student').trim();
+    const authorAvatar = String(u?.avatar || u?.photo || '').trim();
+    const now = Date.now();
+    const threadId = `th_${now}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const payload = {
+      id: threadId,
+      title: title.trim(),
+      body: body.trim(),
+      authorId,
+      authorName,
+      authorAvatar,
+      createdAt: now,
+      comments: {}
+    };
+
+    // Optimistic UI: แสดงขึ้นหน้าจอทันที
+    addon66_threadsMap[threadId] = payload;
+    addon66_isCreating = false;
+    addon66_activeThreadId = threadId;
+    localStorage.setItem(ADDON66_LAST_SEEN_KEY, String(now));
+    addon66_renderModalContent();
+
+    const baseUrl = addon66_getDbBaseUrl();
+    try {
+      await fetch(`${baseUrl}/publicThreads/${encodeURIComponent(threadId)}.json`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    } catch (err) {
+      console.warn('[Addon66] Create thread failed:', err);
+    }
+  }
+
+  /* --- 7. ส่งคอมเมนต์ (Optimistic UI + PATCH /publicThreads/${threadId}/comments/${commentId}.json) --- */
+  async function addon66_submitComment(threadId, text) {
+    const thread = addon66_threadsMap[threadId];
+    if (!thread) return;
+
+    const u = addon66_getUser();
+    const authorId = addon66_getUserId(u) || 'guest_' + Date.now();
+    const authorName = String(u?.name || u?.username || 'Student').trim();
+    const authorAvatar = String(u?.avatar || u?.photo || '').trim();
+    const now = Date.now();
+    const commentId = `cm_${now}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const commentObj = {
+      id: commentId,
+      text: text.trim(),
+      authorId,
+      authorName,
+      authorAvatar,
+      createdAt: now
+    };
+
+    // Optimistic UI
+    if (!thread.comments || typeof thread.comments !== 'object') {
+      thread.comments = {};
+    }
+    thread.comments[commentId] = commentObj;
+    addon66_renderModalContent();
+
+    const baseUrl = addon66_getDbBaseUrl();
+    try {
+      await fetch(
+        `${baseUrl}/publicThreads/${encodeURIComponent(threadId)}/comments/${encodeURIComponent(commentId)}.json`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(commentObj)
+        }
+      );
+    } catch (err) {
+      console.warn('[Addon66] Comment patch failed:', err);
+    }
+  }
+
+  /* --- 8. ลบกระทู้ / ลบคอมเมนต์ (แอดมินลบได้ทุกอัน, เจ้าของลบของตัวเองได้) --- */
+  async function addon66_deleteThread(threadId) {
+    const thread = addon66_threadsMap[threadId];
+    if (!thread) return;
+    const isAdmin = addon66_isAdmin();
+    const curUid = addon66_getUserId(addon66_getUser());
+    if (!isAdmin && (!curUid || curUid !== String(thread.authorId || ''))) return;
+
+    const en = addon66_isEn();
+    if (!window.confirm(en ? 'Delete this thread permanently?' : 'ยืนยันลบกระทู้นี้ถาวรหรือไม่?')) {
+      return;
+    }
+
+    delete addon66_threadsMap[threadId];
+    if (addon66_activeThreadId === threadId) addon66_activeThreadId = null;
+    addon66_renderModalContent();
+
+    const baseUrl = addon66_getDbBaseUrl();
+    try {
+      await fetch(`${baseUrl}/publicThreads/${encodeURIComponent(threadId)}.json`, {
+        method: 'DELETE'
+      });
+    } catch (err) {
+      console.warn('[Addon66] Delete thread failed:', err);
+    }
+  }
+
+  async function addon66_deleteComment(threadId, commentId) {
+    const thread = addon66_threadsMap[threadId];
+    if (!thread || !thread.comments || !thread.comments[commentId]) return;
+    const comment = thread.comments[commentId];
+    const isAdmin = addon66_isAdmin();
+    const curUid = addon66_getUserId(addon66_getUser());
+    if (!isAdmin && (!curUid || curUid !== String(comment.authorId || ''))) return;
+
+    const en = addon66_isEn();
+    if (!window.confirm(en ? 'Delete this comment?' : 'ยืนยันลบคอมเมนต์นี้หรือไม่?')) {
+      return;
+    }
+
+    delete thread.comments[commentId];
+    addon66_renderModalContent();
+
+    const baseUrl = addon66_getDbBaseUrl();
+    try {
+      await fetch(
+        `${baseUrl}/publicThreads/${encodeURIComponent(threadId)}/comments/${encodeURIComponent(commentId)}.json`,
+        { method: 'DELETE' }
+      );
+    } catch (err) {
+      console.warn('[Addon66] Delete comment failed:', err);
+    }
+  }
+
+  /* --- 9. เปิด / ปิด Modal และวาดหน้าจอ --- */
+  function addon66_ensureModal() {
+    let modal = document.getElementById(ADDON66_MODAL_ID);
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = ADDON66_MODAL_ID;
+      modal.innerHTML = `<div class="addon66_sheet" id="addon66_sheet_box"></div>`;
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) addon66_closeModal();
+      });
+      document.body.appendChild(modal);
+    }
+    return modal;
+  }
+
+  function addon66_openModal() {
+    addon66_injectStyles();
+    const modal = addon66_ensureModal();
+    addon66_activeThreadId = null;
+    addon66_isCreating = false;
+    modal.style.display = 'flex';
+    addon66_toggleFloatingOverlays(true);
+    localStorage.setItem(ADDON66_LAST_SEEN_KEY, String(Date.now()));
+    addon66_updateUnreadDot(0);
+    addon66_renderModalContent();
+    addon66_syncThreads(false);
+  }
+
+  function addon66_closeModal() {
+    const modal = document.getElementById(ADDON66_MODAL_ID);
+    if (modal) modal.style.display = 'none';
+    addon66_activeThreadId = null;
+    addon66_isCreating = false;
+    addon66_toggleFloatingOverlays(false);
+  }
+
+  function addon66_renderModalContent() {
+    const sheet = document.getElementById('addon66_sheet_box');
+    if (!sheet) return;
+
+    const en = addon66_isEn();
+    const isAdmin = addon66_isAdmin();
+    const curUid = addon66_getUserId(addon66_getUser());
+    const now = Date.now();
+
+    // กรองเฉพาะกระทู้ที่ยังไม่หมดอายุ 8 ชั่วโมง
+    const validThreads = Object.values(addon66_threadsMap)
+      .filter((t) => t && now - Number(t.createdAt || 0) < ADDON66_EIGHT_HOURS_MS)
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+    /* ----- VIEW A: หน้าฟอร์มตั้งกระทู้ใหม่ ----- */
+    if (addon66_isCreating) {
+      sheet.innerHTML = `
+        <div class="addon66_header">
+          <button type="button" id="addon66_back_btn" style="background:#263B55;color:#F3F0E8;border:none;border-radius:10px;padding:6px 12px;font-weight:600;cursor:pointer;">
+            ${en ? '← Back' : '← กลับ'}
+          </button>
+          <div style="font-weight:700;font-size:15px;">
+            ${en ? 'New Public Question (8h)' : 'ตั้งกระทู้คำถามใหม่ (อยู่ได้ 8 ชม.)'}
+          </div>
+          <button type="button" id="addon66_close_btn" style="background:transparent;color:#F3F0E8;border:none;font-size:20px;line-height:1;cursor:pointer;padding:4px 8px;">✕</button>
+        </div>
+        <div class="addon66_body">
+          <div style="background:var(--card,#FFF);border:1px solid var(--border,#E8E3D9);border-radius:16px;padding:16px;">
+            <label style="display:block;font-size:13px;font-weight:700;margin-bottom:6px;">
+              ${en ? 'Question Title *' : 'หัวข้อคำถาม *'}
+            </label>
+            <input id="addon66_title_input" class="addon66_input" type="text" maxlength="140" placeholder="${
+              en ? 'e.g., Anyone studying Tax Law tonight?' : 'เช่น คืนนี้มีใครอ่านวิชาภาษีบ้างครับ?'
+            }" style="margin-bottom:14px;" />
+
+            <label style="display:block;font-size:13px;font-weight:700;margin-bottom:6px;">
+              ${en ? 'Details (Optional)' : 'รายละเอียดเพิ่มเติม (ไม่บังคับ)'}
+            </label>
+            <textarea id="addon66_body_input" class="addon66_input" rows="5" maxlength="1000" placeholder="${
+              en ? 'Write more details or context...' : 'พิมพ์รายละเอียดคำถามหรือเรื่องที่อยากชวนคุย...'
+            }" style="resize:vertical;margin-bottom:14px;"></textarea>
+
+            <div style="font-size:12px;color:var(--muted,#788394);margin-bottom:14px;">
+              ${
+                en
+                  ? '⏳ This thread will automatically expire and delete after 8 hours.'
+                  : '⏳ กระทู้นี้จะแสดงในพื้นที่สาธารณะและลบอัตโนมัติเมื่อครบ 8 ชั่วโมง'
+              }
+            </div>
+
+            <button type="button" id="addon66_post_thread_btn" class="addon66_primary_btn" style="width:100%;padding:12px;">
+              ${en ? 'Post Question' : 'โพสต์กระทู้คำถาม'}
+            </button>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('addon66_back_btn')?.addEventListener('click', () => {
+        addon66_isCreating = false;
+        addon66_renderModalContent();
+      });
+      document.getElementById('addon66_close_btn')?.addEventListener('click', addon66_closeModal);
+      document.getElementById('addon66_post_thread_btn')?.addEventListener('click', () => {
+        const titleEl = document.getElementById('addon66_title_input');
+        const bodyEl = document.getElementById('addon66_body_input');
+        const titleVal = (titleEl?.value || '').trim();
+        const bodyVal = (bodyEl?.value || '').trim();
+        if (!titleVal) {
+          titleEl?.focus();
+          return;
+        }
+        addon66_submitNewThread(titleVal, bodyVal);
+      });
+      return;
+    }
+
+    /* ----- VIEW B: หน้ารายละเอียดกระทู้ & คอมเมนต์ ----- */
+    if (addon66_activeThreadId && addon66_threadsMap[addon66_activeThreadId]) {
+      const th = addon66_threadsMap[addon66_activeThreadId];
+      const canDeleteThread = isAdmin || (curUid && curUid === String(th.authorId || ''));
+      const commentsList = Object.values(th.comments || {})
+        .filter((c) => c && typeof c === 'object')
+        .sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
+
+      const commentsHtml =
+        commentsList.length === 0
+          ? `<div style="text-align:center;padding:24px 12px;color:var(--muted,#788394);font-size:13px;">
+              ${en ? 'No replies yet. Be the first to comment!' : 'ยังไม่มีความคิดเห็น มาเริ่มตอบคนแรกกันเลย!'}
+             </div>`
+          : commentsList
+              .map((cm) => {
+                const canDeleteCm = isAdmin || (curUid && curUid === String(cm.authorId || ''));
+                return `
+                  <div class="addon66_comment_item">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                      <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                        ${addon66_avatarHtml(cm.authorName, cm.authorAvatar, 28)}
+                        <div style="min-width:0;">
+                          <div style="font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                            ${addon66_esc(cm.authorName || 'User')}
+                          </div>
+                          <div style="font-size:11px;color:var(--muted,#788394);">
+                            ${addon66_formatTimeAgo(cm.createdAt)}
+                          </div>
+                        </div>
+                      </div>
+                      ${
+                        canDeleteCm
+                          ? `<button type="button" class="addon66_del_btn" data-del-comment="${addon66_esc(cm.id)}">
+                              ${en ? 'Delete' : 'ลบ'}
+                             </button>`
+                          : ''
+                      }
+                    </div>
+                    <div style="font-size:14px;line-height:1.5;white-space:pre-wrap;word-break:break-word;">
+                      ${addon66_esc(cm.text)}
+                    </div>
+                  </div>
+                `;
+              })
+              .join('');
+
+      sheet.innerHTML = `
+        <div class="addon66_header">
+          <button type="button" id="addon66_back_list_btn" style="background:#263B55;color:#F3F0E8;border:none;border-radius:10px;padding:6px 12px;font-weight:600;cursor:pointer;">
+            ${en ? '← Threads' : '← รวมกระทู้'}
+          </button>
+          <span class="addon66_expiry_pill" style="background:rgba(244,201,93,0.2);color:#F4C95D;">
+            ⏳ ${addon66_formatRemaining(th.createdAt)}
+          </span>
+          <button type="button" id="addon66_close_btn" style="background:transparent;color:#F3F0E8;border:none;font-size:20px;line-height:1;cursor:pointer;padding:4px 8px;">✕</button>
+        </div>
+
+        <div class="addon66_body" id="addon66_detail_scroll">
+          <div style="background:var(--card,#FFF);border:1px solid var(--border,#E8E3D9);border-radius:16px;padding:15px;margin-bottom:14px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
+              <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                ${addon66_avatarHtml(th.authorName, th.authorAvatar, 36)}
+                <div style="min-width:0;">
+                  <div style="font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                    ${addon66_esc(th.authorName || 'User')}
+                  </div>
+                  <div style="font-size:11px;color:var(--muted,#788394);">
+                    ${addon66_formatTimeAgo(th.createdAt)}
+                  </div>
+                </div>
+              </div>
+              ${
+                canDeleteThread
+                  ? `<button type="button" id="addon66_detail_del_thread" class="addon66_del_btn">
+                      ${en ? 'Delete Thread' : 'ลบกระทู้'}
+                     </button>`
+                  : ''
+              }
+            </div>
+
+            <div style="font-size:16px;font-weight:700;line-height:1.4;margin-bottom:6px;word-break:break-word;">
+              ${addon66_esc(th.title)}
+            </div>
+            ${
+              th.body
+                ? `<div style="font-size:14px;line-height:1.55;color:var(--text,#26334A);white-space:pre-wrap;word-break:break-word;">${addon66_esc(
+                    th.body
+                  )}</div>`
+                : ''
+            }
+          </div>
+
+          <div style="font-size:13px;font-weight:700;margin-bottom:10px;color:var(--muted,#788394);">
+            ${en ? `Replies (${commentsList.length})` : `ความคิดเห็นทั้งหมด (${commentsList.length})`}
+          </div>
+          ${commentsHtml}
+        </div>
+
+        <div class="addon66_footer_bar">
+          <input id="addon66_comment_input" class="addon66_input" type="text" maxlength="500" placeholder="${
+            en ? 'Write a public reply...' : 'พิมพ์คอมเมนต์ตอบกลับ...'
+          }" />
+          <button type="button" id="addon66_send_comment_btn" class="addon66_primary_btn">
+            ${en ? 'Send' : 'ส่ง'}
+          </button>
+        </div>
+      `;
+
+      document.getElementById('addon66_back_list_btn')?.addEventListener('click', () => {
+        addon66_activeThreadId = null;
+        addon66_renderModalContent();
+      });
+      document.getElementById('addon66_close_btn')?.addEventListener('click', addon66_closeModal);
+      document.getElementById('addon66_detail_del_thread')?.addEventListener('click', () => {
+        addon66_deleteThread(th.id);
+      });
+
+      sheet.querySelectorAll('[data-del-comment]').forEach((delBtn) => {
+        delBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const cmId = delBtn.getAttribute('data-del-comment');
+          if (cmId) addon66_deleteComment(th.id, cmId);
+        });
+      });
+
+      const sendCommentAction = () => {
+        const inp = document.getElementById('addon66_comment_input');
+        const val = (inp?.value || '').trim();
+        if (!val) return;
+        inp.value = '';
+        addon66_submitComment(th.id, val);
+      };
+
+      document.getElementById('addon66_send_comment_btn')?.addEventListener('click', sendCommentAction);
+      document.getElementById('addon66_comment_input')?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          sendCommentAction();
+        }
+      });
+      return;
+    }
+
+    /* ----- VIEW C: หน้าหลักรวมกระทู้สาธารณะ 8 ชั่วโมง ----- */
+    const cardsHtml =
+      validThreads.length === 0
+        ? `<div style="text-align:center;padding:42px 16px;color:var(--muted,#788394);">
+            <div style="font-size:15px;font-weight:700;margin-bottom:4px;color:var(--text,#26334A);">
+              ${en ? 'No active questions right now' : 'ยังไม่มีกระทู้คำถามในขณะนี้'}
+            </div>
+            <div style="font-size:13px;">
+              ${
+                en
+                  ? 'Tap "+ New Question" above to start an 8-hour discussion.'
+                  : 'กดปุ่ม "+ ตั้งกระทู้คำถามใหม่" ด้านบนเพื่อเริ่มตั้งคำถามได้เลย'
+              }
+            </div>
+           </div>`
+        : validThreads
+            .map((th) => {
+              const commentCount = th.comments && typeof th.comments === 'object' ? Object.keys(th.comments).length : 0;
+              const canDelete = isAdmin || (curUid && curUid === String(th.authorId || ''));
+              return `
+                <div class="addon66_thread_card" data-open-thread="${addon66_esc(th.id)}">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                      ${addon66_avatarHtml(th.authorName, th.authorAvatar, 32)}
+                      <div style="min-width:0;">
+                        <div style="font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                          ${addon66_esc(th.authorName || 'User')}
+                        </div>
+                        <div style="font-size:11px;color:var(--muted,#788394);">
+                          ${addon66_formatTimeAgo(th.createdAt)}
+                        </div>
+                      </div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                      <span class="addon66_expiry_pill">⏳ ${addon66_formatRemaining(th.createdAt)}</span>
+                      ${
+                        canDelete
+                          ? `<button type="button" class="addon66_del_btn" data-del-thread="${addon66_esc(th.id)}">
+                              ${en ? 'Delete' : 'ลบกระทู้'}
+                             </button>`
+                          : ''
+                      }
+                    </div>
+                  </div>
+
+                  <div style="font-size:15px;font-weight:700;line-height:1.4;margin-bottom:4px;word-break:break-word;">
+                    ${addon66_esc(th.title)}
+                  </div>
+                  ${
+                    th.body
+                      ? `<div style="font-size:13px;color:var(--muted,#788394);line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-bottom:8px;">${addon66_esc(
+                          th.body
+                        )}</div>`
+                      : ''
+                  }
+
+                  <div style="display:flex;align-items:center;justify-content:space-between;padding-top:8px;border-top:1px solid var(--border,#E8E3D9);font-size:12px;font-weight:600;color:#65BFA5;">
+                    <span>${en ? `${commentCount} replies` : `${commentCount} ความคิดเห็น`}</span>
+                    <span>${en ? 'Open thread →' : 'เปิดอ่าน & ตอบกลับ →'}</span>
+                  </div>
+                </div>
+              `;
+            })
+            .join('');
+
+    sheet.innerHTML = `
+      <div class="addon66_header">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#F4C95D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+          </svg>
+          <div style="min-width:0;">
+            <div style="font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              ${en ? '8-Hour Public Q&A Forum' : 'กระทู้ถาม-ตอบสาธารณะ (8 ชม.)'}
+            </div>
+            <div style="font-size:11px;color:#AAB5C6;">
+              ${en ? 'Auto-deletes after 8 hours' : 'กระทู้จะลบอัตโนมัติเมื่อครบ 8 ชั่วโมง'}
+            </div>
+          </div>
+        </div>
+        <button type="button" id="addon66_close_btn" style="background:transparent;color:#F3F0E8;border:none;font-size:20px;line-height:1;cursor:pointer;padding:4px 8px;">✕</button>
+      </div>
+
+      <div class="addon66_body">
+        <button type="button" id="addon66_new_thread_btn" class="addon66_primary_btn" style="width:100%;padding:12px;margin-bottom:14px;">
+          ${en ? '+ New Question' : '+ ตั้งกระทู้คำถามใหม่'}
+        </button>
+        ${cardsHtml}
+      </div>
+    `;
+
+    document.getElementById('addon66_close_btn')?.addEventListener('click', addon66_closeModal);
+    document.getElementById('addon66_new_thread_btn')?.addEventListener('click', () => {
+      addon66_isCreating = true;
+      addon66_renderModalContent();
+    });
+
+    sheet.querySelectorAll('[data-open-thread]').forEach((card) => {
+      card.addEventListener('click', () => {
+        const tid = card.getAttribute('data-open-thread');
+        if (tid && addon66_threadsMap[tid]) {
+          addon66_activeThreadId = tid;
+          addon66_renderModalContent();
+        }
+      });
+    });
+
+    sheet.querySelectorAll('[data-del-thread]').forEach((delBtn) => {
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const tid = delBtn.getAttribute('data-del-thread');
+        if (tid) addon66_deleteThread(tid);
+      });
+    });
+  }
+
+  /* --- 10. Non-Destructive Wrapping ครอบ bootApp & toggleAddonForceLang --- */
+  const addon66_prevBootApp = window.bootApp;
+  window.bootApp = function () {
+    const res = typeof addon66_prevBootApp === 'function' ? addon66_prevBootApp.apply(this, arguments) : undefined;
+    addon66_injectStyles();
+    addon66_mountNavButton();
+    addon66_syncThreads(true);
+    return res;
+  };
+
+  const addon66_prevToggleLang = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function () {
+    const res =
+      typeof addon66_prevToggleLang === 'function' ? addon66_prevToggleLang.apply(this, arguments) : undefined;
+    setTimeout(() => {
+      addon66_mountNavButton();
+      const modal = document.getElementById(ADDON66_MODAL_ID);
+      if (modal && modal.style.display === 'flex') {
+        addon66_renderModalContent();
+      }
+    }, 60);
+    return res;
+  };
+
+  /* --- 11. Bootstrap & Safe Observer --- */
+  function addon66_bootstrap() {
+    addon66_injectStyles();
+    addon66_mountNavButton();
+    addon66_syncThreads(true);
+
+    if (!addon66_pollTimer) {
+      addon66_pollTimer = setInterval(() => {
+        addon66_syncThreads(true);
+      }, 25000);
+    }
+
+    if (document.body) {
+      const obs = new MutationObserver(() => {
+        if (addon66_observerGuard) return;
+        addon66_observerGuard = true;
+        try {
+          if (document.getElementById('addon51IgBottomBar') && !document.getElementById(ADDON66_BTN_ID)) {
+            addon66_mountNavButton();
+          }
+        } finally {
+          addon66_observerGuard = false;
+        }
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon66_bootstrap);
+  } else {
+    addon66_bootstrap();
+  }
+})();
