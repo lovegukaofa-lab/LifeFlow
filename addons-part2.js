@@ -11334,3 +11334,153 @@
     addon66_bootstrap();
   }
 })();
+/* === 67. COMPACT ICON-ONLY FORUM BUTTON IN BOTTOM BAR (APPEND-ONLY) === */
+(function initAddon67() {
+  const ADDON67_STYLE_ID = 'addon67_compact_forum_btn_style';
+  let addon67_observerGuard = false;
+  let addon67_observerInstance = null;
+
+  /* --- 1. ฉีด CSS บังคับปุ่ม #addon66NavForumBtn เป็นไอคอนเดี่ยวขนาดกะทัดรัด --- */
+  function addon67_injectStyles() {
+    if (document.getElementById(ADDON67_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = ADDON67_STYLE_ID;
+    style.textContent = `
+      #addon51IgBottomBar #addon66NavForumBtn,
+      #addon66NavForumBtn {
+        position: relative !important;
+        min-width: 72px !important;
+        width: 72px !important;
+        height: 42px !important;
+        padding: 0 !important;
+        gap: 0 !important;
+        border-radius: 999px !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        font-size: 0 !important;
+        line-height: 0 !important;
+        overflow: visible !important;
+      }
+
+      /* ซ่อน <span> ข้อความทั้งหมดภายในปุ่ม ยกเว้นจุดแจ้งเตือนสีแดง */
+      #addon66NavForumBtn > span:not(#addon66ForumUnreadDot) {
+        display: none !important;
+        width: 0 !important;
+        height: 0 !important;
+        overflow: hidden !important;
+        position: absolute !important;
+        pointer-events: none !important;
+      }
+
+      /* คงขนาดและตำแหน่งไอคอน SVG ให้อยู่กึ่งกลางปุ่มอย่างคมชัด */
+      #addon66NavForumBtn > svg {
+        width: 21px !important;
+        height: 21px !important;
+        flex-shrink: 0 !important;
+        display: block !important;
+        margin: 0 !important;
+      }
+
+      /* คงจุดแจ้งเตือนสีแดงไว้มุมขวาบนของปุ่ม */
+      #addon66NavForumBtn > #addon66ForumUnreadDot {
+        position: absolute !important;
+        top: 6px !important;
+        right: 14px !important;
+        width: 9px !important;
+        height: 9px !important;
+        border-radius: 50% !important;
+        background: #EF4444 !important;
+        border: 1.5px solid #17233B !important;
+        z-index: 2 !important;
+        pointer-events: none !important;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- 2. ล้าง Text Node และซ่อน <span> ข้อความในปุ่มโดยคง SVG & Unread Dot ไว้ 100% --- */
+  function addon67_compactForumButton() {
+    if (addon67_observerGuard) return;
+    addon67_observerGuard = true;
+
+    try {
+      const btn = document.getElementById('addon66NavForumBtn');
+      if (!btn) return;
+
+      // ตั้งค่า Accessibility Label แทนข้อความที่ซ่อน
+      btn.setAttribute('aria-label', 'Public Q&A Forum');
+      btn.setAttribute('title', 'กระทู้ถาม-ตอบสาธารณะ');
+
+      // ลบเฉพาะ Text Node เปล่าๆ ที่อยู่นอก SVG และ Dot
+      Array.from(btn.childNodes).forEach((node) => {
+        if (node.nodeType === Node.TEXT_NODE && node.textContent.trim().length > 0) {
+          node.textContent = '';
+        }
+      });
+
+      // ซ่อน <span> ข้อความทั้งหมด (เช่น "กระทู้ถาม-ตอบ", "Q&A Forum") ยกเว้น #addon66ForumUnreadDot
+      btn.querySelectorAll('span').forEach((sp) => {
+        if (sp.id !== 'addon66ForumUnreadDot') {
+          sp.style.setProperty('display', 'none', 'important');
+        }
+      });
+    } finally {
+      addon67_observerGuard = false;
+    }
+  }
+
+  /* --- 3. เฝ้าดู #addon51IgBottomBar และ document.body แบบมี Guard Flag --- */
+  function addon67_attachObserver() {
+    if (addon67_observerInstance) return;
+
+    const target = document.getElementById('addon51IgBottomBar') || document.body;
+    if (!target) return;
+
+    addon67_observerInstance = new MutationObserver(() => {
+      if (addon67_observerGuard) return;
+      addon67_injectStyles();
+      addon67_compactForumButton();
+    });
+
+    addon67_observerInstance.observe(target, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    });
+  }
+
+  /* --- 4. Non-Destructive Wrapping ครอบ toggleAddonForceLang & bootApp --- */
+  const addon67_prevToggleLang = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function () {
+    const res =
+      typeof addon67_prevToggleLang === 'function' ? addon67_prevToggleLang.apply(this, arguments) : undefined;
+    setTimeout(() => {
+      addon67_injectStyles();
+      addon67_compactForumButton();
+    }, 80);
+    return res;
+  };
+
+  const addon67_prevBootApp = window.bootApp;
+  window.bootApp = function () {
+    const res = typeof addon67_prevBootApp === 'function' ? addon67_prevBootApp.apply(this, arguments) : undefined;
+    addon67_injectStyles();
+    addon67_compactForumButton();
+    addon67_attachObserver();
+    return res;
+  };
+
+  /* --- 5. เริ่มทำงานทันที --- */
+  function addon67_bootstrap() {
+    addon67_injectStyles();
+    addon67_compactForumButton();
+    addon67_attachObserver();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon67_bootstrap);
+  } else {
+    addon67_bootstrap();
+  }
+})();
