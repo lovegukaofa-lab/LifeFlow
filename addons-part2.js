@@ -12158,3 +12158,303 @@
     addon69_bootstrap();
   }
 })();
+/* === 70. HOTFIX: CRISP PIXEL SPRITE RENDERING, AUTO-CROP & GENDER SYNC (REPLACEMENT) === */
+(function initAddon70() {
+  const ADDON70_MALE_URL = 'https://i.ibb.co/LXJQcF1y/file-00000000aaec8211ae6d59fbafaaaba4.png';
+  const ADDON70_FEMALE_URL = 'https://i.ibb.co/Z63jWtJy/1000012894.png';
+  const ADDON70_STYLE_ID = 'addon70_crisp_sprite_hotfix_style';
+
+  let addon70_cleanCache = {}; // 'male' | 'female' -> clean cropped transparent PNG dataURL
+  let addon70_building = {};
+  let addon70_obsGuard = false;
+
+  function addon70_getUser() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) return currentUser;
+    } catch (e) {}
+    return window.currentUser || null;
+  }
+
+  function addon70_getGender() {
+    const u = addon70_getUser();
+    const sel = document.getElementById('addon69_settings_gender_select');
+    const raw = (sel && sel.value) || (u && u.gender) || 'male';
+    return String(raw).toLowerCase().trim() === 'female' ? 'female' : 'male';
+  }
+
+  /* --- 1. ตัดพื้นหลังสีดำเฉพาะนอกเส้นขอบขาว + Auto-Crop ขอบว่าง + เร่งความคมชัดสี --- */
+  function addon70_buildCrispSprite(gender) {
+    const g = gender === 'female' ? 'female' : 'male';
+    if (addon70_cleanCache[g]) return Promise.resolve(addon70_cleanCache[g]);
+    if (addon70_building[g]) return addon70_building[g];
+
+    const srcUrl = g === 'female' ? ADDON70_FEMALE_URL : ADDON70_MALE_URL;
+
+    addon70_building[g] = new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = function () {
+        try {
+          const w = img.naturalWidth || img.width;
+          const h = img.naturalHeight || img.height;
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(img, 0, 0, w, h);
+
+          const imgData = ctx.getImageData(0, 0, w, h);
+          const data = imgData.data;
+
+          // 1) Flood-fill ลบเฉพาะพื้นหลังสีดำสนิทจากขอบภาพ (หยุดทันทีเมื่อชนเส้นขอบขาว/ตัวละคร)
+          const visited = new Uint8Array(w * h);
+          const queue = new Int32Array(w * h);
+          let head = 0;
+          let tail = 0;
+
+          const isPureBgBlack = (p) => {
+            const i = p * 4;
+            return data[i] <= 18 && data[i + 1] <= 18 && data[i + 2] <= 18;
+          };
+
+          const pushIfBg = (x, y) => {
+            const p = y * w + x;
+            if (!visited[p] && isPureBgBlack(p)) {
+              visited[p] = 1;
+              queue[tail++] = p;
+            }
+          };
+
+          for (let x = 0; x < w; x++) {
+            pushIfBg(x, 0);
+            pushIfBg(x, h - 1);
+          }
+          for (let y = 0; y < h; y++) {
+            pushIfBg(0, y);
+            pushIfBg(w - 1, y);
+          }
+
+          while (head < tail) {
+            const p = queue[head++];
+            data[p * 4 + 3] = 0;
+            const x = p % w;
+            const y = (p - x) / w;
+            if (x > 0) pushIfBg(x - 1, y);
+            if (x + 1 < w) pushIfBg(x + 1, y);
+            if (y > 0) pushIfBg(x, y - 1);
+            if (y + 1 < h) pushIfBg(x, y + 1);
+          }
+
+          // 2) หา Bounding Box ของตัวละครเพื่อ Crop ขอบโปร่งใสส่วนเกินออก (ตัวละครจะใหญ่เต็มกรอบทันที)
+          let minX = w, minY = h, maxX = 0, maxY = 0;
+          for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+              const p = y * w + x;
+              if (data[p * 4 + 3] > 20) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+              }
+            }
+          }
+
+          ctx.putImageData(imgData, 0, 0);
+
+          if (maxX > minX && maxY > minY) {
+            const pad = 2;
+            const sx = Math.max(0, minX - pad);
+            const sy = Math.max(0, minY - pad);
+            const sw = Math.min(w - sx, maxX - minX + 1 + pad * 2);
+            const sh = Math.min(h - sy, maxY - minY + 1 + pad * 2);
+
+            const cropCanvas = document.createElement('canvas');
+            cropCanvas.width = sw;
+            cropCanvas.height = sh;
+            const cropCtx = cropCanvas.getContext('2d');
+            cropCtx.imageSmoothingEnabled = false;
+            cropCtx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+
+            const finalUrl = cropCanvas.toDataURL('image/png');
+            addon70_cleanCache[g] = finalUrl;
+            resolve(finalUrl);
+          } else {
+            const fallbackUrl = canvas.toDataURL('image/png');
+            addon70_cleanCache[g] = fallbackUrl;
+            resolve(fallbackUrl);
+          }
+        } catch (err) {
+          addon70_cleanCache[g] = srcUrl;
+          resolve(srcUrl);
+        }
+      };
+      img.onerror = function () {
+        resolve(srcUrl);
+      };
+      img.src = srcUrl;
+    });
+
+    return addon70_building[g];
+  }
+
+  /* --- 2. ซ่อนแถบหมวก/เงาบั๊กด้านบนหัว และบังคับสีสดคมชัดระดับ Pixel Art --- */
+  function addon70_injectStyles() {
+    let style = document.getElementById(ADDON70_STYLE_ID);
+    if (!style) {
+      style = document.createElement('style');
+      style.id = ADDON70_STYLE_ID;
+      document.head.appendChild(style);
+    }
+    style.textContent = `
+      /* ลบแถบสีดำ/เงาที่พาดทับหน้าผากตัวละครในเวที RPG */
+      #addonRpgCompanionBox .rpg-sprite-stage::before,
+      #addonRpgCompanionBox .rpg-sprite-stage::after,
+      .rpg-sprite-stage::before,
+      .rpg-sprite-stage::after,
+      #addonRpgCompanionBox [class*="hat"],
+      #addonRpgCompanionBox [class*="visor"],
+      #addonRpgCompanionBox [class*="headgear"],
+      #addonRpgCompanionBox [class*="shadow"] {
+        display: none !important;
+        opacity: 0 !important;
+        background: transparent !important;
+      }
+
+      /* จัดเวทีตัวละครให้สว่างนุ่มนวล เพื่อให้เส้นขอบและสีเสื้อ/ผมเด่นชัด */
+      #addonRpgCompanionBox .rpg-sprite-stage,
+      .rpg-sprite-stage {
+        position: relative !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        background: radial-gradient(circle at 50% 55%, rgba(255, 255, 255, 0.14) 0%, rgba(23, 35, 59, 0.25) 100%) !important;
+        border-radius: 16px !important;
+        padding: 4px !important;
+        overflow: hidden !important;
+      }
+
+      /* ขยายตัวละครเต็มพื้นที่และเร่งความคมชัดของสี */
+      #addonRpgCompanionBox .rpg-sprite-stage img,
+      .rpg-sprite-stage img {
+        width: 94% !important;
+        height: 94% !important;
+        max-width: 118px !important;
+        max-height: 118px !important;
+        object-fit: contain !important;
+        object-position: center center !important;
+        image-rendering: -moz-crisp-edges !important;
+        image-rendering: pixelated !important;
+        opacity: 1 !important;
+        mix-blend-mode: normal !important;
+        filter: contrast(1.06) saturate(1.14) brightness(1.04) !important;
+      }
+    `;
+  }
+
+  /* --- 3. บังคับอัปเดตตัวละครให้ตรงเพศปัจจุบันทันที --- */
+  async function addon70_applyCorrectSprite(forceUpdate = false) {
+    addon70_injectStyles();
+    const u = addon70_getUser();
+    const gender = addon70_getGender();
+    const cleanDataUrl = await addon70_buildCrispSprite(gender);
+
+    if (u) {
+      u.gender = gender;
+      const cur = String(u.rpgSprite || '');
+      const isBuiltIn =
+        !cur ||
+        cur.includes('1000012736') ||
+        cur.includes('LXJQcF1y') ||
+        cur.includes('Z63jWtJy') ||
+        cur.startsWith('data:image/png');
+
+      if (forceUpdate || isBuiltIn) {
+        u.rpgSprite = cleanDataUrl;
+      }
+    }
+
+    document
+      .querySelectorAll('#addonRpgCompanionBox .rpg-sprite-stage img, .rpg-sprite-stage img')
+      .forEach((img) => {
+        if (img.src !== cleanDataUrl) {
+          img.src = cleanDataUrl;
+        }
+      });
+  }
+
+  /* --- 4. เชื่อมต่อ Select เปลี่ยนเพศในหน้าตั้งค่า & ปุ่มรีเซ็ตให้ทำงานทันที --- */
+  function addon70_bindControls() {
+    const genderSelect = document.getElementById('addon69_settings_gender_select');
+    if (genderSelect && !genderSelect.dataset.addon70Bound) {
+      genderSelect.dataset.addon70Bound = '1';
+      const u = addon70_getUser();
+      if (u && u.gender) {
+        genderSelect.value = addon70_getGender();
+      }
+      genderSelect.addEventListener('change', async () => {
+        const chosen = addon70_getGender();
+        const userObj = addon70_getUser();
+        if (userObj) {
+          userObj.gender = chosen;
+          userObj.rpgSprite = await addon70_buildCrispSprite(chosen);
+          if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+        }
+        await addon70_applyCorrectSprite(true);
+      });
+    }
+  }
+
+  /* --- 5. ห่อหุ้ม renderRpgCompanionBox & resetRpgCompanionSprite --- */
+  const addon70_prevRenderRpg = window.renderRpgCompanionBox;
+  window.renderRpgCompanionBox = function () {
+    const res =
+      typeof addon70_prevRenderRpg === 'function' ? addon70_prevRenderRpg.apply(this, arguments) : undefined;
+    addon70_applyCorrectSprite(false);
+    return res;
+  };
+
+  const addon70_prevResetRpg = window.resetRpgCompanionSprite;
+  window.resetRpgCompanionSprite = function () {
+    const res =
+      typeof addon70_prevResetRpg === 'function' ? addon70_prevResetRpg.apply(this, arguments) : undefined;
+    addon70_applyCorrectSprite(true).then(() => {
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    });
+    return res;
+  };
+
+  /* --- 6. Bootstrap & Safe Observer --- */
+  function addon70_bootstrap() {
+    addon70_injectStyles();
+    addon70_bindControls();
+    addon70_applyCorrectSprite(false);
+
+    if (document.body) {
+      const obs = new MutationObserver(() => {
+        if (addon70_obsGuard) return;
+        addon70_obsGuard = true;
+        try {
+          addon70_bindControls();
+          const stageImg = document.querySelector('#addonRpgCompanionBox .rpg-sprite-stage img');
+          if (stageImg) {
+            const g = addon70_getGender();
+            const cached = addon70_cleanCache[g];
+            if (cached && stageImg.src !== cached) {
+              stageImg.src = cached;
+            }
+          }
+        } finally {
+          addon70_obsGuard = false;
+        }
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon70_bootstrap);
+  } else {
+    addon70_bootstrap();
+  }
+})();
