@@ -7381,3 +7381,1066 @@
     addon61_initWatcher();
   }
 })();
+/* === 62. ADMIN REAL-TIME USER MANAGEMENT & SAFE FIREBASE PATCHING === */
+(function initAddon62() {
+  const ADDON62_MODAL_ID = 'addon62_user_manager_modal';
+  const ADDON62_STYLE_ID = 'addon62_user_manager_styles';
+  const ADDON62_TOP_BTN_ID = 'addon62_top_users_btn';
+  const ADDON62_PANEL_BTN_ID = 'addon62_panel_users_btn';
+
+  let addon62_domLock = false;
+  let addon62_usersCache = {};
+  let addon62_selectedUserKey = null;
+  let addon62_searchQuery = '';
+  let addon62_isFetching = false;
+  let addon62_isPatching = false;
+
+  /* --- 1. ดึงข้อมูลบัญชีปัจจุบัน & ตรวจสอบสิทธิ์แอดมิน --- */
+  function addon62_getCurrentUser() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) return currentUser;
+    } catch (e) {}
+    if (window.currentUser) return window.currentUser;
+    try {
+      const saved =
+        localStorage.getItem('lifeflow_current_user') ||
+        localStorage.getItem('currentUser') ||
+        localStorage.getItem('lf_currentUser');
+      if (saved) return JSON.parse(saved);
+    } catch (e) {}
+    return null;
+  }
+
+  function addon62_isAdmin() {
+    const u = addon62_getCurrentUser();
+    if (!u) return false;
+    const uname = String(u.username || u.name || u.id || '').trim().toLowerCase();
+    return Boolean(u.isAdmin || uname === 'admin1' || uname === 'adminnam');
+  }
+
+  function addon62_getFirebaseUrl() {
+    try {
+      if (typeof FIREBASE_DB_URL !== 'undefined' && FIREBASE_DB_URL) {
+        return String(FIREBASE_DB_URL).replace(/\/+$/, '');
+      }
+    } catch (e) {}
+    if (window.FIREBASE_DB_URL) {
+      return String(window.FIREBASE_DB_URL).replace(/\/+$/, '');
+    }
+    return '';
+  }
+
+  function addon62_escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function addon62_getTodayKey() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function addon62_getMaxHpForLevel(lv) {
+    return 100 + (Math.max(1, Number(lv) || 1) - 1) * 20;
+  }
+
+  function addon62_toast(msg, type = 'success') {
+    if (typeof window.showToast === 'function') {
+      window.showToast(msg, type);
+      return;
+    }
+    const old = document.getElementById('addon62_toast');
+    if (old) old.remove();
+    const el = document.createElement('div');
+    el.id = 'addon62_toast';
+    el.style.cssText = `
+      position: fixed;
+      top: calc(16px + env(safe-area-inset-top, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 9999999;
+      background: ${type === 'error' ? '#dc2626' : '#0f172a'};
+      color: #f8fafc;
+      border: 1px solid ${type === 'error' ? '#f87171' : 'rgba(56, 189, 248, 0.5)'};
+      padding: 10px 16px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 700;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.45);
+      max-width: 90vw;
+      text-align: center;
+    `;
+    el.textContent = msg;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 2600);
+  }
+
+  /* --- 2. ฉีด CSS สำหรับปุ่มลัดและ Modal เต็มจอ (iOS/Android Safe Area) --- */
+  function addon62_injectStyles() {
+    if (document.getElementById(ADDON62_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = ADDON62_STYLE_ID;
+    style.textContent = `
+      #${ADDON62_TOP_BTN_ID} {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        background: linear-gradient(135deg, rgba(14, 165, 233, 0.22), rgba(99, 102, 241, 0.25));
+        border: 1px solid rgba(56, 189, 248, 0.55);
+        color: #7dd3fc;
+        font-size: 11px;
+        font-weight: 800;
+        padding: 5px 9px;
+        border-radius: 999px;
+        cursor: pointer;
+        margin-right: 6px;
+        box-shadow: 0 2px 10px rgba(14, 165, 233, 0.2);
+        transition: transform 0.12s ease;
+      }
+      #${ADDON62_TOP_BTN_ID}:active {
+        transform: scale(0.95);
+      }
+
+      #${ADDON62_PANEL_BTN_ID} {
+        width: 100%;
+        margin-top: 10px;
+        padding: 11px 12px;
+        border-radius: 12px;
+        border: 1px solid rgba(56, 189, 248, 0.5);
+        background: linear-gradient(135deg, rgba(2, 132, 199, 0.28), rgba(79, 70, 229, 0.28));
+        color: #e0f2fe;
+        font-size: 13px;
+        font-weight: 800;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        transition: transform 0.12s ease;
+      }
+      #${ADDON62_PANEL_BTN_ID}:active {
+        transform: scale(0.98);
+      }
+
+      #${ADDON62_MODAL_ID} {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100dvh;
+        z-index: 999990;
+        background: #070b14;
+        color: #f1f5f9;
+        display: flex;
+        flex-direction: column;
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        overflow: hidden;
+        font-family: inherit;
+      }
+
+      .addon62_topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 14px;
+        background: rgba(15, 23, 42, 0.95);
+        border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+        flex-shrink: 0;
+        gap: 8px;
+      }
+      .addon62_topbar_title {
+        font-size: 15px;
+        font-weight: 800;
+        color: #38bdf8;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .addon62_icon_btn {
+        background: rgba(30, 41, 59, 0.9);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        color: #e2e8f0;
+        border-radius: 10px;
+        padding: 7px 11px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .addon62_icon_btn:active {
+        transform: scale(0.96);
+      }
+
+      .addon62_search_bar {
+        display: flex;
+        gap: 8px;
+        padding: 10px 14px;
+        background: rgba(15, 23, 42, 0.7);
+        border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+        flex-shrink: 0;
+      }
+      .addon62_search_input {
+        flex: 1;
+        background: #0f172a;
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        color: #f8fafc;
+        border-radius: 10px;
+        padding: 9px 12px;
+        font-size: 16px !important; /* ป้องกัน iOS Safari ซูมอัตโนมัติ */
+        outline: none;
+      }
+      .addon62_search_input:focus {
+        border-color: #38bdf8;
+      }
+
+      .addon62_scroll_body {
+        flex: 1;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        padding: 12px 14px calc(24px + env(safe-area-inset-bottom, 0px));
+      }
+
+      .addon62_user_card {
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 14px;
+        padding: 12px;
+        margin-bottom: 10px;
+        cursor: pointer;
+        transition: border-color 0.15s ease, transform 0.12s ease;
+      }
+      .addon62_user_card:active {
+        transform: scale(0.99);
+        border-color: #38bdf8;
+      }
+      .addon62_user_top {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 8px;
+      }
+      .addon62_avatar {
+        width: 42px;
+        height: 42px;
+        border-radius: 50%;
+        object-fit: cover;
+        background: #1e293b;
+        border: 1px solid rgba(56, 189, 248, 0.4);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 800;
+        font-size: 16px;
+        color: #7dd3fc;
+        flex-shrink: 0;
+        overflow: hidden;
+      }
+      .addon62_avatar img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+      .addon62_user_meta {
+        flex: 1;
+        min-width: 0;
+      }
+      .addon62_user_name {
+        font-size: 14px;
+        font-weight: 800;
+        color: #f8fafc;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .addon62_user_id {
+        font-size: 11px;
+        color: #94a3b8;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .addon62_status_dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        display: inline-block;
+        flex-shrink: 0;
+      }
+      .addon62_badges_row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .addon62_badge {
+        font-size: 11px;
+        font-weight: 700;
+        padding: 3px 8px;
+        border-radius: 8px;
+        background: rgba(30, 41, 59, 0.9);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        color: #cbd5e1;
+      }
+
+      /* แผงควบคุมรายบุคคล (User Action Panel) */
+      .addon62_section_box {
+        background: rgba(15, 23, 42, 0.88);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        border-radius: 14px;
+        padding: 12px;
+        margin-bottom: 12px;
+      }
+      .addon62_sec_title {
+        font-size: 13px;
+        font-weight: 800;
+        color: #38bdf8;
+        margin-bottom: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .addon62_grid_2 {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .addon62_grid_3 {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 7px;
+      }
+      .addon62_act_btn {
+        border-radius: 10px;
+        padding: 9px 8px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        background: rgba(30, 41, 59, 0.9);
+        color: #f1f5f9;
+        text-align: center;
+        transition: transform 0.1s ease, opacity 0.15s ease;
+      }
+      .addon62_act_btn:active {
+        transform: scale(0.96);
+      }
+      .addon62_act_btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .addon62_btn_green {
+        background: rgba(16, 185, 129, 0.18);
+        border-color: rgba(16, 185, 129, 0.45);
+        color: #6ee7b7;
+      }
+      .addon62_btn_blue {
+        background: rgba(59, 130, 246, 0.18);
+        border-color: rgba(59, 130, 246, 0.45);
+        color: #93c5fd;
+      }
+      .addon62_btn_amber {
+        background: rgba(245, 158, 11, 0.18);
+        border-color: rgba(245, 158, 11, 0.45);
+        color: #fcd34d;
+      }
+      .addon62_btn_red {
+        background: rgba(239, 68, 68, 0.18);
+        border-color: rgba(239, 68, 68, 0.45);
+        color: #fca5a5;
+      }
+      .addon62_custom_row {
+        display: flex;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      .addon62_num_input {
+        flex: 1;
+        background: #090d16;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        color: #fff;
+        border-radius: 10px;
+        padding: 8px 10px;
+        font-size: 16px !important;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- 3. Firebase Safe Cloud Read & PATCH (ห้ามใช้ PUT ทับทั้งก้อน) --- */
+  async function addon62_fetchAllUsers() {
+    if (!addon62_isAdmin()) return;
+    const dbUrl = addon62_getFirebaseUrl();
+    if (!dbUrl) {
+      addon62_toast('❌ ไม่พบ FIREBASE_DB_URL ในระบบ', 'error');
+      return;
+    }
+
+    addon62_isFetching = true;
+    addon62_renderModalContent();
+
+    try {
+      const res = await fetch(`${dbUrl}/users.json?t=${Date.now()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      addon62_usersCache = data && typeof data === 'object' ? data : {};
+    } catch (err) {
+      console.error('[Addon62] Fetch users failed:', err);
+      addon62_toast('❌ โหลดรายชื่อผู้ใช้งานไม่สำเร็จ', 'error');
+    } finally {
+      addon62_isFetching = false;
+      addon62_renderModalContent();
+    }
+  }
+
+  async function addon62_fetchSingleUser(userKey) {
+    const dbUrl = addon62_getFirebaseUrl();
+    if (!dbUrl || !userKey) return null;
+    const res = await fetch(`${dbUrl}/users/${encodeURIComponent(userKey)}.json?t=${Date.now()}`);
+    if (!res.ok) throw new Error(`GET user failed: ${res.status}`);
+    const latest = await res.json();
+    if (latest && typeof latest === 'object') {
+      addon62_usersCache[userKey] = latest;
+    }
+    return latest;
+  }
+
+  async function addon62_safePatchUser(userKey, buildPatchFn, successMsg) {
+    if (!addon62_isAdmin() || addon62_isPatching) return;
+    const dbUrl = addon62_getFirebaseUrl();
+    if (!dbUrl) {
+      addon62_toast('❌ ไม่พบ FIREBASE_DB_URL', 'error');
+      return;
+    }
+
+    addon62_isPatching = true;
+    addon62_renderModalContent();
+
+    try {
+      // 1. GET ข้อมูลล่าสุดของผู้ใช้รายนั้นก่อนเสมอ
+      const latestUser = await addon62_fetchSingleUser(userKey);
+      if (!latestUser) throw new Error('ไม่พบข้อมูลผู้ใช้ในฐานข้อมูล');
+
+      // 2. สร้างเฉพาะฟิลด์ที่ต้องการ PATCH
+      const patchPayload = buildPatchFn(latestUser);
+      if (!patchPayload || typeof patchPayload !== 'object') return;
+
+      // 3. ส่ง PATCH เฉพาะฟิลด์ที่แก้ไข (ไม่ทับ items หรือ proofLogs)
+      const patchRes = await fetch(`${dbUrl}/users/${encodeURIComponent(userKey)}.json`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patchPayload)
+      });
+      if (!patchRes.ok) throw new Error(`PATCH failed: ${patchRes.status}`);
+
+      // 4. อัปเดต Cache ในหน้าต่างแอดมิน
+      const updatedUser = Object.assign({}, latestUser, patchPayload);
+      addon62_usersCache[userKey] = updatedUser;
+
+      // 5. หากเป็นบัญชีที่กำลังล็อกอินอยู่ในเครื่องนี้ ให้อัปเดต State & UI ทันที
+      const me = addon62_getCurrentUser();
+      const targetId = String(latestUser.id || userKey);
+      const myId = me ? String(me.id || me.username || '') : '';
+      if (me && (myId === targetId || myId === String(userKey))) {
+        Object.assign(me, patchPayload);
+        if (typeof saveCurrentUser === 'function') saveCurrentUser();
+        else if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+
+        if (typeof renderAll === 'function') renderAll();
+        else if (typeof window.renderAll === 'function') window.renderAll();
+
+        if (typeof window.lfExp30RenderCompanionUI === 'function') {
+          window.lfExp30RenderCompanionUI();
+        }
+      }
+
+      if (successMsg) addon62_toast(successMsg, 'success');
+    } catch (err) {
+      console.error('[Addon62] Safe patch error:', err);
+      addon62_toast(`❌ บันทึกไม่สำเร็จ: ${err.message}`, 'error');
+    } finally {
+      addon62_isPatching = false;
+      addon62_renderModalContent();
+    }
+  }
+
+  /* --- 4. คำสั่งจัดการผู้ใช้งานรายบุคคล (Admin Actions) --- */
+  function addon62_actionPoints(userKey, delta, exactValue = null) {
+    addon62_safePatchUser(
+      userKey,
+      (u) => {
+        const curPts = Number(u.points) || 0;
+        const nextPts = exactValue !== null ? Math.max(0, Number(exactValue) || 0) : Math.max(0, curPts + delta);
+        return { points: nextPts };
+      },
+      exactValue !== null
+        ? `💎 กำหนดแต้มเป็น ${Math.max(0, Number(exactValue) || 0)} pts เรียบร้อย`
+        : `💎 อัปเดตแต้ม (${delta >= 0 ? '+' + delta : delta} pts) เรียบร้อย`
+    );
+  }
+
+  function addon62_actionLevel(userKey, mode) {
+    addon62_safePatchUser(
+      userKey,
+      (u) => {
+        const curLv = Math.max(1, Number(u.level) || 1);
+        let nextLv = curLv;
+        let nextExp = Number(u.exp) || 0;
+
+        if (mode === '+1') {
+          nextLv = curLv + 1;
+        } else if (mode === '+5') {
+          nextLv = curLv + 5;
+        } else if (mode === 'reset') {
+          nextLv = 1;
+          nextExp = 0;
+        }
+
+        const nextMaxHp = addon62_getMaxHpForLevel(nextLv);
+        return {
+          level: nextLv,
+          exp: nextExp,
+          maxHp: nextMaxHp,
+          actualHp: nextMaxHp,
+          hp: 100
+        };
+      },
+      mode === 'reset'
+        ? '🔄 รีเซ็ตเป็น Lv.1 และฟื้นฟู HP 100% เรียบร้อย'
+        : `🆙 อัปเลเวล (${mode}) พร้อมฟื้นฟู HP เต็ม 100% เรียบร้อย`
+    );
+  }
+
+  function addon62_actionCompleteDailyQuest(userKey) {
+    addon62_safePatchUser(
+      userKey,
+      (u) => {
+        const today = addon62_getTodayKey();
+        const dq = u.dailyQuest && typeof u.dailyQuest === 'object' ? Object.assign({}, u.dailyQuest) : {};
+        const rewardPts = Number(dq.rewardPoints || dq.reward || 50);
+        const rewardExp = Number(dq.rewardExp || 40);
+        const rewardHp = Number(dq.rewardHp || 15);
+
+        const curLv = Math.max(1, Number(u.level) || 1);
+        const maxHp = Number(u.maxHp) || addon62_getMaxHpForLevel(curLv);
+        const curActualHp = Number(u.actualHp ?? maxHp);
+        const nextActualHp = Math.min(maxHp, curActualHp + rewardHp);
+        const nextHpPct = Math.min(100, Math.round((nextActualHp / maxHp) * 100));
+
+        // คำนวณ EXP และเลเวลอัปหากเกินหลอด
+        let nextLv = curLv;
+        let nextExp = (Number(u.exp) || 0) + rewardExp;
+        let reqExp =
+          typeof window.lfExp30GetNextLevelExp === 'function'
+            ? window.lfExp30GetNextLevelExp(nextLv)
+            : 100 + (nextLv - 1) * 50;
+
+        while (nextExp >= reqExp) {
+          nextExp -= reqExp;
+          nextLv += 1;
+          reqExp =
+            typeof window.lfExp30GetNextLevelExp === 'function'
+              ? window.lfExp30GetNextLevelExp(nextLv)
+              : 100 + (nextLv - 1) * 50;
+        }
+
+        const finalMaxHp = addon62_getMaxHpForLevel(nextLv);
+        const finalActualHp = nextLv > curLv ? finalMaxHp : nextActualHp;
+        const finalHpPct = nextLv > curLv ? 100 : nextHpPct;
+
+        dq.date = dq.date || today;
+        dq.completed = true;
+        dq.status = 'completed';
+        dq.completedAt = Date.now();
+        dq.shameBanner = '';
+
+        return {
+          points: (Number(u.points) || 0) + rewardPts,
+          level: nextLv,
+          exp: nextExp,
+          maxHp: finalMaxHp,
+          actualHp: finalActualHp,
+          hp: finalHpPct,
+          shameBanner: '',
+          dailyQuest: dq
+        };
+      },
+      '✅ สั่งผ่านเควสประจำวัน มอบรางวัล และปลดป้ายประจานเรียบร้อย!'
+    );
+  }
+
+  function addon62_actionGiveItem(userKey, category, itemKey, qty, label) {
+    addon62_safePatchUser(
+      userKey,
+      (u) => {
+        if (category === 'inv') {
+          const nextInv = Object.assign({}, u.inv && typeof u.inv === 'object' ? u.inv : {});
+          nextInv[itemKey] = Math.max(0, (Number(nextInv[itemKey]) || 0) + qty);
+          return { inv: nextInv };
+        } else {
+          const nextArsenal = Object.assign(
+            {},
+            u.pvpArsenal && typeof u.pvpArsenal === 'object' ? u.pvpArsenal : {}
+          );
+          nextArsenal[itemKey] = Math.max(0, (Number(nextArsenal[itemKey]) || 0) + qty);
+          return { pvpArsenal: nextArsenal };
+        }
+      },
+      `🎁 มอบ "${label}" (+${qty}) เข้ากระเป๋าเรียบร้อย`
+    );
+  }
+
+  /* --- 5. เปิด / ปิด / วาดหน้าต่าง Modal เต็มจอ --- */
+  function addon62_openUserManagerModal() {
+    if (!addon62_isAdmin()) return;
+    addon62_injectStyles();
+
+    let modal = document.getElementById(ADDON62_MODAL_ID);
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = ADDON62_MODAL_ID;
+      document.body.appendChild(modal);
+    }
+
+    addon62_selectedUserKey = null;
+    addon62_renderModalContent();
+    addon62_fetchAllUsers();
+  }
+
+  function addon62_closeUserManagerModal() {
+    const modal = document.getElementById(ADDON62_MODAL_ID);
+    if (modal) modal.remove();
+    addon62_selectedUserKey = null;
+  }
+
+  function addon62_renderModalContent() {
+    const modal = document.getElementById(ADDON62_MODAL_ID);
+    if (!modal) return;
+
+    if (addon62_selectedUserKey && addon62_usersCache[addon62_selectedUserKey]) {
+      addon62_renderUserDetailView(modal, addon62_selectedUserKey, addon62_usersCache[addon62_selectedUserKey]);
+    } else {
+      addon62_renderUserListView(modal);
+    }
+  }
+
+  /* --- 5A. หน้าแสดงรายชื่อผู้ใช้งานทั้งหมด --- */
+  function addon62_renderUserListView(modal) {
+    const entries = Object.entries(addon62_usersCache || {});
+    const q = addon62_searchQuery.trim().toLowerCase();
+
+    const filtered = entries.filter(([key, u]) => {
+      if (!u || typeof u !== 'object') return false;
+      if (!q) return true;
+      const name = String(u.displayName || u.name || u.username || '').toLowerCase();
+      const id = String(u.id || key).toLowerCase();
+      return name.includes(q) || id.includes(q);
+    });
+
+    const now = Date.now();
+    const today = addon62_getTodayKey();
+
+    let cardsHtml = '';
+    if (addon62_isFetching && entries.length === 0) {
+      cardsHtml = `<div style="text-align:center;padding:40px 16px;color:#94a3b8;">⏳ กำลังดึงข้อมูลผู้ใช้งานจากเซิร์ฟเวอร์...</div>`;
+    } else if (filtered.length === 0) {
+      cardsHtml = `<div style="text-align:center;padding:40px 16px;color:#94a3b8;">ไม่พบผู้ใช้งานที่ตรงกับคำค้นหา</div>`;
+    } else {
+      cardsHtml = filtered
+        .map(([key, u]) => {
+          const displayName = addon62_escapeHtml(u.displayName || u.name || u.username || key);
+          const uid = addon62_escapeHtml(u.id || key);
+          const lv = Number(u.level) || 1;
+          const pts = Number(u.points) || 0;
+          const hp = Number(u.hp ?? 100);
+
+          const lastSeen = Number(u.lastActive || u.lastSeen || u.updatedAt || 0);
+          const isOnline = Boolean(u.isOnline) || (lastSeen > 0 && now - lastSeen < 5 * 60 * 1000);
+
+          const dq = u.dailyQuest && typeof u.dailyQuest === 'object' ? u.dailyQuest : {};
+          const isDqDone = Boolean(dq.completed || dq.status === 'completed') && (!dq.date || dq.date === today);
+
+          const invObj = u.inv && typeof u.inv === 'object' ? u.inv : {};
+          const pvpObj = u.pvpArsenal && typeof u.pvpArsenal === 'object' ? u.pvpArsenal : {};
+          const totalItems =
+            Object.values(invObj).reduce((s, v) => s + (Number(v) || 0), 0) +
+            Object.values(pvpObj).reduce((s, v) => s + (Number(v) || 0), 0);
+
+          const avatarHtml = u.avatar && String(u.avatar).startsWith('http')
+            ? `<img src="${addon62_escapeHtml(u.avatar)}" alt="">`
+            : addon62_escapeHtml(String(u.displayName || u.name || u.username || key).charAt(0).toUpperCase());
+
+          return `
+            <div class="addon62_user_card" data-user-key="${addon62_escapeHtml(key)}">
+              <div class="addon62_user_top">
+                <div class="addon62_avatar">${avatarHtml}</div>
+                <div class="addon62_user_meta">
+                  <div class="addon62_user_name">
+                    <span class="addon62_status_dot" style="background:${isOnline ? '#22c55e' : '#64748b'};"></span>
+                    <span>${displayName}</span>
+                  </div>
+                  <div class="addon62_user_id">ID: ${uid} • ${isOnline ? '🟢 Online' : '⚪ Offline'}</div>
+                </div>
+                <div style="color:#38bdf8;font-size:12px;font-weight:800;">จัดการ ›</div>
+              </div>
+              <div class="addon62_badges_row">
+                <span class="addon62_badge" style="color:#fcd34d;">⭐ Lv.${lv}</span>
+                <span class="addon62_badge" style="color:#7dd3fc;">💎 ${pts} PTS</span>
+                <span class="addon62_badge" style="color:${hp <= 30 ? '#fca5a5' : '#6ee7b7'};">❤️ HP ${hp}%</span>
+                <span class="addon62_badge" style="color:${isDqDone ? '#6ee7b7' : '#fdba74'};">
+                  ${isDqDone ? '✅ เควสวันนี้ผ่านแล้ว' : '⏳ เควสยังไม่เสร็จ'}
+                </span>
+                <span class="addon62_badge">🎒 กระเป๋า: ${totalItems} ชิ้น</span>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    modal.innerHTML = `
+      <div class="addon62_topbar">
+        <div class="addon62_topbar_title">👥 จัดการผู้ใช้งาน (${filtered.length}/${entries.length})</div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" id="addon62_refresh_btn" class="addon62_icon_btn">
+            ${addon62_isFetching ? '⏳...' : '🔄 รีเฟรช'}
+          </button>
+          <button type="button" id="addon62_close_btn" class="addon62_icon_btn" style="color:#fca5a5;">✕ ปิด</button>
+        </div>
+      </div>
+      <div class="addon62_search_bar">
+        <input
+          type="text"
+          id="addon62_search_input"
+          class="addon62_search_input"
+          placeholder="🔍 ค้นหาด้วยชื่อ หรือ User ID..."
+          value="${addon62_escapeHtml(addon62_searchQuery)}"
+        />
+      </div>
+      <div class="addon62_scroll_body">
+        ${cardsHtml}
+      </div>
+    `;
+
+    document.getElementById('addon62_close_btn')?.addEventListener('click', addon62_closeUserManagerModal);
+    document.getElementById('addon62_refresh_btn')?.addEventListener('click', addon62_fetchAllUsers);
+
+    const searchInput = document.getElementById('addon62_search_input');
+    if (searchInput) {
+      searchInput.addEventListener('input', (e) => {
+        addon62_searchQuery = e.target.value;
+        const pos = e.target.selectionStart;
+        addon62_renderModalContent();
+        const nextInput = document.getElementById('addon62_search_input');
+        if (nextInput) {
+          nextInput.focus();
+          nextInput.setSelectionRange(pos, pos);
+        }
+      });
+    }
+
+    modal.querySelectorAll('.addon62_user_card').forEach((card) => {
+      card.addEventListener('click', () => {
+        const key = card.getAttribute('data-user-key');
+        if (key) {
+          addon62_selectedUserKey = key;
+          addon62_renderModalContent();
+        }
+      });
+    });
+  }
+
+  /* --- 5B. หน้าแผงควบคุมผู้ใช้งานรายบุคคล (User Action Panel) --- */
+  function addon62_renderUserDetailView(modal, userKey, u) {
+    const displayName = addon62_escapeHtml(u.displayName || u.name || u.username || userKey);
+    const uid = addon62_escapeHtml(u.id || userKey);
+    const lv = Math.max(1, Number(u.level) || 1);
+    const exp = Number(u.exp) || 0;
+    const pts = Number(u.points) || 0;
+    const maxHp = Number(u.maxHp) || addon62_getMaxHpForLevel(lv);
+    const actualHp = Number(u.actualHp ?? maxHp);
+    const hpPct = Number(u.hp ?? 100);
+
+    const inv = u.inv && typeof u.inv === 'object' ? u.inv : {};
+    const pvp = u.pvpArsenal && typeof u.pvpArsenal === 'object' ? u.pvpArsenal : {};
+    const dq = u.dailyQuest && typeof u.dailyQuest === 'object' ? u.dailyQuest : {};
+    const isDqDone = Boolean(dq.completed || dq.status === 'completed');
+    const disabledAttr = addon62_isPatching ? 'disabled' : '';
+
+    modal.innerHTML = `
+      <div class="addon62_topbar">
+        <button type="button" id="addon62_back_btn" class="addon62_icon_btn">‹ กลับรายชื่อ</button>
+        <div class="addon62_topbar_title" style="font-size:13px;">🛠️ จัดการ: ${displayName}</div>
+        <button type="button" id="addon62_close_detail_btn" class="addon62_icon_btn" style="color:#fca5a5;">✕</button>
+      </div>
+
+      <div class="addon62_scroll_body">
+        <!-- ข้อมูลสรุปสถานะปัจจุบัน -->
+        <div class="addon62_section_box" style="border-color:rgba(56,189,248,0.4);">
+          <div style="font-size:15px;font-weight:800;color:#f8fafc;margin-bottom:4px;">${displayName}</div>
+          <div style="font-size:11.5px;color:#94a3b8;margin-bottom:10px;">User ID: ${uid}</div>
+          <div class="addon62_badges_row">
+            <span class="addon62_badge" style="color:#fcd34d;">⭐ Lv.${lv} (EXP: ${exp})</span>
+            <span class="addon62_badge" style="color:#7dd3fc;">💎 ${pts} PTS</span>
+            <span class="addon62_badge" style="color:#6ee7b7;">❤️ HP ${hpPct}% (${actualHp}/${maxHp})</span>
+            <span class="addon62_badge" style="color:${isDqDone ? '#6ee7b7' : '#fdba74'};">
+              ${isDqDone ? '✅ เควสประจำวันผ่านแล้ว' : '⏳ ยังไม่ผ่านเควส'}
+            </span>
+          </div>
+        </div>
+
+        <!-- 1. จัดการแต้ม (Points) -->
+        <div class="addon62_section_box">
+          <div class="addon62_sec_title">
+            <span>💎 จัดการแต้ม (Points)</span>
+            <span style="color:#7dd3fc;">${pts} pts</span>
+          </div>
+          <div class="addon62_grid_2">
+            <button type="button" class="addon62_act_btn addon62_btn_green" data-pts-delta="50" ${disabledAttr}>+50 แต้ม</button>
+            <button type="button" class="addon62_act_btn addon62_btn_green" data-pts-delta="200" ${disabledAttr}>+200 แต้ม</button>
+            <button type="button" class="addon62_act_btn addon62_btn_blue" data-pts-delta="1000" ${disabledAttr}>+1000 แต้ม</button>
+            <button type="button" class="addon62_act_btn addon62_btn_red" data-pts-delta="-50" ${disabledAttr}>-50 แต้ม</button>
+          </div>
+          <div class="addon62_custom_row">
+            <input type="number" id="addon62_custom_pts_input" class="addon62_num_input" placeholder="ระบุจำนวนแต้ม..." value="${pts}" />
+            <button type="button" id="addon62_set_pts_btn" class="addon62_act_btn addon62_btn_amber" style="padding:0 14px;" ${disabledAttr}>ตั้งค่าแต้ม</button>
+          </div>
+        </div>
+
+        <!-- 2. จัดการเลเวล & EXP -->
+        <div class="addon62_section_box">
+          <div class="addon62_sec_title">
+            <span>🆙 จัดการเลเวล &amp; HP</span>
+            <span style="color:#fcd34d;">Lv.${lv} • MaxHP ${maxHp}</span>
+          </div>
+          <div class="addon62_grid_3">
+            <button type="button" class="addon62_act_btn addon62_btn_amber" data-lv-mode="+1" ${disabledAttr}>+1 เลเวลทันที</button>
+            <button type="button" class="addon62_act_btn addon62_btn_blue" data-lv-mode="+5" ${disabledAttr}>+5 เลเวล</button>
+            <button type="button" class="addon62_act_btn addon62_btn_red" data-lv-mode="reset" ${disabledAttr}>รีเซ็ต Lv.1</button>
+          </div>
+        </div>
+
+        <!-- 3. สั่งผ่านภารกิจประจำวันทันที -->
+        <div class="addon62_section_box">
+          <div class="addon62_sec_title">
+            <span>✅ ภารกิจประจำวัน (Daily Quest)</span>
+            <span style="color:${isDqDone ? '#6ee7b7' : '#fdba74'};">${isDqDone ? 'สำเร็จแล้ว' : 'รอดำเนินการ'}</span>
+          </div>
+          <button type="button" id="addon62_complete_dq_btn" class="addon62_act_btn addon62_btn_green" style="width:100%;padding:11px;" ${disabledAttr}>
+            ✅ สั่งผ่านภารกิจประจำวันทันที + มอบรางวัล + ปลดป้ายประจาน
+          </button>
+        </div>
+
+        <!-- 4. มอบไอเทมเข้ากระเป๋า -->
+        <div class="addon62_section_box">
+          <div class="addon62_sec_title">
+            <span>🎁 มอบไอเทมเข้ากระเป๋า (Give Items)</span>
+          </div>
+          <div class="addon62_grid_2">
+            <button type="button" class="addon62_act_btn addon62_btn_blue" data-give="inv:skip:1:บัตรข้ามภารกิจ" ${disabledAttr}>
+              🎫 บัตรข้ามภารกิจ +1 (มี ${Number(inv.skip) || 0})
+            </button>
+            <button type="button" class="addon62_act_btn addon62_btn_blue" data-give="inv:skip:5:บัตรข้ามภารกิจ" ${disabledAttr}>
+              🎫 บัตรข้ามภารกิจ +5
+            </button>
+            <button type="button" class="addon62_act_btn addon62_btn_blue" data-give="inv:freeze:1:บัตรแช่แข็ง" ${disabledAttr}>
+              ❄️ บัตรแช่แข็ง +1 (มี ${Number(inv.freeze) || 0})
+            </button>
+            <button type="button" class="addon62_act_btn addon62_btn_blue" data-give="inv:freeze:5:บัตรแช่แข็ง" ${disabledAttr}>
+              ❄️ บัตรแช่แข็ง +5
+            </button>
+            <button type="button" class="addon62_act_btn addon62_btn_amber" data-give="pvp:point_bomb:1:ระเบิดตัดแต้ม" ${disabledAttr}>
+              💣 ระเบิดตัดแต้ม +1 (มี ${Number(pvp.point_bomb) || 0})
+            </button>
+            <button type="button" class="addon62_act_btn addon62_btn_amber" data-give="pvp:hp_shock:1:สายฟ้ากระชากเลือด" ${disabledAttr}>
+              ⚡ สายฟ้ากระชากเลือด +1 (มี ${Number(pvp.hp_shock) || 0})
+            </button>
+            <button type="button" class="addon62_act_btn addon62_btn_amber" data-give="pvp:point_leech:1:มือขโมยแต้ม" ${disabledAttr}>
+              🧤 มือขโมยแต้ม +1 (มี ${Number(pvp.point_leech) || 0})
+            </button>
+            <button type="button" class="addon62_act_btn addon62_btn_red" data-give="pvp:meteor_strike:1:อุกกาบาตทำลายล้าง" ${disabledAttr}>
+              ☄️ อุกกาบาตทำลายล้าง +1 (มี ${Number(pvp.meteor_strike) || 0})
+            </button>
+            <button type="button" class="addon62_act_btn addon62_btn_green" style="grid-column:span 2;" data-give="pvp:mirror_shield:1:โล่สะท้อนการโจมตี" ${disabledAttr}>
+              🛡️ โล่สะท้อนการโจมตี +1 (มี ${Number(pvp.mirror_shield) || 0})
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('addon62_back_btn')?.addEventListener('click', () => {
+      addon62_selectedUserKey = null;
+      addon62_renderModalContent();
+    });
+    document.getElementById('addon62_close_detail_btn')?.addEventListener('click', addon62_closeUserManagerModal);
+
+    // Event ปุ่มแต้ม
+    modal.querySelectorAll('[data-pts-delta]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const delta = Number(btn.getAttribute('data-pts-delta')) || 0;
+        addon62_actionPoints(userKey, delta, null);
+      });
+    });
+
+    document.getElementById('addon62_set_pts_btn')?.addEventListener('click', () => {
+      const inp = document.getElementById('addon62_custom_pts_input');
+      if (!inp) return;
+      addon62_actionPoints(userKey, 0, Number(inp.value) || 0);
+    });
+
+    // Event ปุ่มเลเวล
+    modal.querySelectorAll('[data-lv-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-lv-mode');
+        addon62_actionLevel(userKey, mode);
+      });
+    });
+
+    // Event ปุ่มผ่านเควสประจำวัน
+    document.getElementById('addon62_complete_dq_btn')?.addEventListener('click', () => {
+      addon62_actionCompleteDailyQuest(userKey);
+    });
+
+    // Event ปุ่มมอบไอเทม
+    modal.querySelectorAll('[data-give]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const raw = btn.getAttribute('data-give') || '';
+        const [cat, itemKey, qtyStr, label] = raw.split(':');
+        addon62_actionGiveItem(userKey, cat, itemKey, Number(qtyStr) || 1, label);
+      });
+    });
+  }
+
+  /* --- 6. แทรกปุ่มเฉพาะแอดมินทั้งด้านบนขวา (ข้างปุ่ม ADMIN) และใน #addon57AdminModal --- */
+  function addon62_injectAdminButtons() {
+    if (addon62_domLock) return;
+
+    // ซ่อนและลบปุ่มทันทีหากไม่ใช่แอดมิน
+    if (!addon62_isAdmin()) {
+      document.getElementById(ADDON62_TOP_BTN_ID)?.remove();
+      document.getElementById(ADDON62_PANEL_BTN_ID)?.remove();
+      return;
+    }
+
+    addon62_domLock = true;
+    try {
+      addon62_injectStyles();
+
+      // 6.1 ปุ่มลัดข้างปุ่ม 🛠️ ADMIN ด้านบนขวา
+      if (!document.getElementById(ADDON62_TOP_BTN_ID)) {
+        const allButtons = document.querySelectorAll('button');
+        for (let i = 0; i < allButtons.length; i++) {
+          const b = allButtons[i];
+          const txt = (b.textContent || '').trim();
+          if (
+            b.id !== ADDON62_TOP_BTN_ID &&
+            b.id !== ADDON62_PANEL_BTN_ID &&
+            (txt === 'ADMIN' || txt === '🛠️ ADMIN' || txt.includes('🛠️ ADMIN')) &&
+            b.parentElement
+          ) {
+            const topBtn = document.createElement('button');
+            topBtn.type = 'button';
+            topBtn.id = ADDON62_TOP_BTN_ID;
+            topBtn.innerHTML = '👥 USERS';
+            topBtn.title = 'จัดการผู้ใช้งานทุกคน';
+            topBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              addon62_openUserManagerModal();
+            });
+            b.parentElement.insertBefore(topBtn, b);
+            break;
+          }
+        }
+      }
+
+      // 6.2 ปุ่ม "👥 จัดการผู้ใช้งานทุกคน" ภายในหน้าต่าง ADMIN CONTROL PANEL (#addon57AdminModal)
+      if (!document.getElementById(ADDON62_PANEL_BTN_ID)) {
+        const adminModal = document.getElementById('addon57AdminModal');
+        let targetContainer = null;
+
+        if (adminModal) {
+          targetContainer =
+            adminModal.querySelector('[style*="overflow"]') ||
+            adminModal.querySelector('.addon57_modal_body') ||
+            adminModal.firstElementChild;
+        }
+
+        if (!targetContainer) {
+          const card61 = document.getElementById('addon61_exp_control_card');
+          if (card61 && card61.parentElement) {
+            targetContainer = card61.parentElement;
+          }
+        }
+
+        if (targetContainer) {
+          const panelBtn = document.createElement('button');
+          panelBtn.type = 'button';
+          panelBtn.id = ADDON62_PANEL_BTN_ID;
+          panelBtn.innerHTML = '👥 จัดการผู้ใช้งานทุกคน (User Management)';
+          panelBtn.addEventListener('click', () => {
+            addon62_openUserManagerModal();
+          });
+          targetContainer.appendChild(panelBtn);
+        }
+      }
+    } finally {
+      addon62_domLock = false;
+    }
+  }
+
+  /* --- 7. Non-Destructive Function Wrapping + DOM Observer --- */
+  const addon62_prevOpenAdminControlModal = window.openAdminControlModal;
+  window.openAdminControlModal = function () {
+    const res =
+      typeof addon62_prevOpenAdminControlModal === 'function'
+        ? addon62_prevOpenAdminControlModal.apply(this, arguments)
+        : undefined;
+    setTimeout(addon62_injectAdminButtons, 40);
+    return res;
+  };
+
+  const addon62_prevRenderAll = window.renderAll;
+  window.renderAll = function () {
+    const res =
+      typeof addon62_prevRenderAll === 'function'
+        ? addon62_prevRenderAll.apply(this, arguments)
+        : undefined;
+    setTimeout(addon62_injectAdminButtons, 40);
+    return res;
+  };
+
+  window.addon62_openUserManagerModal = addon62_openUserManagerModal;
+
+  function addon62_boot() {
+    addon62_injectAdminButtons();
+    if (document.body) {
+      const obs = new MutationObserver(() => {
+        if (addon62_domLock) return;
+        if (!addon62_isAdmin()) return;
+        const needTop = !document.getElementById(ADDON62_TOP_BTN_ID);
+        const hasAdminModal = Boolean(
+          document.getElementById('addon57AdminModal') || document.getElementById('addon61_exp_control_card')
+        );
+        const needPanelBtn = hasAdminModal && !document.getElementById(ADDON62_PANEL_BTN_ID);
+        if (needTop || needPanelBtn) {
+          addon62_injectAdminButtons();
+        }
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon62_boot);
+  } else {
+    addon62_boot();
+  }
+})();
