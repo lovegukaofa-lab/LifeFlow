@@ -12884,3 +12884,171 @@
     return res;
   };
 })();
+/* === 73. FORCE SHOW DISPLAY NAME & GENDER PICKER ON REGISTER TAB === */
+(function initAddon73() {
+  const ADDON73_MALE_URL = 'https://i.ibb.co/LXJQcF1y/file-00000000aaec8211ae6d59fbafaaaba4.png';
+  const ADDON73_FEMALE_URL = 'https://i.ibb.co/Z63jWtJy/1000012894.png';
+  const ADDON73_GENDER_KEY = 'addon69_pending_reg_gender_v1';
+
+  let addon73_gender = localStorage.getItem(ADDON73_GENDER_KEY) || 'male';
+
+  function addon73_isEn() {
+    return typeof window._forceAddonLang === 'string' && window._forceAddonLang.toLowerCase() === 'en';
+  }
+
+  function addon73_buildGenderHtml() {
+    const en = addon73_isEn();
+    return `
+      <div style="font-size:13px;font-weight:700;margin-bottom:8px;color:#F3F0E8;">
+        ${en ? 'Select Main Character Gender' : 'เลือกเพศตัวละครหลักของคุณ'}
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <button type="button" data-addon73-gender="male" style="display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 8px;border-radius:12px;border:2px solid ${
+          addon73_gender === 'male' ? '#65BFA5' : 'rgba(255,255,255,0.15)'
+        };background:${
+      addon73_gender === 'male' ? 'rgba(101,191,165,0.22)' : 'rgba(23,35,59,0.75)'
+    };color:#F3F0E8;cursor:pointer;">
+          <img src="${ADDON73_MALE_URL}" alt="Male" style="width:52px;height:52px;object-fit:contain;" />
+          <span style="font-size:13px;font-weight:700;">${en ? 'Male' : 'ชาย (Male)'}</span>
+        </button>
+        <button type="button" data-addon73-gender="female" style="display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 8px;border-radius:12px;border:2px solid ${
+          addon73_gender === 'female' ? '#65BFA5' : 'rgba(255,255,255,0.15)'
+        };background:${
+      addon73_gender === 'female' ? 'rgba(101,191,165,0.22)' : 'rgba(23,35,59,0.75)'
+    };color:#F3F0E8;cursor:pointer;">
+          <img src="${ADDON73_FEMALE_URL}" alt="Female" style="width:52px;height:52px;object-fit:contain;" />
+          <span style="font-size:13px;font-weight:700;">${en ? 'Female' : 'หญิง (Female)'}</span>
+        </button>
+      </div>
+    `;
+  }
+
+  function addon73_syncRegisterFields(isRegister) {
+    const authView = document.getElementById('authView');
+    if (!authView) return;
+
+    const en = addon73_isEn();
+    const passInput =
+      document.getElementById('authPass') ||
+      document.getElementById('authPassword') ||
+      authView.querySelector('input[type="password"]');
+
+    // 1. หาหรือสร้างช่องกรอกชื่อผู้ใช้งาน (Display Name) และเปิดกล่องครอบชั้นนอกทั้งหมด
+    let nameInput = document.getElementById('authDisplayName');
+    if (nameInput) {
+      nameInput.style.setProperty('display', isRegister ? 'block' : 'none', 'important');
+      // เปิดกล่อง div ครอบชั้นนอกเผื่อทั้งกล่องถูกซ่อนด้วย display:none
+      let parent = nameInput.parentElement;
+      while (parent && parent !== authView && parent.tagName === 'DIV') {
+        if (window.getComputedStyle(parent).display === 'none' || parent.style.display === 'none') {
+          parent.style.setProperty('display', isRegister ? 'block' : 'none', 'important');
+        }
+        parent = parent.parentElement;
+      }
+      const prevLabel = nameInput.previousElementSibling;
+      if (prevLabel && prevLabel.tagName === 'LABEL') {
+        prevLabel.style.setProperty('display', isRegister ? 'block' : 'none', 'important');
+      }
+    } else if (passInput) {
+      // กรณีไม่มี #authDisplayName ใน DOM ให้สร้างขึ้นมาต่อท้ายช่องรหัสผ่านทันที
+      let fallbackWrap = document.getElementById('addon73_displayname_wrap');
+      if (!fallbackWrap) {
+        fallbackWrap = document.createElement('div');
+        fallbackWrap.id = 'addon73_displayname_wrap';
+        fallbackWrap.style.marginTop = '12px';
+        fallbackWrap.innerHTML = `
+          <label style="display:block;font-size:13px;font-weight:600;margin-bottom:6px;color:#F3F0E8;">
+            ${en ? 'Display Name' : 'ชื่อผู้ใช้งาน (Display Name)'}
+          </label>
+          <input id="authDisplayName" type="text" placeholder="${
+            en ? 'Enter your display name' : 'กรอกชื่อที่จะแสดงในแอป'
+          }" style="width:100%;font-size:16px;padding:12px 14px;border-radius:12px;border:1px solid rgba(255,255,255,0.14);background:rgba(15,23,42,0.55);color:#F3F0E8;" />
+        `;
+        passInput.insertAdjacentElement('afterend', fallbackWrap);
+        nameInput = document.getElementById('authDisplayName');
+      }
+      fallbackWrap.style.setProperty('display', isRegister ? 'block' : 'none', 'important');
+    }
+
+    // 2. วางกล่องเลือกเพศต่อท้ายช่องกรอกชื่อ (หรือต่อท้ายช่องรหัสผ่าน)
+    const anchorEl =
+      document.getElementById('addon73_displayname_wrap') ||
+      (nameInput && nameInput.parentElement && nameInput.parentElement !== authView ? nameInput.parentElement : nameInput) ||
+      passInput;
+
+    let genderBox = document.getElementById('addon73_gender_box');
+    if (!isRegister) {
+      if (genderBox) genderBox.style.setProperty('display', 'none', 'important');
+      return;
+    }
+
+    if (!genderBox && anchorEl) {
+      genderBox = document.createElement('div');
+      genderBox.id = 'addon73_gender_box';
+      anchorEl.insertAdjacentElement('afterend', genderBox);
+    }
+
+    if (genderBox) {
+      genderBox.style.cssText =
+        'display:block !important;margin:12px 0 14px 0;padding:12px;border-radius:14px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.05);';
+      genderBox.innerHTML = addon73_buildGenderHtml();
+
+      genderBox.querySelectorAll('[data-addon73-gender]').forEach((gBtn) => {
+        gBtn.onclick = function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          addon73_gender = gBtn.getAttribute('data-addon73-gender') === 'female' ? 'female' : 'male';
+          localStorage.setItem(ADDON73_GENDER_KEY, addon73_gender);
+          addon73_syncRegisterFields(true);
+        };
+      });
+    }
+  }
+
+  /* 3. ดักตอนกดแท็บ เข้าสู่ระบบ / สมัครสมาชิก (ทำงานหลังส่วนที่ 72 เสร็จ 10ms เพื่อไม่ให้โดนทับ) */
+  document.addEventListener(
+    'click',
+    function (e) {
+      const btn = e.target && e.target.closest ? e.target.closest('#authView button') : null;
+      if (!btn || btn.hasAttribute('data-addon73-gender') || btn.hasAttribute('data-addon72-gender')) return;
+
+      const label = (btn.textContent || '').trim();
+      const authView = document.getElementById('authView');
+      const allBtns = authView ? Array.from(authView.querySelectorAll('button')) : [];
+      const submitBtn =
+        document.getElementById('authSubmitBtn') ||
+        (authView && authView.querySelector('button[type="submit"]')) ||
+        allBtns[allBtns.length - 1];
+
+      if (btn === submitBtn) return;
+
+      if (label.includes('สมัครสมาชิก') || label.toLowerCase().includes('register')) {
+        setTimeout(() => addon73_syncRegisterFields(true), 10);
+      } else if (label.includes('เข้าสู่ระบบ') || label.toLowerCase().includes('login')) {
+        setTimeout(() => addon73_syncRegisterFields(false), 10);
+      }
+    },
+    true
+  );
+
+  /* 4. บันทึกเพศและรูปตัวละครทันทีเมื่อกดปุ่มสมัครสมาชิก */
+  const addon73_prevHandleAuth = window.handleAuth;
+  window.handleAuth = async function () {
+    const res =
+      typeof addon73_prevHandleAuth === 'function'
+        ? await addon73_prevHandleAuth.apply(this, arguments)
+        : undefined;
+
+    try {
+      const genderBox = document.getElementById('addon73_gender_box');
+      const wasRegister = genderBox && genderBox.style.display !== 'none';
+      const u = typeof currentUser !== 'undefined' ? currentUser : window.currentUser;
+      if (u && wasRegister) {
+        u.gender = addon73_gender;
+        u.rpgSprite = addon73_gender === 'female' ? ADDON73_FEMALE_URL : ADDON73_MALE_URL;
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      }
+    } catch (err) {}
+    return res;
+  };
+})();
