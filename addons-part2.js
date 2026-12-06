@@ -11618,3 +11618,651 @@
     addon68_obs.observe(document.body, { childList: true, subtree: true, characterData: true });
   }
 })();
+/* === 69. FIX BIO MODAL FREEZE, INFINITE OBSERVER LOOP & CLICK-BLOCKING OVERLAY === */
+(function initAddon69() {
+  const ADDON69_MODAL_ID = 'bioProfileModal';
+  const ADDON69_STYLE_ID = 'addon69_bio_modal_styles';
+  const ADDON69_OTHER_MODALS = [
+    'addon44BioWorkModal',
+    'addon66ForumModal',
+    'editClassModal',
+    'timetableGridModal',
+    'pvpBattleModal',
+    'addon51FriendChatModal',
+    'addon57AdminModal',
+    'addon62_user_manager_modal',
+    'addon68BoardModal'
+  ];
+
+  let _isOpeningBio69 = false;
+  let _bio69PendingAvatar = null;
+  let _bio69SafetyTimer = null;
+
+  /* --- 1. Helper ภาษา, HTML Escape และดึงข้อมูลผู้ใช้ --- */
+  function addon69_isEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+        return String(currentUser.settings.lang).toLowerCase() === 'en';
+      }
+    } catch (e) {}
+    if (window.currentUser?.settings?.lang) {
+      return String(window.currentUser.settings.lang).toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  function addon69_esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function addon69_getUser() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) return currentUser;
+    } catch (e) {}
+    return window.currentUser || null;
+  }
+
+  function addon69_getRankTitle(lv, en) {
+    if (typeof window.lfExp30GetRank === 'function') {
+      try {
+        const r = window.lfExp30GetRank(lv);
+        const title = typeof r === 'string' ? r : (r?.title || r?.name);
+        if (title) return title;
+      } catch (e) {}
+    }
+    if (lv >= 30) return en ? 'Grandmaster of Time' : 'ปรมาจารย์แห่งกาลเวลา';
+    if (lv >= 20) return en ? 'Archmage of Focus' : 'จอมเวทผู้พิชิตเป้าหมาย';
+    if (lv >= 15) return en ? 'Discipline Paladin' : 'อัศวินผู้พิทักษ์วินัย';
+    if (lv >= 10) return en ? 'Vanguard Warrior' : 'นักรบผู้มุ่งมั่น';
+    if (lv >= 5) return en ? 'Apprentice Explorer' : 'นักผจญภัยฝึกหัด';
+    return en ? 'Novice Traveler' : 'ผู้เริ่มต้นการเดินทาง';
+  }
+
+  /* --- 2. ปลดล็อกหน้าจอค้าง & ซ่อน Modal อื่นหรือเลเยอร์ล่องหน --- */
+  function addon69_hideOtherModals() {
+    ADDON69_OTHER_MODALS.forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.style.setProperty('display', 'none', 'important');
+      }
+    });
+
+    // คืนค่า pointer-events และ overflow เผื่อมี Modal เก่าล็อกหน้าจอไว้
+    if (document.body) {
+      document.body.style.pointerEvents = 'auto';
+      document.body.style.overflow = '';
+    }
+    if (document.documentElement) {
+      document.documentElement.style.pointerEvents = 'auto';
+      document.documentElement.style.overflow = '';
+    }
+  }
+
+  function addon69_cleanOrphanOverlays() {
+    const allEls = document.querySelectorAll('body > div, body > section, body > aside');
+    for (let i = 0; i < allEls.length; i++) {
+      const el = allEls[i];
+      if (!el || el.id === ADDON69_MODAL_ID || el.id === 'addon51IgBottomBar') continue;
+
+      const cs = window.getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      if (cs.position !== 'fixed') continue;
+
+      const rect = el.getBoundingClientRect();
+      const coversScreen =
+        rect.width >= window.innerWidth * 0.85 &&
+        rect.height >= window.innerHeight * 0.85;
+      const isZeroSize = rect.width === 0 || rect.height === 0;
+      const hasNoVisibleContent =
+        el.children.length === 0 && (el.textContent || '').trim().length === 0;
+
+      // หากเป็นเลเยอร์ fixed เต็มจอที่ว่างเปล่า หรือขนาด 0x0 หรือโปร่งใสสนิทแต่ดักคลิก -> ซ่อนทันที
+      if (
+        (coversScreen && hasNoVisibleContent) ||
+        (isZeroSize && cs.pointerEvents !== 'none') ||
+        (coversScreen && Number(cs.opacity) === 0 && cs.pointerEvents !== 'none')
+      ) {
+        el.style.setProperty('display', 'none', 'important');
+        el.style.setProperty('pointer-events', 'none', 'important');
+      }
+    }
+  }
+
+  /* --- 3. ครอบ MutationObserver ไม่ให้ทำงานซ้ำซ้อนบน #bioProfileModal --- */
+  function addon69_markIgnoreObserverTree(root) {
+    if (!root || root.nodeType !== 1) return;
+    root.setAttribute('data-ignore-observer', 'true');
+    const children = root.querySelectorAll('*');
+    for (let i = 0; i < children.length; i++) {
+      children[i].setAttribute('data-ignore-observer', 'true');
+    }
+  }
+
+  function addon69_installObserverGuard() {
+    if (window._addon69ObserverPatched || typeof window.MutationObserver !== 'function') return;
+    window._addon69ObserverPatched = true;
+
+    const NativeMO = window.MutationObserver;
+    window.MutationObserver = function(callback) {
+      const wrappedCallback = function(mutations, observer) {
+        // กรองเฉพาะ Mutation ที่ไม่ได้เกิดภายใน #bioProfileModal หรือโหนดที่มี data-ignore-observer="true"
+        const filtered = [];
+        for (let i = 0; i < mutations.length; i++) {
+          const m = mutations[i];
+          const t = m.target;
+          if (t && t.nodeType === 1) {
+            if (
+              t.id === ADDON69_MODAL_ID ||
+              t.getAttribute('data-ignore-observer') === 'true' ||
+              t.closest(`#${ADDON69_MODAL_ID}, [data-ignore-observer="true"]`)
+            ) {
+              continue;
+            }
+          }
+          filtered.push(m);
+        }
+        if (filtered.length > 0) {
+          return callback.call(this, filtered, observer);
+        }
+      };
+      return new NativeMO(wrappedCallback);
+    };
+    window.MutationObserver.prototype = NativeMO.prototype;
+  }
+
+  /* --- 4. CSS เฉพาะของ #bioProfileModal (z-index: 10080, Safe Area iOS/Android) --- */
+  function addon69_injectStyles() {
+    if (document.getElementById(ADDON69_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = ADDON69_STYLE_ID;
+    style.textContent = `
+      #${ADDON69_MODAL_ID} {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100dvh;
+        z-index: 10080 !important;
+        background: rgba(2, 6, 23, 0.84);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: max(14px, env(safe-area-inset-top, 0px)) 14px max(14px, env(safe-area-inset-bottom, 0px)) 14px;
+        box-sizing: border-box;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+      }
+      .addon69_bio_card {
+        width: 100%;
+        max-width: 440px;
+        max-height: calc(100dvh - 28px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        background: #0f172a;
+        border: 1.5px solid rgba(56, 189, 248, 0.42);
+        border-radius: 20px;
+        padding: 16px;
+        color: #f8fafc;
+        box-shadow: 0 20px 48px rgba(0, 0, 0, 0.78);
+        position: relative;
+        box-sizing: border-box;
+      }
+      .addon69_bio_header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding-bottom: 10px;
+        margin-bottom: 12px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+      }
+      .addon69_bio_title {
+        font-size: 16px;
+        font-weight: 800;
+        color: #38bdf8;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .addon69_close_btn {
+        min-width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: #1e293b;
+        color: #f8fafc;
+        font-size: 15px;
+        font-weight: 800;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .addon69_close_btn:active {
+        transform: scale(0.94);
+      }
+      .addon69_lock_banner {
+        background: rgba(220, 38, 38, 0.2);
+        border: 1px solid #ef4444;
+        color: #fecaca;
+        border-radius: 12px;
+        padding: 10px 12px;
+        font-size: 12.5px;
+        font-weight: 700;
+        margin-bottom: 12px;
+        line-height: 1.45;
+      }
+      .addon69_avatar_section {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        background: rgba(30, 41, 59, 0.65);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 14px;
+        padding: 12px;
+        margin-bottom: 12px;
+      }
+      .addon69_avatar_preview {
+        width: 68px;
+        height: 68px;
+        border-radius: 50%;
+        overflow: hidden;
+        border: 2px solid #38bdf8;
+        background: #1e293b;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        font-size: 24px;
+        font-weight: 800;
+        color: #7dd3fc;
+      }
+      .addon69_avatar_preview img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+      .addon69_stats_grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      .addon69_stat_box {
+        background: rgba(30, 41, 59, 0.72);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 12px;
+        padding: 8px 6px;
+        text-align: center;
+      }
+      .addon69_stat_label {
+        font-size: 10px;
+        color: #94a3b8;
+        font-weight: 700;
+      }
+      .addon69_stat_val {
+        font-size: 13px;
+        font-weight: 800;
+        color: #f8fafc;
+        margin-top: 2px;
+      }
+      .addon69_field_group {
+        margin-bottom: 10px;
+      }
+      .addon69_label {
+        display: block;
+        font-size: 12px;
+        font-weight: 700;
+        color: #cbd5e1;
+        margin-bottom: 5px;
+      }
+      .addon69_input, .addon69_textarea {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px 12px;
+        border-radius: 11px;
+        border: 1px solid rgba(148, 163, 184, 0.32);
+        background: #020617;
+        color: #f8fafc;
+        font-size: 16px !important;
+        outline: none;
+        font-family: inherit;
+      }
+      .addon69_input:focus, .addon69_textarea:focus {
+        border-color: #38bdf8;
+      }
+      .addon69_input:disabled, .addon69_textarea:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+        background: rgba(15, 23, 42, 0.6);
+      }
+      .addon69_btn_secondary {
+        padding: 8px 12px;
+        border-radius: 10px;
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        background: rgba(14, 165, 233, 0.18);
+        color: #7dd3fc;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+      }
+      .addon69_btn_secondary:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      .addon69_save_btn {
+        width: 100%;
+        min-height: 46px;
+        margin-top: 6px;
+        border: none;
+        border-radius: 13px;
+        background: linear-gradient(135deg, #0284c7, #2563eb);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 800;
+        cursor: pointer;
+        box-shadow: 0 6px 18px rgba(37, 99, 235, 0.4);
+      }
+      .addon69_save_btn:disabled {
+        background: #334155;
+        color: #94a3b8;
+        box-shadow: none;
+        cursor: not-allowed;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- 5. บีบอัดรูปโปรไฟล์แบบประหยัด RAM (Max 240x240 JPEG 0.78) --- */
+  function addon69_compressAvatarFile(file) {
+    return new Promise((resolve) => {
+      if (!file) return resolve(null);
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxSide = 240;
+          const ratio = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+          const w = Math.max(1, Math.round(img.width * ratio));
+          const h = Math.max(1, Math.round(img.height * ratio));
+
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+          canvas.width = 0;
+          canvas.height = 0;
+          resolve(dataUrl);
+        };
+        img.onerror = () => resolve(null);
+        img.src = reader.result;
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /* --- 6. ปิดหน้าต่างไบโออย่างสะอาด --- */
+  window.closeBioModal69 = function() {
+    const modal = document.getElementById(ADDON69_MODAL_ID);
+    if (modal) {
+      modal.style.setProperty('display', 'none', 'important');
+    }
+    _bio69PendingAvatar = null;
+  };
+
+  /* --- 7. Clean Rebuild ของ window.openBioModal (ตัดวงจร Wrapper เก่า 100%) --- */
+  window.openBioModal = function() {
+    if (_isOpeningBio69) return;
+    _isOpeningBio69 = true;
+    setTimeout(() => {
+      _isOpeningBio69 = false;
+    }, 300);
+
+    const u = addon69_getUser();
+    if (!u) return;
+
+    addon69_injectStyles();
+    addon69_hideOtherModals();
+    addon69_cleanOrphanOverlays();
+
+    const en = addon69_isEn();
+    const pts = Number(u.points) || 0;
+    const isLocked = pts <= 0;
+    const lv = Math.max(1, Number(u.level) || 1);
+    const maxHp = Number(u.maxHp) || (100 + (lv - 1) * 20);
+    const actualHp = Number(u.actualHp ?? u.hp ?? maxHp);
+    const hpPct = Number(u.hp ?? 100);
+    const rankTitle = addon69_getRankTitle(lv, en);
+
+    const bioObj = u.bioData && typeof u.bioData === 'object' ? u.bioData : {};
+    const displayName = u.displayName || u.name || u.username || u.id || '';
+    const facultyVal = bioObj.faculty || u.faculty || '';
+    const goalVal = bioObj.goal || u.termGoal || '';
+    const mottoVal = bioObj.motto || (typeof u.bio === 'string' ? u.bio : '') || u.memo || '';
+    const currentAvatar = _bio69PendingAvatar || u.avatar || u.photo || '';
+    const initialChar = addon69_esc(String(displayName || '?').charAt(0).toUpperCase());
+
+    let modal = document.getElementById(ADDON69_MODAL_ID);
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = ADDON69_MODAL_ID;
+      document.body.appendChild(modal);
+    }
+
+    // ผูก Event ปิดเมื่อแตะพื้นหลังสีดำ (Backdrop)
+    modal.onclick = function(e) {
+      if (e.target === modal) {
+        window.closeBioModal69();
+      }
+    };
+
+    const disabledAttr = isLocked ? 'disabled' : '';
+
+    const avatarInnerHtml = currentAvatar
+      ? `<img src="${addon69_esc(currentAvatar)}" alt="Avatar" />`
+      : `<span>${initialChar}</span>`;
+
+    const lockBannerHtml = isLocked
+      ? `<div class="addon69_lock_banner" data-ignore-observer="true">
+          ${en
+            ? `⚠️ Bio editing is locked because your points are ${pts} pts (must be > 0 pts). Complete tasks to earn points first!`
+            : `⚠️ ล็อกการแก้ไขข้อมูลไบโอ เนื่องจากแต้มสะสมของคุณอยู่ที่ ${pts} แต้ม (ต้องมีมากกว่า 0 แต้มจึงจะแก้ไขได้)`}
+        </div>`
+      : '';
+
+    modal.innerHTML = `
+      <div class="addon69_bio_card" data-ignore-observer="true">
+        <div class="addon69_bio_header" data-ignore-observer="true">
+          <div class="addon69_bio_title" data-ignore-observer="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" data-ignore-observer="true">
+              <circle cx="12" cy="8" r="4"></circle>
+              <path d="M4 20c1.8-4 14.2-4 16 0"></path>
+            </svg>
+            <span data-ignore-observer="true">${en ? 'Profile & Bio' : 'ข้อมูลโปรไฟล์ & ไบโอ'}</span>
+          </div>
+          <button type="button" id="addon69_close_bio_btn" class="addon69_close_btn" aria-label="Close" data-ignore-observer="true">✕</button>
+        </div>
+
+        ${lockBannerHtml}
+
+        <!-- รูปโปรไฟล์ + เปลี่ยนรูป -->
+        <div class="addon69_avatar_section" data-ignore-observer="true">
+          <div class="addon69_avatar_preview" id="addon69_avatar_box" data-ignore-observer="true">${avatarInnerHtml}</div>
+          <div style="flex:1;min-width:0;" data-ignore-observer="true">
+            <div style="font-size:15px;font-weight:800;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" data-ignore-observer="true">
+              ${addon69_esc(displayName)}
+            </div>
+            <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;" data-ignore-observer="true">
+              ID: ${addon69_esc(u.id || '')} • Lv.${lv} (${addon69_esc(rankTitle)})
+            </div>
+            <input type="file" id="addon69_avatar_file_input" accept="image/*" style="display:none;" ${disabledAttr} data-ignore-observer="true" />
+            <button type="button" id="addon69_pick_avatar_btn" class="addon69_btn_secondary" ${disabledAttr} data-ignore-observer="true">
+              ${en ? 'Change Profile Photo' : 'เปลี่ยนรูปโปรไฟล์'}
+            </button>
+          </div>
+        </div>
+
+        <!-- สถานะแต้ม, HP, เลเวล -->
+        <div class="addon69_stats_grid" data-ignore-observer="true">
+          <div class="addon69_stat_box" data-ignore-observer="true">
+            <div class="addon69_stat_label" data-ignore-observer="true">${en ? 'POINTS' : 'แต้มสะสม'}</div>
+            <div class="addon69_stat_val" style="color:${pts <= 0 ? '#f87171' : '#38bdf8'};" data-ignore-observer="true">${pts} pts</div>
+          </div>
+          <div class="addon69_stat_box" data-ignore-observer="true">
+            <div class="addon69_stat_label" data-ignore-observer="true">HP</div>
+            <div class="addon69_stat_val" style="color:${hpPct <= 25 ? '#f87171' : '#34d399'};" data-ignore-observer="true">${hpPct}% (${actualHp}/${maxHp})</div>
+          </div>
+          <div class="addon69_stat_box" data-ignore-observer="true">
+            <div class="addon69_stat_label" data-ignore-observer="true">${en ? 'LEVEL' : 'ระดับเลเวล'}</div>
+            <div class="addon69_stat_val" style="color:#fbbf24;" data-ignore-observer="true">Lv.${lv}</div>
+          </div>
+        </div>
+
+        <!-- ช่องแก้ไขข้อมูล -->
+        <div class="addon69_field_group" data-ignore-observer="true">
+          <label class="addon69_label" for="addon69_bio_name" data-ignore-observer="true">
+            ${en ? 'Display Name' : 'ชื่อที่แสดงในระบบ'}
+          </label>
+          <input id="addon69_bio_name" class="addon69_input" type="text" value="${addon69_esc(displayName)}" ${disabledAttr} data-ignore-observer="true" />
+        </div>
+
+        <div class="addon69_field_group" data-ignore-observer="true">
+          <label class="addon69_label" for="addon69_bio_faculty" data-ignore-observer="true">
+            ${en ? 'Faculty / Major' : 'คณะ / สาขาวิชา'}
+          </label>
+          <input id="addon69_bio_faculty" class="addon69_input" type="text"
+            placeholder="${en ? 'e.g. Faculty of Accountancy, Major in Accounting' : 'เช่น คณะการบัญชีและการจัดการ สาขาการบัญชี'}"
+            value="${addon69_esc(facultyVal)}" ${disabledAttr} data-ignore-observer="true" />
+        </div>
+
+        <div class="addon69_field_group" data-ignore-observer="true">
+          <label class="addon69_label" for="addon69_bio_goal" data-ignore-observer="true">
+            ${en ? 'This Semester Goal' : 'เป้าหมายเทอมนี้'}
+          </label>
+          <input id="addon69_bio_goal" class="addon69_input" type="text"
+            placeholder="${en ? 'e.g. GPA 3.75+, Pass all audits' : 'เช่น เกรดเฉลี่ย 3.75+, อ่านหนังสือครบทุกบท'}"
+            value="${addon69_esc(goalVal)}" ${disabledAttr} data-ignore-observer="true" />
+        </div>
+
+        <div class="addon69_field_group" data-ignore-observer="true">
+          <label class="addon69_label" for="addon69_bio_motto" data-ignore-observer="true">
+            ${en ? 'Personal Motto / Bio' : 'คติเตือนใจ / ข้อความแนะนำตัว'}
+          </label>
+          <textarea id="addon69_bio_motto" class="addon69_textarea" rows="3"
+            placeholder="${en ? 'Write your discipline motto...' : 'เขียนคติเตือนใจหรือเป้าหมายชีวิตของคุณ...'}"
+            ${disabledAttr} data-ignore-observer="true">${addon69_esc(mottoVal)}</textarea>
+        </div>
+
+        <button type="button" id="addon69_save_bio_btn" class="addon69_save_btn" ${disabledAttr} data-ignore-observer="true">
+          ${isLocked
+            ? (en ? 'Locked (Points <= 0)' : 'ล็อกการบันทึก (แต้มต้องมากกว่า 0)')
+            : (en ? 'Save Bio Profile' : 'บันทึกข้อมูลไบโอ')}
+        </button>
+      </div>
+    `;
+
+    addon69_markIgnoreObserverTree(modal);
+    modal.style.setProperty('display', 'flex', 'important');
+
+    // ผูก Event ปุ่มปิด
+    document.getElementById('addon69_close_bio_btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      window.closeBioModal69();
+    });
+
+    // ผูก Event เลือกรูปโปรไฟล์
+    const fileInput = document.getElementById('addon69_avatar_file_input');
+    document.getElementById('addon69_pick_avatar_btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!isLocked && fileInput) fileInput.click();
+    });
+
+    fileInput?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const compressed = await addon69_compressAvatarFile(file);
+      if (compressed) {
+        _bio69PendingAvatar = compressed;
+        const box = document.getElementById('addon69_avatar_box');
+        if (box) {
+          box.innerHTML = `<img src="${addon69_esc(compressed)}" alt="Avatar" data-ignore-observer="true" />`;
+        }
+      }
+    });
+
+    // ผูก Event บันทึกข้อมูลไบโอ
+    document.getElementById('addon69_save_bio_btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (isLocked) return;
+
+      const nextName = String(document.getElementById('addon69_bio_name')?.value || '').trim();
+      const nextFaculty = String(document.getElementById('addon69_bio_faculty')?.value || '').trim();
+      const nextGoal = String(document.getElementById('addon69_bio_goal')?.value || '').trim();
+      const nextMotto = String(document.getElementById('addon69_bio_motto')?.value || '').trim();
+
+      if (nextName) {
+        u.name = nextName;
+        u.displayName = nextName;
+      }
+      u.faculty = nextFaculty;
+      u.termGoal = nextGoal;
+      u.bio = nextMotto;
+      u.bioData = {
+        faculty: nextFaculty,
+        goal: nextGoal,
+        motto: nextMotto,
+        updatedAt: Date.now()
+      };
+
+      if (_bio69PendingAvatar) {
+        u.avatar = _bio69PendingAvatar;
+        u.photo = _bio69PendingAvatar;
+      }
+
+      if (typeof saveCurrentUser === 'function') saveCurrentUser();
+      else if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+
+      if (typeof renderAll === 'function') renderAll();
+      else if (typeof window.renderAll === 'function') window.renderAll();
+
+      window.closeBioModal69();
+
+      const msg = en ? 'Bio profile saved successfully!' : 'บันทึกข้อมูลไบโอเรียบร้อยแล้ว!';
+      if (typeof window.showIosInAppBanner === 'function') {
+        window.showIosInAppBanner(msg, 'success');
+      } else if (typeof window.showToast === 'function') {
+        window.showToast(msg, 'success');
+      }
+    });
+  };
+
+  /* --- 8. เริ่มระบบป้องกันค้าง & Safety Check ทุก 2 วินาที --- */
+  function addon69_boot() {
+    addon69_installObserverGuard();
+    addon69_cleanOrphanOverlays();
+
+    if (_bio69SafetyTimer) clearInterval(_bio69SafetyTimer);
+    _bio69SafetyTimer = setInterval(() => {
+      addon69_cleanOrphanOverlays();
+    }, 2000);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon69_boot);
+  } else {
+    addon69_boot();
+  }
+})();
