@@ -14530,3 +14530,300 @@
     addon77_syncCompanionUI();
   }, 80);
 })();
+/* === 78. STOP DUAL-TIMER CONFLICT, LOCK COMPANION POSITION & ZERO-FLICKER === */
+(function initAddon78() {
+  const ADDON78_STYLE_ID = 'addon78_zero_flicker_styles';
+  const ADDON78_SPRITE_ID = 'addon78_final_sprite';
+  const ADDON78_MALE_URL = 'https://i.ibb.co/LXJQcF1y/file-00000000aaec8211ae6d59fbafaaaba4.png';
+  const ADDON78_FEMALE_URL = 'https://i.ibb.co/Z63jWtJy/1000012894.png';
+
+  let addon78_timerId = null;
+  let addon78_lastGender = null;
+
+  /* --- 1. ยกเลิก Timer เก่าที่รันซ้ำซ้อนจากส่วนที่ 76 และ 77 ทันที --- */
+  function addon78_clearConflictingTimers() {
+    if (window._addon76Interval) {
+      clearInterval(window._addon76Interval);
+      window._addon76Interval = null;
+    }
+    if (window._addon77Interval) {
+      clearInterval(window._addon77Interval);
+      window._addon77Interval = null;
+    }
+    if (window.addon76_timer) {
+      clearInterval(window.addon76_timer);
+      window.addon76_timer = null;
+    }
+    if (window.addon77_timer) {
+      clearInterval(window.addon77_timer);
+      window.addon77_timer = null;
+    }
+
+    // ล้าง interval IDs ล่าสุดที่อาจถูกสร้างจากส่วนที่ 76-77 แบบไม่เก็บตัวแปร Global
+    const addon78_probeId = setInterval(function () {}, 999999);
+    clearInterval(addon78_probeId);
+    for (let addon78_i = Math.max(1, addon78_probeId - 12); addon78_i < addon78_probeId; addon78_i++) {
+      if (addon78_i !== addon78_timerId) {
+        clearInterval(addon78_i);
+      }
+    }
+  }
+
+  /* --- 2. ตรวจสอบเพศปัจจุบันของผู้ใช้ --- */
+  function addon78_getCurrentGender() {
+    try {
+      const addon78_select = document.getElementById('addon69_settings_gender_select');
+      if (addon78_select && addon78_select.value) {
+        return String(addon78_select.value).trim().toLowerCase() === 'female' ? 'female' : 'male';
+      }
+    } catch (e) {}
+
+    try {
+      const addon78_user =
+        (typeof currentUser !== 'undefined' && currentUser) || window.currentUser || null;
+      if (addon78_user) {
+        const addon78_raw =
+          addon78_user.gender ||
+          addon78_user.sex ||
+          (addon78_user.bioData && addon78_user.bioData.gender) ||
+          (addon78_user.settings && addon78_user.settings.gender) ||
+          '';
+        if (String(addon78_raw).trim().toLowerCase() === 'female') return 'female';
+        if (String(addon78_raw).trim().toLowerCase() === 'male') return 'male';
+      }
+    } catch (e) {}
+
+    try {
+      const addon78_ls = localStorage.getItem('addon69_companion_gender');
+      if (addon78_ls && String(addon78_ls).trim().toLowerCase() === 'female') return 'female';
+    } catch (e) {}
+
+    return 'male';
+  }
+
+  /* --- 3. ฉีด CSS บังคับขนาดเวที รูปภาพเดียว 100% ไม่กระพริบ และล็อกความสูงกล่องคำพูด --- */
+  function addon78_injectStyles() {
+    if (document.getElementById(ADDON78_STYLE_ID)) return;
+    const addon78_style = document.createElement('style');
+    addon78_style.id = ADDON78_STYLE_ID;
+    addon78_style.textContent = `
+      /* ล็อกเวทีตัวละครไม่ให้ขยับหรือยืดหด */
+      #addonRpgCompanionBox .rpg-sprite-stage {
+        width: 104px !important;
+        min-width: 104px !important;
+        max-width: 104px !important;
+        height: 126px !important;
+        min-height: 126px !important;
+        max-height: 126px !important;
+        flex: 0 0 104px !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        background: #0B111E !important;
+        border-radius: 14px !important;
+        border: 1px solid rgba(255,255,255,0.12) !important;
+        overflow: hidden !important;
+        margin: 0 !important;
+        padding: 4px !important;
+        box-sizing: border-box !important;
+      }
+
+      /* ซ่อนรูปภาพตัวอื่นๆ ทั้งหมดจากส่วนที่ 76/77/เดิม เพื่อหยุดการซ้อนทับและกระพริบ 100% */
+      #addonRpgCompanionBox .rpg-sprite-stage img:not(#${ADDON78_SPRITE_ID}),
+      #addon76_clean_sprite_img {
+        display: none !important;
+        opacity: 0 !important;
+        visibility: hidden !important;
+        width: 0 !important;
+        height: 0 !important;
+        position: absolute !important;
+        pointer-events: none !important;
+      }
+
+      /* แสดงเฉพาะรูปภาพหลักตัวเดียวของส่วนที่ 78 (สีสด 100% ไม่ผ่าน Canvas) */
+      #${ADDON78_SPRITE_ID} {
+        width: 96px !important;
+        height: 116px !important;
+        max-width: 96px !important;
+        max-height: 116px !important;
+        object-fit: contain !important;
+        object-position: center center !important;
+        image-rendering: pixelated !important;
+        filter: none !important;
+        opacity: 1 !important;
+        visibility: visible !important;
+        animation: none !important;
+        transition: none !important;
+        transform: none !important;
+        display: block !important;
+        margin: auto !important;
+        position: static !important;
+      }
+
+      /* ล็อกความสูงขั้นต่ำของกล่องคำพูดตัวละครด้านล่างไม่ให้กระโดดขึ้น-ลงเวลาเปลี่ยนประโยค */
+      #addonRpgCompanionBox .rpg-quote-box,
+      #addonRpgCompanionBox .rpg-companion-quote,
+      #addonRpgCompanionBox [id*="Quote"],
+      #addonRpgCompanionBox [class*="quote"] {
+        min-height: 44px !important;
+        display: flex !important;
+        align-items: center !important;
+        box-sizing: border-box !important;
+      }
+
+      /* ซ่อนกล่องตัวละครเมื่อไม่อยู่ในแท็บ Dashboard/Today */
+      #addonRpgCompanionBox.addon78_hidden_tab {
+        display: none !important;
+      }
+    `;
+    document.head.appendChild(addon78_style);
+  }
+
+  /* --- 4. ตรวจสอบว่าแท็บ Dashboard (#sec-dashboard หรือ #sec-today) เปิดอยู่หรือไม่ --- */
+  function addon78_isDashboardTabActive() {
+    const addon78_dash =
+      document.getElementById('sec-dashboard') || document.getElementById('sec-today');
+    if (!addon78_dash) return true;
+
+    const addon78_inlineDisplay = addon78_dash.style.display;
+    if (addon78_inlineDisplay === 'none') return false;
+    if (addon78_dash.classList.contains('hidden')) return false;
+
+    const addon78_computed = window.getComputedStyle(addon78_dash).display;
+    return addon78_computed !== 'none';
+  }
+
+  /* --- 5. ล็อกตำแหน่งกล่องตัวละครให้อยู่ใต้กล่องโปรไฟล์หลัก (#profHpFill) เสมอ --- */
+  function addon78_lockCompanionPositionAndVisibility() {
+    const addon78_box = document.getElementById('addonRpgCompanionBox');
+    if (!addon78_box) return;
+
+    const addon78_isDash = addon78_isDashboardTabActive();
+    if (!addon78_isDash) {
+      addon78_box.classList.add('addon78_hidden_tab');
+      addon78_box.style.setProperty('display', 'none', 'important');
+      return;
+    }
+
+    addon78_box.classList.remove('addon78_hidden_tab');
+    addon78_box.style.removeProperty('display');
+
+    const addon78_profHp = document.getElementById('profHpFill');
+    const addon78_profileCard = addon78_profHp
+      ? addon78_profHp.closest('.card') || addon78_profHp.parentElement
+      : null;
+
+    if (addon78_profileCard && addon78_profileCard.parentNode) {
+      if (addon78_profileCard.nextElementSibling !== addon78_box) {
+        addon78_profileCard.insertAdjacentElement('afterend', addon78_box);
+      }
+    }
+  }
+
+  /* --- 6. อัปเดต #addon78_final_sprite เฉพาะเมื่อค่า src ไม่ตรงกับเพศปัจจุบัน --- */
+  function addon78_syncSpriteImage(forceGender) {
+    const addon78_box = document.getElementById('addonRpgCompanionBox');
+    if (!addon78_box) return;
+
+    const addon78_stage = addon78_box.querySelector('.rpg-sprite-stage');
+    if (!addon78_stage) return;
+
+    const addon78_gender = forceGender || addon78_getCurrentGender();
+    const addon78_targetUrl =
+      addon78_gender === 'female' ? ADDON78_FEMALE_URL : ADDON78_MALE_URL;
+
+    let addon78_img = document.getElementById(ADDON78_SPRITE_ID);
+    if (!addon78_img) {
+      addon78_img = document.createElement('img');
+      addon78_img.id = ADDON78_SPRITE_ID;
+      addon78_img.alt = 'Companion Character';
+      addon78_img.decoding = 'async';
+      addon78_stage.appendChild(addon78_img);
+    } else if (addon78_img.parentNode !== addon78_stage) {
+      addon78_stage.appendChild(addon78_img);
+    }
+
+    // เขียนทับ src เฉพาะเมื่อไม่ตรงกับเพศปัจจุบันเท่านั้น เพื่อหยุดการกระพริบ 100%
+    if (addon78_img.getAttribute('src') !== addon78_targetUrl) {
+      addon78_img.setAttribute('src', addon78_targetUrl);
+    }
+    addon78_lastGender = addon78_gender;
+
+    // ล็อกความสูงขั้นต่ำให้กล่องคำพูดด้านล่าง (กรณีไม่มีคลาสตรงตาม Selector)
+    const addon78_lastChild = addon78_box.lastElementChild;
+    if (
+      addon78_lastChild &&
+      !addon78_lastChild.contains(addon78_stage) &&
+      addon78_lastChild.style.minHeight !== '44px'
+    ) {
+      addon78_lastChild.style.minHeight = '44px';
+    }
+  }
+
+  /* --- 7. เชื่อมต่อกับการเปลี่ยนเพศในหน้า Settings (#addon69_settings_gender_select) --- */
+  function addon78_bindGenderSelectListener() {
+    const addon78_select = document.getElementById('addon69_settings_gender_select');
+    if (!addon78_select || addon78_select.dataset.addon78Bound === '1') return;
+    addon78_select.dataset.addon78Bound = '1';
+
+    addon78_select.addEventListener('change', function () {
+      const addon78_newGender =
+        String(addon78_select.value || '').trim().toLowerCase() === 'female' ? 'female' : 'male';
+      addon78_syncSpriteImage(addon78_newGender);
+    });
+  }
+
+  /* --- 8. วงรอบควบคุมหลักเพียงตัวเดียวของส่วนที่ 78 --- */
+  function addon78_tick() {
+    addon78_injectStyles();
+    addon78_lockCompanionPositionAndVisibility();
+    addon78_syncSpriteImage();
+    addon78_bindGenderSelectListener();
+  }
+
+  function addon78_startSingleController() {
+    addon78_clearConflictingTimers();
+    addon78_tick();
+
+    if (addon78_timerId) clearInterval(addon78_timerId);
+    addon78_timerId = setInterval(addon78_tick, 450);
+  }
+
+  /* --- 9. Non-destructive Wrap สำหรับ window.bootApp และ window.renderRpgCompanionBox --- */
+  const addon78_prevBootApp = window.bootApp;
+  window.bootApp = function () {
+    const addon78_res =
+      typeof addon78_prevBootApp === 'function'
+        ? addon78_prevBootApp.apply(this, arguments)
+        : undefined;
+    setTimeout(addon78_startSingleController, 80);
+    return addon78_res;
+  };
+
+  const addon78_prevRenderRpgCompanionBox = window.renderRpgCompanionBox;
+  window.renderRpgCompanionBox = function () {
+    const addon78_res =
+      typeof addon78_prevRenderRpgCompanionBox === 'function'
+        ? addon78_prevRenderRpgCompanionBox.apply(this, arguments)
+        : undefined;
+    addon78_tick();
+    return addon78_res;
+  };
+
+  const addon78_prevShowSection = window.showSection;
+  window.showSection = function () {
+    const addon78_res =
+      typeof addon78_prevShowSection === 'function'
+        ? addon78_prevShowSection.apply(this, arguments)
+        : undefined;
+    setTimeout(addon78_lockCompanionPositionAndVisibility, 20);
+    return addon78_res;
+  };
+
+  // เริ่มทำงานทันทีเมื่อโหลดสคริปต์
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon78_startSingleController);
+  } else {
+    addon78_startSingleController();
+  }
+})();
