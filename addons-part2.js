@@ -11484,3 +11484,137 @@
     addon67_bootstrap();
   }
 })();
+/* === 68. TRANSPARENT ICON-ONLY BOTTOM BAR BUTTONS (NO DARK PILL BACKGROUND) === */
+(function initAddon68() {
+  const ADDON68_STYLE_ID = 'addon68_transparent_bottom_btns_style';
+  let addon68_guard = false;
+
+  function addon68_injectStyles() {
+    let style = document.getElementById(ADDON68_STYLE_ID);
+    if (!style) {
+      style = document.createElement('style');
+      style.id = ADDON68_STYLE_ID;
+      document.head.appendChild(style);
+    }
+    style.textContent = `
+      /* ลบพื้นหลังสีเข้มและขอบของทั้งปุ่มแชทและปุ่มกระทู้ในแถบด้านล่าง */
+      html body #addon51IgBottomBar #addon51NavChatBtn,
+      html body #addon51IgBottomBar #addon66NavForumBtn,
+      #addon51NavChatBtn,
+      #addon66NavForumBtn {
+        position: relative !important;
+        width: 56px !important;
+        min-width: 56px !important;
+        max-width: 56px !important;
+        height: 44px !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        gap: 0 !important;
+        background: transparent !important;
+        background-color: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+        border-radius: 12px !important;
+        color: #F3F0E8 !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        font-size: 0 !important;
+        line-height: 0 !important;
+        overflow: visible !important;
+        flex-shrink: 0 !important;
+      }
+
+      html body #addon51IgBottomBar #addon51NavChatBtn:active,
+      html body #addon51IgBottomBar #addon66NavForumBtn:active {
+        transform: scale(0.92) !important;
+        background: transparent !important;
+      }
+
+      /* ซ่อนข้อความทั้งหมดในปุ่มกระทู้ ยกเว้นจุดแจ้งเตือนสีแดง */
+      html body #addon51IgBottomBar #addon66NavForumBtn > span:not(#addon66ForumUnreadDot),
+      #addon66NavForumBtn > span:not(#addon66ForumUnreadDot) {
+        display: none !important;
+        width: 0 !important;
+        height: 0 !important;
+        opacity: 0 !important;
+        overflow: hidden !important;
+        position: absolute !important;
+        pointer-events: none !important;
+      }
+
+      /* ขนาดไอคอน SVG ทั้งสองปุ่มให้เท่ากันและอยู่กึ่งกลาง */
+      html body #addon51IgBottomBar #addon51NavChatBtn > svg,
+      html body #addon51IgBottomBar #addon66NavForumBtn > svg,
+      #addon51NavChatBtn > svg,
+      #addon66NavForumBtn > svg {
+        width: 22px !important;
+        height: 22px !important;
+        display: block !important;
+        margin: 0 !important;
+        flex-shrink: 0 !important;
+      }
+
+      /* คงจุดแจ้งเตือนสีแดงไว้มุมขวาบนของไอคอนกระทู้ */
+      html body #addon51IgBottomBar #addon66NavForumBtn > #addon66ForumUnreadDot,
+      #addon66NavForumBtn > #addon66ForumUnreadDot {
+        position: absolute !important;
+        top: 8px !important;
+        right: 12px !important;
+        width: 9px !important;
+        height: 9px !important;
+        border-radius: 50% !important;
+        background: #EF4444 !important;
+        border: 1.5px solid #17233B !important;
+        z-index: 3 !important;
+        pointer-events: none !important;
+      }
+    `;
+  }
+
+  function addon68_cleanButtons() {
+    if (addon68_guard) return;
+    addon68_guard = true;
+    try {
+      const forumBtn = document.getElementById('addon66NavForumBtn');
+      if (forumBtn) {
+        forumBtn.setAttribute('aria-label', 'Public Q&A Forum');
+        forumBtn.setAttribute('title', 'กระทู้ถาม-ตอบสาธารณะ');
+
+        Array.from(forumBtn.childNodes).forEach((node) => {
+          if (node.nodeType === Node.TEXT_NODE && node.textContent.trim() !== '') {
+            node.textContent = '';
+          }
+        });
+
+        forumBtn.querySelectorAll('span').forEach((sp) => {
+          if (sp.id !== 'addon66ForumUnreadDot') {
+            sp.style.setProperty('display', 'none', 'important');
+          }
+        });
+      }
+    } finally {
+      addon68_guard = false;
+    }
+  }
+
+  function addon68_run() {
+    addon68_injectStyles();
+    addon68_cleanButtons();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon68_run);
+  } else {
+    addon68_run();
+  }
+
+  const addon68_obs = new MutationObserver(() => {
+    if (addon68_guard) return;
+    addon68_run();
+  });
+
+  if (document.body) {
+    addon68_obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+  }
+})();
