@@ -9604,3 +9604,744 @@
     addon64_init();
   }
 })();
+/* === 65. LIFEFLOW – COZY FOCUS EDITION (NON-DESTRUCTIVE UI/UX REDESIGN) === */
+(function initCozyFocusRedesign() {
+  const COZY_STYLE_ID = 'cozy_focus_master_styles';
+  const COZY_FONT_ID = 'cozy_focus_google_fonts';
+  const COZY_MODE_KEY = 'lifeflow_cozy_theme_mode_v1'; // 'cozy-light' | 'cozy-dark' | 'legacy'
+  const COZY_CAT_FALLBACK_SVG =
+    'data:image/svg+xml;utf8,' +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">' +
+        '<rect width="120" height="120" rx="28" fill="#17233B"/>' +
+        '<path d="M28 52L24 24L48 38C55 36 65 36 72 38L96 24L92 52C96 60 96 72 90 80C82 90 38 90 30 80C24 72 24 60 28 52Z" fill="#FAF8F3"/>' +
+        '<circle cx="46" cy="60" r="11" stroke="#17233B" stroke-width="3.5" fill="#FFFFFF"/>' +
+        '<circle cx="74" cy="60" r="11" stroke="#17233B" stroke-width="3.5" fill="#FFFFFF"/>' +
+        '<line x1="57" y1="60" x2="63" y2="60" stroke="#17233B" stroke-width="3.5"/>' +
+        '<circle cx="46" cy="60" r="3.5" fill="#17233B"/>' +
+        '<circle cx="74" cy="60" r="3.5" fill="#17233B"/>' +
+        '<path d="M56 71L60 75L64 71" stroke="#D9828C" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>' +
+        '<path d="M32 92C44 86 56 88 60 94C64 88 76 86 88 92V104C76 98 64 100 60 105C56 100 44 98 32 104V92Z" fill="#F4C95D"/>' +
+      '</svg>'
+    );
+
+  const COZY_QUOTES = [
+    {
+      th: 'ก้าวเล็กๆ ที่สม่ำเสมอในวันนี้ คือก้าวกระโดดที่ยิ่งใหญ่ในวันสอบ',
+      en: 'Small consistent steps today build extraordinary results tomorrow.'
+    },
+    {
+      th: 'ไม่ต้องรีบแข่งกับใคร แค่โฟกัสกับภารกิจตรงหน้าในจังหวะของตัวเอง',
+      en: 'No need to rush—just focus on the task ahead at your own pace.'
+    },
+    {
+      th: 'พักสายตาสักนิด จิบน้ำสักหน่อย แล้วค่อยกลับมาลุยต่ออย่างสบายใจ',
+      en: 'Rest your eyes, sip some water, and return with calm focus.'
+    },
+    {
+      th: 'ความมีวินัยไม่ใช่การกดดันตัวเอง แต่คือการดูแลอนาคตของตัวเองอย่างอ่อนโยน',
+      en: 'Discipline is not harshness; it is gentle care for your future self.'
+    }
+  ];
+
+  let cozy_observerTimer = null;
+
+  /* --- 1. Helpers ตรวจสอบภาษา & สถานะวิกฤต --- */
+  function cozy_isEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+        return String(currentUser.settings.lang).toLowerCase() === 'en';
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function cozy_getUser() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) return currentUser;
+    } catch (e) {}
+    return window.currentUser || null;
+  }
+
+  function cozy_getThemeMode() {
+    const u = cozy_getUser();
+    const saved =
+      (u && u.settings && u.settings.cozyMode) ||
+      localStorage.getItem(COZY_MODE_KEY) ||
+      'cozy-light';
+    return saved;
+  }
+
+  function cozy_isCriticalState() {
+    const u = cozy_getUser();
+    if (!u) return false;
+    const pts = Number(u.points ?? 0);
+    const hp = Number(u.hp ?? 100);
+    return pts <= 0 || hp <= 0 || Boolean(u.isDead);
+  }
+
+  /* --- 2. โหลด Google Fonts (Prompt + Noto Sans Thai) แบบ Non-Blocking --- */
+  function cozy_injectFonts() {
+    if (document.getElementById(COZY_FONT_ID)) return;
+    const link = document.createElement('link');
+    link.id = COZY_FONT_ID;
+    link.rel = 'stylesheet';
+    link.media = 'print';
+    link.onload = function () {
+      this.media = 'all';
+    };
+    link.href =
+      'https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&family=Prompt:wght@400;500;600;700&display=swap';
+    document.head.appendChild(link);
+  }
+
+  /* --- 3. ฉีด Master CSS Variables & Cozy Focus Design System --- */
+  function cozy_injectMasterStyles() {
+    if (document.getElementById(COZY_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = COZY_STYLE_ID;
+    style.textContent = `
+      /* ================= COZY FOCUS LIGHT MODE (DEFAULT) ================= */
+      html[data-cozy-mode="cozy-light"] {
+        --cozy-navy: #17233B;
+        --cozy-navy-2: #263B55;
+        --bg: #F4F0E7;
+        --surface: #FAF8F3;
+        --card: #FFFFFF;
+        --card-2: #FAF8F3;
+        --accent: #F4C95D;
+        --accent-hover: #E5B846;
+        --accent-soft: rgba(244, 201, 93, 0.22);
+        --mint: #65BFA5;
+        --ok: #65BFA5;
+        --pink: #D9828C;
+        --danger: #D9828C;
+        --warn: #E09F3E;
+        --text: #26334A;
+        --muted: #788394;
+        --border: #E8E3D9;
+        --cozy-shadow: 0 4px 16px rgba(23, 35, 59, 0.06);
+        --cozy-shadow-lg: 0 10px 28px rgba(23, 35, 59, 0.10);
+      }
+
+      /* ================= COZY FOCUS DARK MODE ================= */
+      html[data-cozy-mode="cozy-dark"] {
+        --cozy-navy: #17233B;
+        --cozy-navy-2: #263B55;
+        --bg: #111827;
+        --surface: #202B42;
+        --card: #26344B;
+        --card-2: #202B42;
+        --accent: #F4C95D;
+        --accent-hover: #E5B846;
+        --accent-soft: rgba(244, 201, 93, 0.16);
+        --mint: #65BFA5;
+        --ok: #65BFA5;
+        --pink: #D9828C;
+        --danger: #D9828C;
+        --warn: #F4C95D;
+        --text: #F3F0E8;
+        --muted: #AAB5C6;
+        --border: rgba(243, 240, 232, 0.12);
+        --cozy-shadow: 0 6px 20px rgba(17, 24, 39, 0.35);
+        --cozy-shadow-lg: 0 12px 32px rgba(17, 24, 39, 0.5);
+      }
+
+      /* ================= GLOBAL TYPOGRAPHY & BASE LAYOUT ================= */
+      html[data-cozy-mode^="cozy-"] body,
+      html[data-cozy-mode^="cozy-"] button,
+      html[data-cozy-mode^="cozy-"] input,
+      html[data-cozy-mode^="cozy-"] select,
+      html[data-cozy-mode^="cozy-"] textarea {
+        font-family: 'Prompt', 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, sans-serif !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] body {
+        background-color: var(--bg) !important;
+        color: var(--text) !important;
+        overflow-x: hidden !important;
+        -webkit-font-smoothing: antialiased;
+        transition: background-color 0.25s ease, color 0.25s ease;
+      }
+
+      html[data-cozy-mode^="cozy-"] main.container {
+        max-width: 720px !important;
+        padding: 16px 14px calc(92px + env(safe-area-inset-bottom, 0px)) 14px !important;
+      }
+
+      @media (min-width: 900px) {
+        html[data-cozy-mode^="cozy-"] #sec-dashboard .grid-2 {
+          grid-template-columns: 1fr 1fr !important;
+          gap: 14px !important;
+        }
+      }
+
+      /* ================= TOPBAR (PRIMARY NAVY #17233B) ================= */
+      html[data-cozy-mode^="cozy-"] .topbar {
+        background: #17233B !important;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+        padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px 14px !important;
+        box-shadow: 0 4px 14px rgba(23, 35, 59, 0.16) !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .topbar .container {
+        max-width: 720px !important;
+        flex-wrap: nowrap !important;
+        gap: 8px !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .topbar .btn {
+        background: #263B55 !important;
+        border: 1px solid rgba(255, 255, 255, 0.14) !important;
+        color: #F3F0E8 !important;
+        border-radius: 12px !important;
+        min-height: 40px !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .topbar .badge {
+        background: #F4C95D !important;
+        color: #17233B !important;
+        border: none !important;
+        font-weight: 700 !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .dropdown-menu {
+        background: var(--card) !important;
+        border: 1px solid var(--border) !important;
+        border-radius: 16px !important;
+        box-shadow: var(--cozy-shadow-lg) !important;
+        padding: 8px !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .dropdown-item {
+        color: var(--text) !important;
+        border-radius: 10px !important;
+        padding: 10px 12px !important;
+        font-weight: 500 !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .dropdown-item:hover,
+      html[data-cozy-mode^="cozy-"] .dropdown-item.active {
+        background: rgba(101, 191, 165, 0.16) !important;
+        color: var(--text) !important;
+      }
+
+      /* ================= CARDS & SURFACES ================= */
+      html[data-cozy-mode^="cozy-"] .card,
+      html[data-cozy-mode^="cozy-"] .addon44-card {
+        background: var(--card) !important;
+        border: 1px solid var(--border) !important;
+        border-radius: 18px !important;
+        padding: 16px !important;
+        margin-bottom: 14px !important;
+        box-shadow: var(--cozy-shadow) !important;
+        color: var(--text) !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .item-row {
+        background: var(--card-2) !important;
+        border: 1px solid var(--border) !important;
+        border-radius: 14px !important;
+        padding: 12px 14px !important;
+        margin-bottom: 10px !important;
+      }
+
+      /* ================= BUTTONS & BADGES ================= */
+      html[data-cozy-mode^="cozy-"] .btn {
+        background: var(--card-2) !important;
+        border: 1px solid var(--border) !important;
+        color: var(--text) !important;
+        border-radius: 12px !important;
+        font-weight: 600 !important;
+        box-shadow: none !important;
+        transition: transform 0.14s ease, background-color 0.18s ease, border-color 0.18s ease !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .btn:active {
+        transform: scale(0.97);
+      }
+
+      html[data-cozy-mode^="cozy-"] .btn-primary,
+      html[data-cozy-mode^="cozy-"] .addon44-btn-primary {
+        background: #65BFA5 !important;
+        border-color: #65BFA5 !important;
+        color: #17233B !important;
+        font-weight: 700 !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .btn-ok {
+        background: rgba(101, 191, 165, 0.18) !important;
+        border-color: #65BFA5 !important;
+        color: #2B7A64 !important;
+      }
+      html[data-cozy-mode="cozy-dark"] .btn-ok {
+        color: #8CE0C7 !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .btn-danger {
+        background: rgba(217, 130, 140, 0.16) !important;
+        border-color: #D9828C !important;
+        color: #B44C58 !important;
+      }
+      html[data-cozy-mode="cozy-dark"] .btn-danger {
+        color: #F2A7B0 !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .badge {
+        background: rgba(244, 201, 93, 0.24) !important;
+        border: 1px solid rgba(244, 201, 93, 0.55) !important;
+        color: #7A5808 !important;
+        font-weight: 700 !important;
+      }
+      html[data-cozy-mode="cozy-dark"] .badge {
+        color: #F4C95D !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .badge-ok {
+        background: rgba(101, 191, 165, 0.2) !important;
+        border-color: #65BFA5 !important;
+        color: #266E5A !important;
+      }
+      html[data-cozy-mode="cozy-dark"] .badge-ok {
+        color: #8CE0C7 !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .badge-warn {
+        background: rgba(217, 130, 140, 0.18) !important;
+        border-color: #D9828C !important;
+        color: #A84450 !important;
+      }
+      html[data-cozy-mode="cozy-dark"] .badge-warn {
+        color: #F2A7B0 !important;
+      }
+
+      /* ================= PROGRESS & HP BARS ================= */
+      html[data-cozy-mode^="cozy-"] .hp-bar {
+        background: var(--border) !important;
+        height: 10px !important;
+        border-radius: 999px !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] #profHpFill,
+      html[data-cozy-mode^="cozy-"] .hp-fill {
+        background: #D9828C !important;
+        border-radius: 999px !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] #weeklyPctBar {
+        background: #65BFA5 !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] #profPoints {
+        color: var(--text) !important;
+      }
+
+      /* ================= INPUTS & FORMS (16PX FOR IOS SAFARI) ================= */
+      html[data-cozy-mode^="cozy-"] input,
+      html[data-cozy-mode^="cozy-"] select,
+      html[data-cozy-mode^="cozy-"] textarea,
+      html[data-cozy-mode^="cozy-"] .addon44-input {
+        font-size: 16px !important;
+        border-radius: 12px !important;
+        border: 1px solid var(--border) !important;
+        background: var(--card-2) !important;
+        color: var(--text) !important;
+        padding: 10px 12px !important;
+        min-height: 44px;
+        transition: border-color 0.18s ease, box-shadow 0.18s ease !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] input:focus,
+      html[data-cozy-mode^="cozy-"] select:focus,
+      html[data-cozy-mode^="cozy-"] textarea:focus,
+      html[data-cozy-mode^="cozy-"] .addon44-input:focus {
+        border-color: #65BFA5 !important;
+        box-shadow: 0 0 0 3px rgba(101, 191, 165, 0.2) !important;
+      }
+
+      /* ================= RPG COMPANION BOX COZY OVERRIDE ================= */
+      html[data-cozy-mode^="cozy-"] #addonRpgCompanionBox {
+        background: var(--card) !important;
+        border: 1px solid var(--border) !important;
+        border-radius: 18px !important;
+        padding: 16px !important;
+        box-shadow: var(--cozy-shadow) !important;
+        color: var(--text) !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] #addonRpgCompanionBox .rpg-window-frame {
+        background: var(--card-2) !important;
+        border: 1px solid var(--border) !important;
+        border-radius: 14px !important;
+      }
+
+      /* ================= COZY WELCOME & MOTIVATION CARDS ================= */
+      .cozy_welcome_card {
+        background: #17233B;
+        color: #F3F0E8;
+        border-radius: 18px;
+        padding: 16px;
+        margin-bottom: 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        box-shadow: 0 6px 20px rgba(23, 35, 59, 0.14);
+      }
+
+      .cozy_cat_avatar {
+        width: 52px;
+        height: 52px;
+        border-radius: 16px;
+        object-fit: cover;
+        background: #263B55;
+        border: 2px solid #F4C95D;
+        flex-shrink: 0;
+      }
+
+      .cozy_motivation_card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 14px 16px;
+        margin-bottom: 14px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        box-shadow: var(--cozy-shadow);
+      }
+
+      /* ================= AUTH VIEW COZY REDESIGN ================= */
+      html[data-cozy-mode^="cozy-"] #authView .card {
+        border-radius: 22px !important;
+        padding: 22px 18px !important;
+        box-shadow: var(--cozy-shadow-lg) !important;
+      }
+
+      /* ================= MODALS & SAFE AREA (100DVH) ================= */
+      html[data-cozy-mode^="cozy-"] .modal-backdrop {
+        background: rgba(23, 35, 59, 0.65) !important;
+        backdrop-filter: blur(6px);
+        padding: calc(14px + env(safe-area-inset-top, 0px)) 14px calc(14px + env(safe-area-inset-bottom, 0px)) 14px !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .modal-box {
+        background: var(--card) !important;
+        border: 1px solid var(--border) !important;
+        border-radius: 20px !important;
+        max-height: calc(100dvh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+        box-shadow: var(--cozy-shadow-lg) !important;
+        color: var(--text) !important;
+      }
+
+      /* ================= FLOATING CONTROLS & BOTTOM BAR ================= */
+      html[data-cozy-mode^="cozy-"] #addon51IgBottomBar {
+        background: rgba(23, 35, 59, 0.96) !important;
+        border-top: 1px solid rgba(255, 255, 255, 0.1) !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .chat-fab {
+        background: #17233B !important;
+        color: #F4C95D !important;
+        border: 2px solid #F4C95D !important;
+        box-shadow: 0 6px 20px rgba(23, 35, 59, 0.28) !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .chat-window {
+        background: var(--card) !important;
+        border: 1px solid var(--border) !important;
+        border-radius: 18px !important;
+        box-shadow: var(--cozy-shadow-lg) !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .msg-user {
+        background: #17233B !important;
+        color: #F3F0E8 !important;
+        border-radius: 14px 14px 4px 14px !important;
+      }
+
+      html[data-cozy-mode^="cozy-"] .msg-ai {
+        background: var(--card-2) !important;
+        border: 1px solid var(--border) !important;
+        color: var(--text) !important;
+        border-radius: 14px 14px 14px 4px !important;
+      }
+
+      /* ================= PRESERVE CRITICAL DANGER OVERRIDE (PTS <= 0 OR HP 0%) ================= */
+      html.cozy_critical_override[data-cozy-mode^="cozy-"] body {
+        background-color: #2B0B12 !important;
+        color: #FEE2E2 !important;
+      }
+      html.cozy_critical_override[data-cozy-mode^="cozy-"] .card,
+      html.cozy_critical_override[data-cozy-mode^="cozy-"] #addonRpgCompanionBox {
+        background: #3B0F19 !important;
+        border-color: #EF4444 !important;
+        color: #FEE2E2 !important;
+      }
+
+      /* ================= REDUCED MOTION ACCESSIBILITY ================= */
+      @media (prefers-reduced-motion: reduce) {
+        html[data-cozy-mode^="cozy-"] *,
+        html[data-cozy-mode^="cozy-"] *::before,
+        html[data-cozy-mode^="cozy-"] *::after {
+          animation-duration: 0.01ms !important;
+          animation-iteration-count: 1 !important;
+          transition-duration: 0.01ms !important;
+        }
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- 4. อัปเดต Attribute ธีม & สถานะวิกฤต (ไม่ทับระบบสีแดงเมื่อแต้ม <= 0 หรือ HP 0%) --- */
+  function cozy_applyThemeState() {
+    cozy_injectFonts();
+    cozy_injectMasterStyles();
+
+    const mode = cozy_getThemeMode();
+    if (mode === 'legacy') {
+      document.documentElement.removeAttribute('data-cozy-mode');
+      document.documentElement.classList.remove('cozy_critical_override');
+      return;
+    }
+
+    document.documentElement.setAttribute('data-cozy-mode', mode);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', '#17233B');
+    }
+
+    const isCritical = cozy_isCriticalState();
+    document.documentElement.classList.toggle('cozy_critical_override', isCritical);
+  }
+
+  /* --- 5. สร้างรูปแมวอ่านหนังสือใส่แว่น LifeFlow พร้อม SVG Fallback --- */
+  function cozy_createLogoImgHtml(className, altText) {
+    return (
+      '<img src="./logo.png" alt="' +
+      altText +
+      '" class="' +
+      className +
+      '" onerror="this.onerror=null;this.src=\'' +
+      COZY_CAT_FALLBACK_SVG +
+      '\';" />'
+    );
+  }
+
+  /* --- 6. ตกแต่งหน้า Login/Register ด้วยแบรนด์แมว LifeFlow – Cozy Focus --- */
+  function cozy_enhanceAuthView() {
+    const authCard = document.querySelector('#authView .card');
+    if (!authCard || document.getElementById('cozy_auth_brand_header')) return;
+
+    const header = document.createElement('div');
+    header.id = 'cozy_auth_brand_header';
+    header.style.cssText =
+      'text-align:center;margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--border);';
+    header.innerHTML =
+      cozy_createLogoImgHtml('cozy_cat_avatar', 'LifeFlow Cat') +
+      '<div style="font-size:19px;font-weight:700;margin-top:8px;color:var(--text);">LifeFlow – Cozy Focus</div>' +
+      '<div style="font-size:12px;color:var(--muted);margin-top:2px;">A cozy space to organize your life and grow at your own pace.</div>';
+
+    const oldTitleRow = authCard.firstElementChild;
+    if (oldTitleRow) oldTitleRow.style.display = 'none';
+    authCard.insertBefore(header, authCard.firstChild);
+  }
+
+  /* --- 7. แทรก Welcome Header & Motivation Card ในหน้า Dashboard (#sec-dashboard / #sec-today) --- */
+  function cozy_renderDashboardCards() {
+    const dashSec = document.getElementById('sec-dashboard') || document.getElementById('sec-today');
+    if (!dashSec) return;
+
+    const u = cozy_getUser();
+    const en = cozy_isEn();
+    const userName = u?.name || 'Friend';
+
+    const now = new Date();
+    const dateLabel = now.toLocaleDateString(en ? 'en-US' : 'th-TH', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric'
+    });
+
+    const hour = now.getHours();
+    const greetText = en
+      ? hour < 12
+        ? `Good morning, ${userName}`
+        : hour < 18
+        ? `Good afternoon, ${userName}`
+        : `Cozy evening, ${userName}`
+      : hour < 12
+      ? `สวัสดีตอนเช้า, ${userName}`
+      : hour < 18
+      ? `สวัสดีตอนบ่าย, ${userName}`
+      : `สวัสดีตอนเย็น, ${userName}`;
+
+    // 7.1 Welcome Header
+    let welcomeEl = document.getElementById('cozy_welcome_header');
+    if (!welcomeEl) {
+      welcomeEl = document.createElement('div');
+      welcomeEl.id = 'cozy_welcome_header';
+      welcomeEl.className = 'cozy_welcome_card';
+      dashSec.insertBefore(welcomeEl, dashSec.firstChild);
+    }
+
+    welcomeEl.innerHTML = `
+      <div style="min-width:0;">
+        <div style="font-size:11px;font-weight:600;color:#F4C95D;letter-spacing:0.3px;">LifeFlow – Cozy Focus</div>
+        <div style="font-size:16px;font-weight:700;color:#F3F0E8;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+          ${greetText}
+        </div>
+        <div style="font-size:12px;color:#AAB5C6;margin-top:2px;">${dateLabel}</div>
+      </div>
+      ${cozy_createLogoImgHtml('cozy_cat_avatar', 'LifeFlow Study Cat')}
+    `;
+
+    // 7.2 Motivation Card (สุ่มคำคมประจำวันตามวันที่)
+    let motEl = document.getElementById('cozy_motivation_card');
+    if (!motEl) {
+      motEl = document.createElement('div');
+      motEl.id = 'cozy_motivation_card';
+      motEl.className = 'cozy_motivation_card';
+      welcomeEl.insertAdjacentElement('afterend', motEl);
+    }
+
+    const dayIndex = now.getDate() % COZY_QUOTES.length;
+    const quoteObj = COZY_QUOTES[dayIndex];
+    motEl.innerHTML = `
+      ${cozy_createLogoImgHtml('cozy_cat_avatar', 'Cozy Cat')}
+      <div style="min-width:0;">
+        <div style="font-size:11px;font-weight:700;color:#65BFA5;margin-bottom:2px;">
+          ${en ? 'Daily Cozy Note' : 'กำลังใจประจำวัน'}
+        </div>
+        <div style="font-size:13px;line-height:1.45;color:var(--text);">
+          “${en ? quoteObj.en : quoteObj.th}”
+        </div>
+      </div>
+    `;
+  }
+
+  /* --- 8. เพิ่มตัวเลือกสลับโหมด Cozy Light / Cozy Dark / Legacy ในหน้าตั้งค่า (#sec-settings) --- */
+  function cozy_injectSettingsThemeSelector() {
+    const settingsCard = document.querySelector('#sec-settings .card');
+    if (!settingsCard || document.getElementById('cozy_theme_mode_box')) return;
+
+    const en = cozy_isEn();
+    const curMode = cozy_getThemeMode();
+
+    const box = document.createElement('div');
+    box.id = 'cozy_theme_mode_box';
+    box.style.cssText =
+      'margin-bottom:14px;padding:12px 14px;border-radius:14px;border:1px solid var(--border);background:var(--card-2);';
+
+    box.innerHTML = `
+      <label for="cozy_mode_select" style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:6px;display:block;">
+        ${en ? 'Appearance Mode (Cozy Focus Edition)' : 'โหมดหน้าตาแอป (Cozy Focus Edition)'}
+      </label>
+      <select id="cozy_mode_select">
+        <option value="cozy-light" ${curMode === 'cozy-light' ? 'selected' : ''}>
+          ${en ? 'Cozy Focus Light (Warm Cream — Default)' : 'Cozy Focus Light (โทนครีมอบอุ่นสบายตา — ค่าเริ่มต้น)'}
+        </option>
+        <option value="cozy-dark" ${curMode === 'cozy-dark' ? 'selected' : ''}>
+          ${en ? 'Cozy Focus Dark (Midnight Navy)' : 'Cozy Focus Dark (โหมดมืดถนอมสายตา)'}
+        </option>
+        <option value="legacy" ${curMode === 'legacy' ? 'selected' : ''}>
+          ${en ? 'Classic RPG Theme (Original)' : 'ธีมดั้งเดิม (Classic RPG)'}
+        </option>
+      </select>
+    `;
+
+    const grid = settingsCard.querySelector('.grid-2');
+    if (grid) {
+      settingsCard.insertBefore(box, grid);
+    } else {
+      settingsCard.appendChild(box);
+    }
+
+    document.getElementById('cozy_mode_select')?.addEventListener('change', (e) => {
+      const nextMode = e.target.value;
+      localStorage.setItem(COZY_MODE_KEY, nextMode);
+      const u = cozy_getUser();
+      if (u) {
+        if (!u.settings) u.settings = {};
+        u.settings.cozyMode = nextMode;
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      }
+      cozy_applyThemeState();
+    });
+  }
+
+  /* --- 9. Non-Destructive Function Wrapping ครอบฟังก์ชันเดิม --- */
+  const cozy_prevBootApp = window.bootApp;
+  window.bootApp = function () {
+    const res = typeof cozy_prevBootApp === 'function' ? cozy_prevBootApp.apply(this, arguments) : undefined;
+    cozy_applyThemeState();
+    cozy_renderDashboardCards();
+    cozy_injectSettingsThemeSelector();
+    return res;
+  };
+
+  const cozy_prevRenderAll = window.renderAll;
+  window.renderAll = function () {
+    const res = typeof cozy_prevRenderAll === 'function' ? cozy_prevRenderAll.apply(this, arguments) : undefined;
+    cozy_applyThemeState();
+    cozy_renderDashboardCards();
+    cozy_injectSettingsThemeSelector();
+    return res;
+  };
+
+  const cozy_prevRenderDashboard = window.renderDashboard;
+  window.renderDashboard = function () {
+    const res =
+      typeof cozy_prevRenderDashboard === 'function' ? cozy_prevRenderDashboard.apply(this, arguments) : undefined;
+    cozy_renderDashboardCards();
+    return res;
+  };
+
+  const cozy_prevToggleLang = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function () {
+    const res = typeof cozy_prevToggleLang === 'function' ? cozy_prevToggleLang.apply(this, arguments) : undefined;
+    setTimeout(() => {
+      cozy_renderDashboardCards();
+      const box = document.getElementById('cozy_theme_mode_box');
+      if (box) {
+        box.remove();
+        cozy_injectSettingsThemeSelector();
+      }
+    }, 60);
+    return res;
+  };
+
+  /* --- 10. เริ่มทำงานทันที & เฝ้าดูการเปลี่ยนแปลง DOM แบบ Debounced --- */
+  function cozy_bootstrap() {
+    cozy_applyThemeState();
+    cozy_enhanceAuthView();
+    cozy_renderDashboardCards();
+    cozy_injectSettingsThemeSelector();
+
+    if (document.body) {
+      const obs = new MutationObserver(() => {
+        if (cozy_observerTimer) clearTimeout(cozy_observerTimer);
+        cozy_observerTimer = setTimeout(() => {
+          cozy_applyThemeState();
+          if (!document.getElementById('cozy_welcome_header')) {
+            cozy_renderDashboardCards();
+          }
+          if (!document.getElementById('cozy_theme_mode_box')) {
+            cozy_injectSettingsThemeSelector();
+          }
+        }, 120);
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', cozy_bootstrap);
+  } else {
+    cozy_bootstrap();
+  }
+})();
