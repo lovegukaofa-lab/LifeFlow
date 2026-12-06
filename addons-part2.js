@@ -14827,3 +14827,282 @@
     addon78_startSingleController();
   }
 })();
+/* === 79. ELIMINATE ALL BOX & SPRITE FLICKERING (ATOMIC RENDER LOCK) === */
+(function initAddon79() {
+  const ADDON79_STYLE_ID = 'addon79_atomic_render_lock_styles';
+  const ADDON79_SPRITE_ID = 'addon79_sprite';
+  const ADDON79_MALE_URL = 'https://i.ibb.co/LXJQcF1y/file-00000000aaec8211ae6d59fbafaaaba4.png';
+  const ADDON79_FEMALE_URL = 'https://i.ibb.co/Z63jWtJy/1000012894.png';
+
+  let addon79_monitorTimer = null;
+
+  /* --- 1. Preload รูปภาพทั้ง 2 เพศไว้ใน Memory ทันที --- */
+  const addon79_preloadMale = new Image();
+  addon79_preloadMale.decoding = 'async';
+  addon79_preloadMale.src = ADDON79_MALE_URL;
+
+  const addon79_preloadFemale = new Image();
+  addon79_preloadFemale.decoding = 'async';
+  addon79_preloadFemale.src = ADDON79_FEMALE_URL;
+
+  /* --- 2. ตรวจสอบเพศปัจจุบันของผู้ใช้ --- */
+  function addon79_getCurrentGender() {
+    try {
+      const addon79_select = document.getElementById('addon69_settings_gender_select');
+      if (addon79_select && addon79_select.value) {
+        return String(addon79_select.value).trim().toLowerCase() === 'female' ? 'female' : 'male';
+      }
+    } catch (e) {}
+
+    try {
+      const addon79_user =
+        (typeof currentUser !== 'undefined' && currentUser) || window.currentUser || null;
+      if (addon79_user) {
+        const addon79_raw =
+          addon79_user.gender ||
+          addon79_user.sex ||
+          (addon79_user.bioData && addon79_user.bioData.gender) ||
+          (addon79_user.settings && addon79_user.settings.gender) ||
+          '';
+        if (String(addon79_raw).trim().toLowerCase() === 'female') return 'female';
+        if (String(addon79_raw).trim().toLowerCase() === 'male') return 'male';
+      }
+    } catch (e) {}
+
+    try {
+      const addon79_ls = localStorage.getItem('addon69_companion_gender');
+      if (addon79_ls && String(addon79_ls).trim().toLowerCase() === 'female') return 'female';
+    } catch (e) {}
+
+    return 'male';
+  }
+
+  /* --- 3. ฉีด CSS ความสำคัญสูงสุดเพื่อหยุดการซ่อน-แสดงและล็อกเวทีตัวละคร --- */
+  function addon79_injectStyles() {
+    if (document.getElementById(ADDON79_STYLE_ID)) return;
+    const addon79_style = document.createElement('style');
+    addon79_style.id = ADDON79_STYLE_ID;
+    addon79_style.textContent = `
+      /* บังคับแสดงกล่องตัวละครเมื่ออยู่ใน #sec-dashboard เสมอ ตัดวงจรการซ่อนของส่วนที่ 76-78 */
+      html body #sec-dashboard #addonRpgCompanionBox,
+      html body #sec-dashboard #addonRpgCompanionBox.addon78_hidden_tab {
+        display: block !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+      }
+
+      /* ล็อกเวทีตัวละคร 2 คอลัมน์ซ้ายคงที่ */
+      html body #sec-dashboard #addonRpgCompanionBox .rpg-sprite-stage {
+        width: 104px !important;
+        min-width: 104px !important;
+        max-width: 104px !important;
+        height: 126px !important;
+        min-height: 126px !important;
+        max-height: 126px !important;
+        flex: 0 0 104px !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        background: #0B111E !important;
+        border-radius: 14px !important;
+        border: 1px solid rgba(255,255,255,0.12) !important;
+        overflow: hidden !important;
+        margin: 0 !important;
+        padding: 4px !important;
+        box-sizing: border-box !important;
+      }
+
+      /* ซ่อนรูปภาพตัวอื่นทั้งหมดในเวที */
+      html body #sec-dashboard #addonRpgCompanionBox .rpg-sprite-stage img:not(#${ADDON79_SPRITE_ID}),
+      #addon76_clean_sprite_img,
+      #addon78_final_sprite {
+        display: none !important;
+        opacity: 0 !important;
+        visibility: hidden !important;
+        width: 0 !important;
+        height: 0 !important;
+        position: absolute !important;
+        pointer-events: none !important;
+      }
+
+      /* รูปตัวละครหลักของส่วนที่ 79 คมชัด สีสด 100% นิ่งสนิท */
+      html body #sec-dashboard #addonRpgCompanionBox .rpg-sprite-stage #${ADDON79_SPRITE_ID},
+      #${ADDON79_SPRITE_ID} {
+        width: 96px !important;
+        height: 116px !important;
+        max-width: 96px !important;
+        max-height: 116px !important;
+        object-fit: contain !important;
+        object-position: center center !important;
+        image-rendering: pixelated !important;
+        filter: none !important;
+        opacity: 1 !important;
+        visibility: visible !important;
+        animation: none !important;
+        transition: none !important;
+        transform: none !important;
+        display: block !important;
+        margin: auto !important;
+        position: static !important;
+      }
+
+      /* ล็อกความสูงขั้นต่ำของกล่องคำพูดด้านล่างไม่ให้กระโดด */
+      html body #sec-dashboard #addonRpgCompanionBox .rpg-quote-box,
+      html body #sec-dashboard #addonRpgCompanionBox .rpg-companion-quote,
+      html body #sec-dashboard #addonRpgCompanionBox [id*="Quote"],
+      html body #sec-dashboard #addonRpgCompanionBox [class*="quote"] {
+        min-height: 44px !important;
+        display: flex !important;
+        align-items: center !important;
+        box-sizing: border-box !important;
+      }
+    `;
+    document.head.appendChild(addon79_style);
+  }
+
+  /* --- 4. ย้าย #addonRpgCompanionBox เข้าไปไว้บนสุดของ #sec-dashboard (เหนือ #cozy_welcome_header) --- */
+  function addon79_anchorBoxInsideDashboard() {
+    const addon79_dash = document.getElementById('sec-dashboard');
+    const addon79_box = document.getElementById('addonRpgCompanionBox');
+    if (!addon79_dash || !addon79_box) return;
+
+    addon79_box.classList.remove('addon78_hidden_tab');
+
+    const addon79_welcome = document.getElementById('cozy_welcome_header');
+    if (addon79_welcome && addon79_welcome.parentNode === addon79_dash) {
+      if (addon79_box.parentNode !== addon79_dash || addon79_box.nextElementSibling !== addon79_welcome) {
+        addon79_dash.insertBefore(addon79_box, addon79_welcome);
+      }
+    } else if (addon79_box.parentNode !== addon79_dash || addon79_dash.firstElementChild !== addon79_box) {
+      addon79_dash.insertBefore(addon79_box, addon79_dash.firstChild);
+    }
+
+    if (addon79_box.style.display === 'none') {
+      addon79_box.style.removeProperty('display');
+    }
+  }
+
+  /* --- 5. เสียบ <img id="addon79_sprite"> แบบ Synchronous ทันที (Zero-Gap Atomic Render) --- */
+  function addon79_injectSpriteImmediately(forceGender) {
+    const addon79_box = document.getElementById('addonRpgCompanionBox');
+    if (!addon79_box) return;
+
+    const addon79_stage = addon79_box.querySelector('.rpg-sprite-stage');
+    if (!addon79_stage) return;
+
+    const addon79_gender = forceGender || addon79_getCurrentGender();
+    const addon79_targetUrl =
+      addon79_gender === 'female' ? ADDON79_FEMALE_URL : ADDON79_MALE_URL;
+
+    let addon79_img = document.getElementById(ADDON79_SPRITE_ID);
+    if (!addon79_img) {
+      addon79_img = document.createElement('img');
+      addon79_img.id = ADDON79_SPRITE_ID;
+      addon79_img.alt = 'Companion Character';
+      addon79_img.decoding = 'sync';
+      addon79_img.setAttribute('src', addon79_targetUrl);
+      addon79_stage.appendChild(addon79_img);
+    } else {
+      if (addon79_img.parentNode !== addon79_stage) {
+        addon79_stage.appendChild(addon79_img);
+      }
+      if (addon79_img.getAttribute('src') !== addon79_targetUrl) {
+        addon79_img.setAttribute('src', addon79_targetUrl);
+      }
+    }
+
+    // ล็อกความสูงขั้นต่ำให้กล่องคำพูดด้านล่างกรณีไม่มีคลาสเฉพาะ
+    const addon79_lastChild = addon79_box.lastElementChild;
+    if (
+      addon79_lastChild &&
+      !addon79_lastChild.contains(addon79_stage) &&
+      addon79_lastChild.style.minHeight !== '44px'
+    ) {
+      addon79_lastChild.style.minHeight = '44px';
+    }
+  }
+
+  /* --- 6. ซิงก์ตำแหน่ง + รูปภาพแบบ Atomic --- */
+  function addon79_atomicSync(forceGender) {
+    addon79_injectStyles();
+    addon79_anchorBoxInsideDashboard();
+    addon79_injectSpriteImmediately(forceGender);
+  }
+
+  /* --- 7. เชื่อมต่อกับการเปลี่ยนเพศในหน้า Settings (#addon69_settings_gender_select) --- */
+  function addon79_bindGenderSelect() {
+    const addon79_select = document.getElementById('addon69_settings_gender_select');
+    if (!addon79_select || addon79_select.dataset.addon79Bound === '1') return;
+    addon79_select.dataset.addon79Bound = '1';
+
+    addon79_select.addEventListener('change', function () {
+      const addon79_newGender =
+        String(addon79_select.value || '').trim().toLowerCase() === 'female' ? 'female' : 'male';
+      addon79_atomicSync(addon79_newGender);
+    });
+  }
+
+  /* --- 8. Non-destructive Wrap สำหรับ window.renderRpgCompanionBox (0ms Synchronous) --- */
+  const addon79_prevRenderRpgCompanionBox = window.renderRpgCompanionBox;
+  window.renderRpgCompanionBox = function () {
+    const addon79_res =
+      typeof addon79_prevRenderRpgCompanionBox === 'function'
+        ? addon79_prevRenderRpgCompanionBox.apply(this, arguments)
+        : undefined;
+    // รันทันทีในบรรทัดถัดไป (0ms) ก่อน Browser Paint เพื่อไม่ให้รูปตัวละครหายแม้แต่เสี้ยววินาทีเดียว
+    addon79_anchorBoxInsideDashboard();
+    addon79_injectSpriteImmediately();
+    return addon79_res;
+  };
+
+  /* --- 9. Non-destructive Wrap สำหรับ window.addon75_syncAuthUI, window.showSection และ window.bootApp --- */
+  const addon79_prevSyncAuthUI = window.addon75_syncAuthUI;
+  window.addon75_syncAuthUI = function () {
+    const addon79_res =
+      typeof addon79_prevSyncAuthUI === 'function'
+        ? addon79_prevSyncAuthUI.apply(this, arguments)
+        : undefined;
+    addon79_atomicSync();
+    return addon79_res;
+  };
+
+  const addon79_prevShowSection = window.showSection;
+  window.showSection = function () {
+    const addon79_res =
+      typeof addon79_prevShowSection === 'function'
+        ? addon79_prevShowSection.apply(this, arguments)
+        : undefined;
+    addon79_atomicSync();
+    return addon79_res;
+  };
+
+  const addon79_prevBootApp = window.bootApp;
+  window.bootApp = function () {
+    const addon79_res =
+      typeof addon79_prevBootApp === 'function'
+        ? addon79_prevBootApp.apply(this, arguments)
+        : undefined;
+    addon79_atomicSync();
+    setTimeout(addon79_atomicSync, 50);
+    return addon79_res;
+  };
+
+  /* --- 10. เริ่มทำงานและคงตำแหน่งใน #sec-dashboard --- */
+  function addon79_init() {
+    addon79_atomicSync();
+    addon79_bindGenderSelect();
+
+    if (addon79_monitorTimer) clearInterval(addon79_monitorTimer);
+    addon79_monitorTimer = setInterval(function () {
+      addon79_anchorBoxInsideDashboard();
+      addon79_injectSpriteImmediately();
+      addon79_bindGenderSelect();
+    }, 300);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon79_init);
+  } else {
+    addon79_init();
+  }
+})();
