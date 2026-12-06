@@ -6623,3 +6623,376 @@
     return res;
   };
 })();
+/* === 60. ADMIN CONTROL PANEL: LEVEL & EXP CONTROLLER (APPEND-ONLY PATCH FOR ADDON 59) === */
+(function initAddon60() {
+  const ADDON60_CARD_ID = 'addon60_exp_control_card';
+  const ADDON60_STYLE_ID = 'addon60_exp_control_styles';
+  let addon60_isRendering = false;
+  let addon60_obsTimer = null;
+
+  /* --- 1. ตรวจสอบสิทธิ์แอดมิน (admin1 / adminnam / isAdmin) --- */
+  function addon60_isAdminUser() {
+    const u = window.currentUser;
+    if (!u) return false;
+    const uname = String(u.username || u.name || '').trim().toLowerCase();
+    return Boolean(u.isAdmin || uname === 'admin1' || uname === 'adminnam');
+  }
+
+  /* --- 2. สูตรคำนวณ EXP ต่อเลเวล & Max HP ตามระบบส่วนที่ 30 --- */
+  function addon60_getRequiredExpForLevel(lv) {
+    if (typeof window.lfExp30GetNextLevelExp === 'function') {
+      return window.lfExp30GetNextLevelExp(lv);
+    }
+    return 100 + (Math.max(1, lv) - 1) * 50;
+  }
+
+  function addon60_getMaxHpForLevel(lv) {
+    return 100 + (Math.max(1, lv) - 1) * 20;
+  }
+
+  function addon60_getRankTitle(lv) {
+    if (typeof window.lfExp30GetRank === 'function') {
+      const r = window.lfExp30GetRank(lv);
+      return typeof r === 'string' ? r : (r?.title || r?.name || `Lv.${lv}`);
+    }
+    if (lv >= 30) return '👑 ปรมาจารย์แห่งกาลเวลา (Grandmaster)';
+    if (lv >= 20) return '🔮 จอมเวทผู้พิชิตเป้าหมาย (Archmage)';
+    if (lv >= 15) return '⚔️ อัศวินผู้พิทักษ์วินัย (Paladin)';
+    if (lv >= 10) return '🛡️ นักรบผู้มุ่งมั่น (Vanguard)';
+    if (lv >= 5) return '🌿 นักผจญภัยฝึกหัด (Explorer)';
+    return '🌱 ผู้เริ่มต้นการเดินทาง (Novice)';
+  }
+
+  /* --- 3. ฉีด CSS เฉพาะส่วนที่ 60 --- */
+  function addon60_injectStyles() {
+    if (document.getElementById(ADDON60_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = ADDON60_STYLE_ID;
+    style.textContent = `
+      #${ADDON60_CARD_ID} {
+        background: rgba(15, 23, 42, 0.65);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 14px;
+        padding: 12px;
+        margin-top: 10px;
+      }
+      .addon60_header_row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 8px;
+      }
+      .addon60_title {
+        font-weight: 700;
+        font-size: 13px;
+        color: #fbbf24;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .addon60_status_badge {
+        font-size: 11px;
+        font-weight: 700;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(245, 158, 11, 0.15);
+        color: #fde68a;
+        border: 1px solid rgba(251, 191, 36, 0.35);
+      }
+      .addon60_sub_info {
+        font-size: 11.5px;
+        color: #94a3b8;
+        margin-bottom: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+      .addon60_btn_grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .addon60_btn {
+        border-radius: 10px;
+        padding: 9px 8px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: transform 0.12s ease, filter 0.15s ease;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+      }
+      .addon60_btn:active {
+        transform: scale(0.97);
+      }
+      .addon60_btn_exp100 {
+        background: rgba(16, 185, 129, 0.16);
+        border: 1px solid rgba(16, 185, 129, 0.45);
+        color: #6ee7b7;
+      }
+      .addon60_btn_exp500 {
+        background: rgba(59, 130, 246, 0.16);
+        border: 1px solid rgba(59, 130, 246, 0.45);
+        color: #93c5fd;
+      }
+      .addon60_btn_lvlup {
+        background: rgba(245, 158, 11, 0.16);
+        border: 1px solid rgba(245, 158, 11, 0.45);
+        color: #fcd34d;
+      }
+      .addon60_btn_reset {
+        background: rgba(239, 68, 68, 0.16);
+        border: 1px solid rgba(239, 68, 68, 0.45);
+        color: #fca5a5;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- 4. แสดงแบนเนอร์แจ้งเตือนเมื่อ Level Up --- */
+  function addon60_showLevelUpBanner(newLevel, maxHp) {
+    if (typeof window.lfExp30ShowLevelUpBanner === 'function') {
+      window.lfExp30ShowLevelUpBanner(newLevel);
+      return;
+    }
+    const rankTitle = addon60_getRankTitle(newLevel);
+    if (typeof window.showToast === 'function') {
+      window.showToast(`🎉 LEVEL UP! สู่ Lv.${newLevel} (Max HP: ${maxHp}) • ${rankTitle}`, 'success');
+    }
+
+    const existing = document.getElementById('addon60_lvlup_banner');
+    if (existing) existing.remove();
+
+    const banner = document.createElement('div');
+    banner.id = 'addon60_lvlup_banner';
+    banner.style.cssText = `
+      position: fixed;
+      top: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 999999;
+      background: linear-gradient(135deg, #f59e0b, #7c3aed);
+      color: #fff;
+      padding: 12px 20px;
+      border-radius: 14px;
+      font-weight: 700;
+      font-size: 13px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+      text-align: center;
+      pointer-events: none;
+    `;
+    banner.innerHTML = `✨ LEVEL UP! <strong>Lv.${newLevel}</strong> • Max HP: ${maxHp}<br><span style="font-size:12px;opacity:0.95;">${rankTitle}</span>`;
+    document.body.appendChild(banner);
+    setTimeout(() => {
+      if (banner.parentNode) banner.remove();
+    }, 2800);
+  }
+
+  /* --- 5. บันทึกและรีเฟรช UI ทั้งระบบ + การ์ดใน Modal --- */
+  function addon60_syncAllAndRefreshModal() {
+    if (typeof window.saveCurrentUser === 'function') {
+      window.saveCurrentUser();
+    }
+    if (typeof window.renderAll === 'function') {
+      window.renderAll();
+    }
+    if (typeof window.lfExp30RenderCompanionUI === 'function') {
+      window.lfExp30RenderCompanionUI();
+    }
+    if (typeof window.openAdminControlModal === 'function') {
+      window.openAdminControlModal();
+    }
+    setTimeout(addon60_injectCardIntoAdminPanel, 30);
+  }
+
+  /* --- 6. คำสั่งควบคุมทั้ง 4 ปุ่ม --- */
+  function addon60_grantExp(amount) {
+    if (!addon60_isAdminUser() || !window.currentUser) return;
+    const prevLevel = Number(window.currentUser.level) || 1;
+
+    if (typeof window.lfExp30GrantExp === 'function') {
+      window.lfExp30GrantExp(amount, 'admin');
+    } else {
+      let lv = prevLevel;
+      let exp = (Number(window.currentUser.exp) || 0) + amount;
+      let req = addon60_getRequiredExpForLevel(lv);
+
+      while (exp >= req) {
+        exp -= req;
+        lv += 1;
+        req = addon60_getRequiredExpForLevel(lv);
+      }
+
+      const maxHp = addon60_getMaxHpForLevel(lv);
+      window.currentUser.level = lv;
+      window.currentUser.exp = exp;
+      window.currentUser.maxHp = maxHp;
+
+      if (lv > prevLevel) {
+        window.currentUser.actualHp = maxHp;
+        window.currentUser.hp = 100;
+        addon60_showLevelUpBanner(lv, maxHp);
+      }
+    }
+
+    addon60_syncAllAndRefreshModal();
+  }
+
+  function addon60_instantLevelUp() {
+    if (!addon60_isAdminUser() || !window.currentUser) return;
+    const nextLevel = (Number(window.currentUser.level) || 1) + 1;
+    const maxHp = addon60_getMaxHpForLevel(nextLevel);
+
+    window.currentUser.level = nextLevel;
+    window.currentUser.maxHp = maxHp;
+    window.currentUser.actualHp = maxHp;
+    window.currentUser.hp = 100;
+
+    addon60_showLevelUpBanner(nextLevel, maxHp);
+    addon60_syncAllAndRefreshModal();
+  }
+
+  function addon60_resetLevelAndExp() {
+    if (!addon60_isAdminUser() || !window.currentUser) return;
+    window.currentUser.level = 1;
+    window.currentUser.exp = 0;
+    window.currentUser.maxHp = 100;
+    window.currentUser.actualHp = 100;
+    window.currentUser.hp = 100;
+
+    if (typeof window.showToast === 'function') {
+      window.showToast('🔄 รีเซ็ตกลับสู่ Lv.1 / 0 EXP (HP 100/100) เรียบร้อยแล้ว', 'info');
+    }
+    addon60_syncAllAndRefreshModal();
+  }
+
+  /* --- 7. ค้นหาคอนเทนเนอร์การ์ดของ ADMIN CONTROL PANEL ใน DOM แล้วแทรกการ์ด --- */
+  function addon60_findAdminCardsContainer() {
+    const modal = document.getElementById('addon57AdminModal');
+    if (modal) {
+      const innerBox =
+        modal.querySelector('[style*="overflow"]') ||
+        modal.querySelector('.addon57_modal_body') ||
+        modal.firstElementChild;
+      if (innerBox) return innerBox;
+    }
+
+    const allDivs = document.querySelectorAll('div');
+    for (let i = 0; i < allDivs.length; i++) {
+      const div = allDivs[i];
+      if (
+        div.textContent &&
+        div.textContent.includes('เครื่องมือทดสอบระบบ') &&
+        div.children.length <= 4 &&
+        div.parentElement
+      ) {
+        return div.parentElement;
+      }
+    }
+    return null;
+  }
+
+  function addon60_injectCardIntoAdminPanel() {
+    if (addon60_isRendering) return;
+    if (!addon60_isAdminUser() || !window.currentUser) return;
+
+    const container = addon60_findAdminCardsContainer();
+    if (!container) return;
+
+    addon60_isRendering = true;
+    try {
+      addon60_injectStyles();
+
+      // ลบการ์ดเก่าของส่วน 59 หรือ 60 (ถ้ามี) เพื่ออัปเดตค่าใหม่และป้องกันซ้อนกัน
+      const oldCard59 = document.getElementById('addon59_exp_control_card');
+      if (oldCard59) oldCard59.remove();
+      const existingCard = document.getElementById(ADDON60_CARD_ID);
+      if (existingCard) existingCard.remove();
+
+      const lv = Number(window.currentUser.level) || 1;
+      const exp = Number(window.currentUser.exp) || 0;
+      const reqExp = addon60_getRequiredExpForLevel(lv);
+      const maxHp = addon60_getMaxHpForLevel(lv);
+      const actualHp = Number(window.currentUser.actualHp ?? maxHp);
+      const rankTitle = addon60_getRankTitle(lv);
+
+      const card = document.createElement('div');
+      card.id = ADDON60_CARD_ID;
+      card.innerHTML = `
+        <div class="addon60_header_row">
+          <div class="addon60_title">✨ ควบคุมเลเวล &amp; EXP (Level &amp; EXP)</div>
+          <div class="addon60_status_badge">Lv.${lv} • EXP: ${exp}/${reqExp}</div>
+        </div>
+        <div class="addon60_sub_info">
+          <span>❤️ HP: <strong>${actualHp}/${maxHp}</strong></span>
+          <span>🏅 ฉายา: <strong>${rankTitle}</strong></span>
+        </div>
+        <div class="addon60_btn_grid">
+          <button type="button" id="addon60_btn_add100" class="addon60_btn addon60_btn_exp100">
+            ➕ เพิ่ม +100 EXP
+          </button>
+          <button type="button" id="addon60_btn_add500" class="addon60_btn addon60_btn_exp500">
+            ⚡ เพิ่ม +500 EXP
+          </button>
+          <button type="button" id="addon60_btn_lvlup" class="addon60_btn addon60_btn_lvlup">
+            🆙 อัป +1 เลเวลทันที
+          </button>
+          <button type="button" id="addon60_btn_reset" class="addon60_btn addon60_btn_reset">
+            🔄 รีเซ็ต Lv.1 / 0 EXP
+          </button>
+        </div>
+      `;
+
+      container.appendChild(card);
+
+      if (!container.style.maxHeight) {
+        container.style.maxHeight = '82vh';
+        container.style.overflowY = 'auto';
+      }
+
+      document.getElementById('addon60_btn_add100')?.addEventListener('click', () => addon60_grantExp(100));
+      document.getElementById('addon60_btn_add500')?.addEventListener('click', () => addon60_grantExp(500));
+      document.getElementById('addon60_btn_lvlup')?.addEventListener('click', addon60_instantLevelUp);
+      document.getElementById('addon60_btn_reset')?.addEventListener('click', addon60_resetLevelAndExp);
+    } finally {
+      addon60_isRendering = false;
+    }
+  }
+
+  /* --- 8. Non-Destructive Function Wrapping + DOM Observer เฝ้าดูการเปิด Modal --- */
+  const addon60_prevOpenAdminControlModal = window.openAdminControlModal;
+  window.openAdminControlModal = function() {
+    const res =
+      typeof addon60_prevOpenAdminControlModal === 'function'
+        ? addon60_prevOpenAdminControlModal.apply(this, arguments)
+        : undefined;
+
+    setTimeout(addon60_injectCardIntoAdminPanel, 25);
+    return res;
+  };
+
+  function addon60_startObserver() {
+    if (!document.body) return;
+    const observer = new MutationObserver(() => {
+      if (addon60_isRendering) return;
+      if (document.getElementById(ADDON60_CARD_ID)) return;
+      if (addon60_obsTimer) clearTimeout(addon60_obsTimer);
+      addon60_obsTimer = setTimeout(() => {
+        if (!document.getElementById(ADDON60_CARD_ID)) {
+          addon60_injectCardIntoAdminPanel();
+        }
+      }, 60);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon60_startObserver);
+  } else {
+    addon60_startObserver();
+  }
+})();
