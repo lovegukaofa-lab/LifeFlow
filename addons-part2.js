@@ -12458,3 +12458,237 @@
     addon70_bootstrap();
   }
 })();
+/* === 71. HOTFIX: RESTORE REGISTER TAB SWITCH & REGISTRATION SUBMIT (APPEND-ONLY) === */
+(function initAddon71() {
+  const ADDON71_MALE_URL = 'https://i.ibb.co/LXJQcF1y/file-00000000aaec8211ae6d59fbafaaaba4.png';
+  const ADDON71_FEMALE_URL = 'https://i.ibb.co/Z63jWtJy/1000012894.png';
+  const ADDON71_PENDING_GENDER_KEY = 'addon69_pending_reg_gender_v1';
+
+  let addon71_mode = 'login'; // 'login' | 'register'
+  let addon71_gender = localStorage.getItem(ADDON71_PENDING_GENDER_KEY) || 'male';
+  let addon71_guard = false;
+
+  function addon71_isEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    return false;
+  }
+
+  /* --- 1. บังคับสลับโหมด เข้าสู่ระบบ <-> สมัครสมาชิก ให้ทำงานแน่นอน --- */
+  function addon71_setAuthMode(mode) {
+    addon71_guard = true;
+    try {
+      addon71_mode = mode === 'register' ? 'register' : 'login';
+      const isReg = addon71_mode === 'register';
+      const en = addon71_isEn();
+
+      // เรียกฟังก์ชันสลับแท็บเดิมของระบบหากมี
+      if (typeof window.switchAuthTab === 'function') {
+        try {
+          window.switchAuthTab(addon71_mode);
+        } catch (e) {}
+      }
+
+      // อัปเดตสไตล์ปุ่มแท็บด้านบนทั้ง 2 ปุ่ม
+      const authView = document.getElementById('authView');
+      if (authView) {
+        const btns = Array.from(authView.querySelectorAll('button'));
+        btns.forEach((b) => {
+          const txt = (b.textContent || '').trim();
+          if (txt.includes('เข้าสู่ระบบ') || txt.toLowerCase() === 'login') {
+            if (b.id !== 'authSubmitBtn' && b.type !== 'submit') {
+              b.style.background = !isReg ? '#65BFA5' : 'rgba(255,255,255,0.06)';
+              b.style.color = !isReg ? '#17233B' : '#F3F0E8';
+            }
+          }
+          if (txt.includes('สมัครสมาชิก') || txt.toLowerCase() === 'register') {
+            if (b.id !== 'authSubmitBtn' && b.type !== 'submit') {
+              b.style.background = isReg ? '#65BFA5' : 'rgba(255,255,255,0.06)';
+              b.style.color = isReg ? '#17233B' : '#F3F0E8';
+            }
+          }
+        });
+      }
+
+      // แสดง/ซ่อนช่องกรอกชื่อผู้ใช้งาน (Display Name)
+      const displayInput = document.getElementById('authDisplayName');
+      if (displayInput) {
+        displayInput.style.setProperty('display', isReg ? 'block' : 'none', 'important');
+        if (displayInput.parentElement && displayInput.parentElement.id !== 'authView') {
+          const pTag = displayInput.previousElementSibling;
+          if (pTag && pTag.tagName === 'LABEL') {
+            pTag.style.setProperty('display', isReg ? 'block' : 'none', 'important');
+          }
+        }
+      }
+
+      // แสดง/ซ่อนกล่องเลือกเพศ (จากส่วนที่ 69 หรือสร้างใหม่หากไม่มี)
+      addon71_renderGenderBox(isReg);
+
+      // อัปเดตข้อความปุ่ม Submit ด้านล่าง
+      const submitBtn =
+        document.getElementById('authSubmitBtn') ||
+        (authView && authView.querySelector('button[type="submit"], button:last-of-type'));
+      if (submitBtn) {
+        submitBtn.textContent = isReg
+          ? en
+            ? 'Create Account'
+            : 'สมัครสมาชิก'
+          : en
+          ? 'Login'
+          : 'เข้าสู่ระบบ';
+      }
+    } finally {
+      addon71_guard = false;
+    }
+  }
+
+  /* --- 2. กล่องเลือกเพศตอนสมัครสมาชิก --- */
+  function addon71_renderGenderBox(show) {
+    const displayInput = document.getElementById('authDisplayName');
+    if (!displayInput) return;
+
+    let wrap = document.getElementById('addon69_reg_gender_wrap');
+    if (!show) {
+      if (wrap) wrap.style.setProperty('display', 'none', 'important');
+      return;
+    }
+
+    const en = addon71_isEn();
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.id = 'addon69_reg_gender_wrap';
+      displayInput.insertAdjacentElement('afterend', wrap);
+    }
+
+    wrap.style.setProperty('display', 'block', 'important');
+    wrap.style.margin = '10px 0 14px 0';
+    wrap.style.padding = '12px';
+    wrap.style.borderRadius = '14px';
+    wrap.style.border = '1px solid rgba(255,255,255,0.12)';
+    wrap.style.background = 'rgba(255,255,255,0.04)';
+
+    wrap.innerHTML = `
+      <div style="font-size:13px;font-weight:700;margin-bottom:8px;color:#F3F0E8;">
+        ${en ? 'Select Main Character Gender' : 'เลือกเพศตัวละครหลักของคุณ'}
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <button type="button" data-a71-g="male" style="display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 8px;border-radius:12px;border:2px solid ${
+          addon71_gender === 'male' ? '#65BFA5' : 'rgba(255,255,255,0.14)'
+        };background:${
+      addon71_gender === 'male' ? 'rgba(101,191,165,0.18)' : 'rgba(23,35,59,0.7)'
+    };color:#F3F0E8;cursor:pointer;">
+          <img src="${ADDON71_MALE_URL}" alt="Male" style="width:52px;height:52px;object-fit:contain;" />
+          <span style="font-size:13px;font-weight:700;">${en ? 'Male' : 'ชาย (Male)'}</span>
+        </button>
+        <button type="button" data-a71-g="female" style="display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 8px;border-radius:12px;border:2px solid ${
+          addon71_gender === 'female' ? '#65BFA5' : 'rgba(255,255,255,0.14)'
+        };background:${
+      addon71_gender === 'female' ? 'rgba(101,191,165,0.18)' : 'rgba(23,35,59,0.7)'
+    };color:#F3F0E8;cursor:pointer;">
+          <img src="${ADDON71_FEMALE_URL}" alt="Female" style="width:52px;height:52px;object-fit:contain;" />
+          <span style="font-size:13px;font-weight:700;">${en ? 'Female' : 'หญิง (Female)'}</span>
+        </button>
+      </div>
+    `;
+
+    wrap.querySelectorAll('[data-a71-g]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        addon71_gender = btn.getAttribute('data-a71-g') === 'female' ? 'female' : 'male';
+        localStorage.setItem(ADDON71_PENDING_GENDER_KEY, addon71_gender);
+        addon71_renderGenderBox(true);
+      });
+    });
+  }
+
+  /* --- 3. ผูก Event Click ให้ปุ่มแท็บ "เข้าสู่ระบบ" และ "สมัครสมาชิก" โดยตรง --- */
+  function addon71_bindAuthTabs() {
+    const authView = document.getElementById('authView');
+    if (!authView) return;
+
+    const buttons = Array.from(authView.querySelectorAll('button'));
+    buttons.forEach((btn) => {
+      if (btn.dataset.addon71Bound === '1') return;
+      const txt = (btn.textContent || '').trim();
+      const isSubmit =
+        btn.id === 'authSubmitBtn' ||
+        btn.type === 'submit' ||
+        btn === buttons[buttons.length - 1];
+
+      if (!isSubmit && (txt.includes('สมัครสมาชิก') || txt.toLowerCase() === 'register')) {
+        btn.dataset.addon71Bound = '1';
+        btn.style.pointerEvents = 'auto';
+        btn.style.cursor = 'pointer';
+        btn.addEventListener(
+          'click',
+          (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            addon71_setAuthMode('register');
+          },
+          true
+        );
+      } else if (!isSubmit && (txt.includes('เข้าสู่ระบบ') || txt.toLowerCase() === 'login')) {
+        btn.dataset.addon71Bound = '1';
+        btn.style.pointerEvents = 'auto';
+        btn.style.cursor = 'pointer';
+        btn.addEventListener(
+          'click',
+          (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            addon71_setAuthMode('login');
+          },
+          true
+        );
+      }
+    });
+  }
+
+  /* --- 4. ห่อหุ้ม handleAuth ให้รองรับการสมัครสมาชิกเมื่ออยู่ในโหมด register --- */
+  const addon71_prevHandleAuth = window.handleAuth;
+  window.handleAuth = async function () {
+    // ตรวจสอบว่าผู้ใช้กรอก Display Name หรืออยู่ในโหมดสมัครสมาชิก
+    const displayInput = document.getElementById('authDisplayName');
+    if (addon71_mode === 'register' && displayInput) {
+      displayInput.style.display = 'block';
+    }
+    const res =
+      typeof addon71_prevHandleAuth === 'function'
+        ? await addon71_prevHandleAuth.apply(this, arguments)
+        : undefined;
+
+    try {
+      const u = typeof currentUser !== 'undefined' ? currentUser : window.currentUser;
+      if (u && addon71_mode === 'register') {
+        u.gender = addon71_gender;
+        u.rpgSprite = addon71_gender === 'female' ? ADDON71_FEMALE_URL : ADDON71_MALE_URL;
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      }
+    } catch (e) {}
+    return res;
+  };
+
+  function addon71_init() {
+    addon71_bindAuthTabs();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon71_init);
+  } else {
+    addon71_init();
+  }
+
+  // เฝ้าดูเฉพาะตอน DOM ของ #authView เปลี่ยนแปลง
+  const authEl = document.getElementById('authView') || document.body;
+  if (authEl) {
+    const obs = new MutationObserver(() => {
+      if (addon71_guard) return;
+      addon71_bindAuthTabs();
+    });
+    obs.observe(authEl, { childList: true, subtree: true });
+  }
+})();
