@@ -15106,3 +15106,125 @@
     addon79_init();
   }
 })();
+/* === 80. LOCK COMPANION BOX POSITION AGAINST LEGACY DOM MOVERS === */
+(function initAddon80() {
+  const ADDON80_TARGET_ID = 'addonRpgCompanionBox';
+  const ADDON80_STYLE_ID = 'addon80_position_lock_styles';
+
+  if (typeof window.__addon80_allowMove === 'undefined') {
+    window.__addon80_allowMove = false;
+  }
+
+  /* --- 1. ตรวจสอบว่าเป็น Element เป้าหมาย (#addonRpgCompanionBox) หรือไม่ --- */
+  function addon80_isTargetBox(addon80_node) {
+    return Boolean(
+      addon80_node &&
+      addon80_node.nodeType === 1 &&
+      addon80_node.id === ADDON80_TARGET_ID
+    );
+  }
+
+  /* --- 2. ห่อหุ้ม (Monkey-Patch) Element.prototype.insertBefore และ insertAdjacentElement --- */
+  if (!Element.prototype.__addon80_domPatched) {
+    Element.prototype.__addon80_domPatched = true;
+
+    const addon80_origInsertBefore = Element.prototype.insertBefore;
+    Element.prototype.insertBefore = function (addon80_newNode, addon80_referenceNode) {
+      if (addon80_isTargetBox(addon80_newNode) && !window.__addon80_allowMove) {
+        return addon80_newNode;
+      }
+      return addon80_origInsertBefore.call(this, addon80_newNode, addon80_referenceNode);
+    };
+
+    const addon80_origInsertAdjacentElement = Element.prototype.insertAdjacentElement;
+    if (typeof addon80_origInsertAdjacentElement === 'function') {
+      Element.prototype.insertAdjacentElement = function (addon80_position, addon80_element) {
+        if (addon80_isTargetBox(addon80_element) && !window.__addon80_allowMove) {
+          return addon80_element;
+        }
+        return addon80_origInsertAdjacentElement.call(this, addon80_position, addon80_element);
+      };
+    }
+  }
+
+  /* --- 3. ฉีด CSS ล็อกลำดับการแสดงผลให้ #addonRpgCompanionBox อยู่เหนือ #cozy_welcome_header เสมอ --- */
+  function addon80_injectStyles() {
+    if (document.getElementById(ADDON80_STYLE_ID)) return;
+    const addon80_style = document.createElement('style');
+    addon80_style.id = ADDON80_STYLE_ID;
+    addon80_style.textContent = `
+      html body #sec-dashboard #addonRpgCompanionBox,
+      html body #sec-today #addonRpgCompanionBox {
+        display: block !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        order: -10 !important;
+      }
+    `;
+    document.head.appendChild(addon80_style);
+  }
+
+  /* --- 4. จัดวางตำแหน่งที่ถูกต้องเพียงครั้งเดียวตอนเริ่มต้นด้วยธง __addon80_allowMove --- */
+  function addon80_placeBoxOnce() {
+    addon80_injectStyles();
+
+    const addon80_dash =
+      document.getElementById('sec-dashboard') || document.getElementById('sec-today');
+    const addon80_box = document.getElementById(ADDON80_TARGET_ID);
+    if (!addon80_dash || !addon80_box) return false;
+
+    const addon80_welcome = document.getElementById('cozy_welcome_header');
+    const addon80_alreadyFirst =
+      addon80_box.parentNode === addon80_dash &&
+      (addon80_welcome
+        ? addon80_box.nextElementSibling === addon80_welcome
+        : addon80_dash.firstElementChild === addon80_box);
+
+    if (!addon80_alreadyFirst) {
+      window.__addon80_allowMove = true;
+      try {
+        if (addon80_welcome && addon80_welcome.parentNode === addon80_dash) {
+          addon80_dash.insertBefore(addon80_box, addon80_welcome);
+        } else {
+          addon80_dash.insertBefore(addon80_box, addon80_dash.firstChild);
+        }
+      } finally {
+        window.__addon80_allowMove = false;
+      }
+    }
+
+    addon80_box.classList.remove('addon78_hidden_tab');
+    if (addon80_box.style.display === 'none') {
+      addon80_box.style.removeProperty('display');
+    }
+    return true;
+  }
+
+  /* --- 5. Non-destructive Wrap เฉพาะตอน bootApp / renderRpgCompanionBox หากกล่องเพิ่งถูกสร้าง --- */
+  const addon80_prevBootApp = window.bootApp;
+  window.bootApp = function () {
+    const addon80_res =
+      typeof addon80_prevBootApp === 'function'
+        ? addon80_prevBootApp.apply(this, arguments)
+        : undefined;
+    addon80_placeBoxOnce();
+    return addon80_res;
+  };
+
+  const addon80_prevRenderRpgCompanionBox = window.renderRpgCompanionBox;
+  window.renderRpgCompanionBox = function () {
+    const addon80_res =
+      typeof addon80_prevRenderRpgCompanionBox === 'function'
+        ? addon80_prevRenderRpgCompanionBox.apply(this, arguments)
+        : undefined;
+    addon80_placeBoxOnce();
+    return addon80_res;
+  };
+
+  /* --- 6. เรียกจัดวางครั้งแรกทันที (และเผื่อกรณี DOM ยังโหลดไม่เสร็จ) --- */
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon80_placeBoxOnce, { once: true });
+  } else {
+    addon80_placeBoxOnce();
+  }
+})();
