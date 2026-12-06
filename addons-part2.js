@@ -15497,3 +15497,240 @@
     addon81_restoreCompanionBox();
   }
 })();
+/* === 82. FORCE CREATE & PIN RPG COMPANION BOX ABOVE WELCOME HEADER === */
+(function initAddon82() {
+  const ADDON82_STYLE_ID = 'addon82_force_visible_styles';
+  const ADDON82_BOX_ID = 'addonRpgCompanionBox';
+  const ADDON82_SPRITE_ID = 'addon82_character_img';
+  const ADDON82_MALE_URL = 'https://i.ibb.co/LXJQcF1y/file-00000000aaec8211ae6d59fbafaaaba4.png';
+  const ADDON82_FEMALE_URL = 'https://i.ibb.co/Z63jWtJy/1000012894.png';
+
+  /* --- 1. ดึงเพศปัจจุบันของผู้ใช้ --- */
+  function addon82_getGender() {
+    try {
+      const addon82_sel = document.getElementById('addon69_settings_gender_select');
+      if (addon82_sel && addon82_sel.value) {
+        return String(addon82_sel.value).trim().toLowerCase() === 'female' ? 'female' : 'male';
+      }
+      const addon82_u = (typeof currentUser !== 'undefined' && currentUser) || window.currentUser;
+      const addon82_g =
+        addon82_u &&
+        (addon82_u.gender ||
+          addon82_u.sex ||
+          (addon82_u.bioData && addon82_u.bioData.gender) ||
+          (addon82_u.settings && addon82_u.settings.gender));
+      if (String(addon82_g || '').trim().toLowerCase() === 'female') return 'female';
+      if (String(localStorage.getItem('addon69_companion_gender') || '').trim().toLowerCase() === 'female') {
+        return 'female';
+      }
+    } catch (e) {}
+    return 'male';
+  }
+
+  /* --- 2. ฉีด CSS ความสำคัญสูงสุดชนะทุกกฎของส่วนที่ 1-81 --- */
+  function addon82_injectStyles() {
+    let addon82_style = document.getElementById(ADDON82_STYLE_ID);
+    if (!addon82_style) {
+      addon82_style = document.createElement('style');
+      addon82_style.id = ADDON82_STYLE_ID;
+      document.head.appendChild(addon82_style);
+    }
+    addon82_style.textContent = `
+      html body #sec-dashboard #${ADDON82_BOX_ID},
+      html body #sec-today #${ADDON82_BOX_ID},
+      html body .app-container #${ADDON82_BOX_ID},
+      html body #${ADDON82_BOX_ID} {
+        display: block !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        position: relative !important;
+        z-index: 5 !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        height: auto !important;
+        min-height: 150px !important;
+        margin: 12px 0 !important;
+        padding: 14px !important;
+        background: linear-gradient(145deg, rgba(22, 31, 48, 0.96), rgba(15, 22, 36, 0.98)) !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
+        border-radius: 18px !important;
+        box-sizing: border-box !important;
+        overflow: visible !important;
+      }
+
+      html body #${ADDON82_BOX_ID}.addon82_hide_on_other_page {
+        display: none !important;
+      }
+
+      html body #${ADDON82_BOX_ID} .rpg-sprite-stage {
+        width: 104px !important;
+        min-width: 104px !important;
+        max-width: 104px !important;
+        height: 126px !important;
+        min-height: 126px !important;
+        flex: 0 0 104px !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        background: #0B111E !important;
+        border-radius: 14px !important;
+        border: 1px solid rgba(255, 255, 255, 0.12) !important;
+        overflow: hidden !important;
+        margin: 0 !important;
+        padding: 4px !important;
+        box-sizing: border-box !important;
+      }
+
+      html body #${ADDON82_BOX_ID} .rpg-sprite-stage img:not(#${ADDON82_SPRITE_ID}) {
+        display: none !important;
+      }
+
+      html body #${ADDON82_BOX_ID} .rpg-sprite-stage #${ADDON82_SPRITE_ID} {
+        width: 96px !important;
+        height: 116px !important;
+        max-width: 96px !important;
+        max-height: 116px !important;
+        object-fit: contain !important;
+        object-position: center center !important;
+        image-rendering: pixelated !important;
+        filter: none !important;
+        opacity: 1 !important;
+        visibility: visible !important;
+        animation: none !important;
+        transition: none !important;
+        display: block !important;
+        margin: auto !important;
+      }
+    `;
+  }
+
+  /* --- 3. สร้างกล่องตัวละครสำรองอัตโนมัติหากฟังก์ชันเดิมไม่สร้าง --- */
+  function addon82_buildFallbackBox() {
+    const addon82_u = (typeof currentUser !== 'undefined' && currentUser) || window.currentUser || {};
+    const addon82_lv = addon82_u.level || 1;
+    const addon82_name = addon82_u.name || 'ผู้กล้าหนี F';
+
+    const addon82_div = document.createElement('div');
+    addon82_div.id = ADDON82_BOX_ID;
+    addon82_div.className = 'card';
+    addon82_div.innerHTML = `
+      <div style="display:flex; align-items:center; gap:14px;">
+        <div class="rpg-sprite-stage"></div>
+        <div style="flex:1; min-width:0;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
+            <span style="font-weight:700; font-size:15px; color:#F8FAFC;">คู่หูนักผจญภัย</span>
+            <span style="font-size:11px; padding:2px 8px; border-radius:999px; background:rgba(56,189,248,0.16); color:#38BDF8; font-weight:600;">Lv.${addon82_lv}</span>
+          </div>
+          <div style="font-size:12px; color:#94A3B8; margin-bottom:8px;">สถานะ: พร้อมลุยภารกิจกับ ${addon82_name}</div>
+          <div style="font-size:12.5px; color:#E2E8F0; background:rgba(15,23,42,0.65); padding:8px 10px; border-radius:10px; border:1px solid rgba(255,255,255,0.06); min-height:42px; display:flex; align-items:center;">
+            "วันนี้ก็มาสะสมแต้มวินัยไปด้วยกันนะ!"
+          </div>
+        </div>
+      </div>
+    `;
+    return addon82_div;
+  }
+
+  /* --- 4. บังคับปักหมุดไว้เหนือ #cozy_welcome_header ใน #sec-dashboard และแสดงผลทันที --- */
+  function addon82_mountAndShow() {
+    addon82_injectStyles();
+
+    const addon82_dash =
+      document.getElementById('sec-dashboard') || document.getElementById('sec-today');
+    const addon82_welcome = document.getElementById('cozy_welcome_header');
+
+    // หากยังไม่เข้าสู่ระบบ (ยังไม่เห็นการ์ดโปรไฟล์หรือหน้าหลัก) ยังไม่ต้องสร้าง
+    const addon82_profHp = document.getElementById('profHpFill');
+    if (!addon82_dash && !addon82_welcome && !addon82_profHp) return;
+
+    let addon82_box = document.getElementById(ADDON82_BOX_ID);
+    if (!addon82_box) {
+      if (typeof window.renderRpgCompanionBox === 'function') {
+        try {
+          window.renderRpgCompanionBox();
+        } catch (e) {}
+        addon82_box = document.getElementById(ADDON82_BOX_ID);
+      }
+      if (!addon82_box) {
+        addon82_box = addon82_buildFallbackBox();
+      }
+    }
+
+    // ปลดล็อกธงของส่วนที่ 80 เพื่อย้ายกล่องมาวางเหนือ #cozy_welcome_header ใน #sec-dashboard
+    const addon82_prevFlag = Boolean(window.__addon80_allowMove);
+    window.__addon80_allowMove = true;
+    try {
+      if (addon82_welcome && addon82_welcome.parentNode) {
+        if (addon82_welcome.previousElementSibling !== addon82_box) {
+          addon82_welcome.parentNode.insertBefore(addon82_box, addon82_welcome);
+        }
+      } else if (addon82_dash) {
+        if (addon82_dash.firstElementChild !== addon82_box) {
+          addon82_dash.insertBefore(addon82_box, addon82_dash.firstChild);
+        }
+      } else if (addon82_profHp) {
+        const addon82_card = addon82_profHp.closest('.card') || addon82_profHp.parentElement;
+        if (addon82_card && addon82_card.parentNode && addon82_card.nextElementSibling !== addon82_box) {
+          addon82_card.insertAdjacentElement('afterend', addon82_box);
+        }
+      }
+    } finally {
+      window.__addon80_allowMove = addon82_prevFlag;
+    }
+
+    // ล้างคลาสซ่อนทั้งหมดจากส่วนที่ 78 และ 81
+    addon82_box.classList.remove('addon78_hidden_tab', 'addon81_other_tab_hidden', 'addon82_hide_on_other_page', 'hidden');
+    addon82_box.style.setProperty('display', 'block', 'important');
+    addon82_box.style.setProperty('visibility', 'visible', 'important');
+    addon82_box.style.setProperty('opacity', '1', 'important');
+
+    // อัปเดตรูปตัวละครตามเพศ
+    let addon82_stage = addon82_box.querySelector('.rpg-sprite-stage');
+    if (!addon82_stage) {
+      addon82_stage = document.createElement('div');
+      addon82_stage.className = 'rpg-sprite-stage';
+      addon82_box.prepend(addon82_stage);
+    }
+
+    const addon82_url = addon82_getGender() === 'female' ? ADDON82_FEMALE_URL : ADDON82_MALE_URL;
+    let addon82_img = document.getElementById(ADDON82_SPRITE_ID);
+    if (!addon82_img) {
+      addon82_img = document.createElement('img');
+      addon82_img.id = ADDON82_SPRITE_ID;
+      addon82_img.alt = 'Companion';
+      addon82_stage.appendChild(addon82_img);
+    } else if (addon82_img.parentNode !== addon82_stage) {
+      addon82_stage.appendChild(addon82_img);
+    }
+
+    if (addon82_img.getAttribute('src') !== addon82_url) {
+      addon82_img.setAttribute('src', addon82_url);
+    }
+  }
+
+  /* --- 5. เรียกทำงานทันที และดักจับจังหวะโหลดข้อมูลผู้ใช้เสร็จ --- */
+  addon82_mountAndShow();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon82_mountAndShow);
+  }
+  window.addEventListener('load', addon82_mountAndShow);
+
+  // เช็กซ้ำ 4 ครั้งช่วง 2 วินาทีแรกหลังเปิดแอป (กรณี Firebase/LocalStorage โหลดช้ากว่าสคริปต์)
+  [150, 500, 1000, 2000].forEach(function (addon82_delay) {
+    setTimeout(addon82_mountAndShow, addon82_delay);
+  });
+
+  // Wrap ฟังก์ชันหลักแบบไม่ทำลายของเดิม
+  ['bootApp', 'renderAll', 'showSection', 'renderRpgCompanionBox'].forEach(function (addon82_fn) {
+    const addon82_orig = window[addon82_fn];
+    if (typeof addon82_orig === 'function' && !addon82_orig.__addon82Wrapped) {
+      const addon82_wrapped = function () {
+        const addon82_res = addon82_orig.apply(this, arguments);
+        addon82_mountAndShow();
+        return addon82_res;
+      };
+      addon82_wrapped.__addon82Wrapped = true;
+      window[addon82_fn] = addon82_wrapped;
+    }
+  });
+})();
