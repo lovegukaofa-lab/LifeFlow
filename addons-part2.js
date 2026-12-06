@@ -12692,3 +12692,195 @@
     obs.observe(authEl, { childList: true, subtree: true });
   }
 })();
+/* === 72. APPEND-ONLY ZERO-LOOP REGISTER TAB & OBSERVER SHIELD === */
+(function initAddon72() {
+  const ADDON72_MALE_URL = 'https://i.ibb.co/LXJQcF1y/file-00000000aaec8211ae6d59fbafaaaba4.png';
+  const ADDON72_FEMALE_URL = 'https://i.ibb.co/Z63jWtJy/1000012894.png';
+  const ADDON72_GENDER_KEY = 'addon69_pending_reg_gender_v1';
+
+  /* 1. ดักบล็อก MutationObserver ที่เฝ้าดู attributeFilter: ['style', 'class'] บน document.body (ต้นเหตุที่ทำให้ค้าง) */
+  if (!window.__addon72_obsPatched && typeof MutationObserver !== 'undefined') {
+    window.__addon72_obsPatched = true;
+    const origObserve = MutationObserver.prototype.observe;
+    MutationObserver.prototype.observe = function (target, options) {
+      if (
+        target === document.body &&
+        options &&
+        options.attributes === true &&
+        Array.isArray(options.attributeFilter) &&
+        options.attributeFilter.includes('style') &&
+        options.attributeFilter.includes('class')
+      ) {
+        return; // บล็อกตัวที่วนลูปค้างจากด้านล่างสุดทันที
+      }
+      return origObserve.apply(this, arguments);
+    };
+  }
+
+  let addon72_isRegister = false;
+  let addon72_gender = localStorage.getItem(ADDON72_GENDER_KEY) || 'male';
+
+  function addon72_isEn() {
+    return typeof window._forceAddonLang === 'string' && window._forceAddonLang.toLowerCase() === 'en';
+  }
+
+  function addon72_switchMode(toRegister) {
+    addon72_isRegister = !!toRegister;
+    const en = addon72_isEn();
+    const authView = document.getElementById('authView');
+    if (!authView) return;
+
+    if (typeof window.switchAuthTab === 'function') {
+      try {
+        window.switchAuthTab(addon72_isRegister ? 'register' : 'login');
+      } catch (e) {}
+    }
+
+    const allBtns = Array.from(authView.querySelectorAll('button'));
+    const submitBtn =
+      document.getElementById('authSubmitBtn') ||
+      authView.querySelector('button[type="submit"]') ||
+      allBtns[allBtns.length - 1];
+
+    allBtns.forEach((b) => {
+      if (b === submitBtn || b.hasAttribute('data-addon72-gender')) return;
+      const t = (b.textContent || '').trim();
+      if (t.includes('เข้าสู่ระบบ') || t.toLowerCase().includes('login')) {
+        b.style.background = !addon72_isRegister ? '#65BFA5' : 'rgba(255,255,255,0.08)';
+        b.style.color = !addon72_isRegister ? '#17233B' : '#F3F0E8';
+      } else if (t.includes('สมัครสมาชิก') || t.toLowerCase().includes('register')) {
+        b.style.background = addon72_isRegister ? '#65BFA5' : 'rgba(255,255,255,0.08)';
+        b.style.color = addon72_isRegister ? '#17233B' : '#F3F0E8';
+      }
+    });
+
+    const nameInput = document.getElementById('authDisplayName');
+    if (nameInput) {
+      nameInput.style.setProperty('display', addon72_isRegister ? 'block' : 'none', 'important');
+      const prev = nameInput.previousElementSibling;
+      if (prev && prev.tagName === 'LABEL') {
+        prev.style.setProperty('display', addon72_isRegister ? 'block' : 'none', 'important');
+      }
+    }
+
+    addon72_renderGenderPicker(addon72_isRegister);
+
+    if (submitBtn) {
+      submitBtn.textContent = addon72_isRegister
+        ? en
+          ? 'Create Account'
+          : 'สมัครสมาชิก'
+        : en
+        ? 'Login'
+        : 'เข้าสู่ระบบ';
+    }
+  }
+
+  function addon72_renderGenderPicker(visible) {
+    const nameInput = document.getElementById('authDisplayName');
+    if (!nameInput) return;
+
+    let box = document.getElementById('addon69_reg_gender_wrap');
+    if (!visible) {
+      if (box) box.style.setProperty('display', 'none', 'important');
+      return;
+    }
+
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'addon69_reg_gender_wrap';
+      nameInput.insertAdjacentElement('afterend', box);
+    }
+
+    const en = addon72_isEn();
+    box.style.cssText =
+      'display:block !important;margin:10px 0 14px 0;padding:12px;border-radius:14px;border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.05);';
+
+    box.innerHTML = `
+      <div style="font-size:13px;font-weight:700;margin-bottom:8px;color:#F3F0E8;">
+        ${en ? 'Select Main Character Gender' : 'เลือกเพศตัวละครหลักของคุณ'}
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <button type="button" data-addon72-gender="male" style="display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 8px;border-radius:12px;border:2px solid ${
+          addon72_gender === 'male' ? '#65BFA5' : 'rgba(255,255,255,0.15)'
+        };background:${
+      addon72_gender === 'male' ? 'rgba(101,191,165,0.2)' : 'rgba(23,35,59,0.75)'
+    };color:#F3F0E8;cursor:pointer;">
+          <img src="${ADDON72_MALE_URL}" alt="Male" style="width:52px;height:52px;object-fit:contain;" />
+          <span style="font-size:13px;font-weight:700;">${en ? 'Male' : 'ชาย (Male)'}</span>
+        </button>
+        <button type="button" data-addon72-gender="female" style="display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 8px;border-radius:12px;border:2px solid ${
+          addon72_gender === 'female' ? '#65BFA5' : 'rgba(255,255,255,0.15)'
+        };background:${
+      addon72_gender === 'female' ? 'rgba(101,191,165,0.2)' : 'rgba(23,35,59,0.75)'
+    };color:#F3F0E8;cursor:pointer;">
+          <img src="${ADDON72_FEMALE_URL}" alt="Female" style="width:52px;height:52px;object-fit:contain;" />
+          <span style="font-size:13px;font-weight:700;">${en ? 'Female' : 'หญิง (Female)'}</span>
+        </button>
+      </div>
+    `;
+
+    box.querySelectorAll('[data-addon72-gender]').forEach((btn) => {
+      btn.onclick = function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        addon72_gender = btn.getAttribute('data-addon72-gender') === 'female' ? 'female' : 'male';
+        localStorage.setItem(ADDON72_GENDER_KEY, addon72_gender);
+        addon72_renderGenderPicker(true);
+      };
+    });
+  }
+
+  document.addEventListener(
+    'click',
+    function (e) {
+      const btn = e.target && e.target.closest ? e.target.closest('#authView button') : null;
+      if (!btn || btn.hasAttribute('data-addon72-gender')) return;
+
+      const authView = document.getElementById('authView');
+      if (!authView) return;
+
+      const allBtns = Array.from(authView.querySelectorAll('button'));
+      const submitBtn =
+        document.getElementById('authSubmitBtn') ||
+        authView.querySelector('button[type="submit"]') ||
+        allBtns[allBtns.length - 1];
+
+      if (btn === submitBtn) return;
+
+      const label = (btn.textContent || '').trim();
+      if (label.includes('สมัครสมาชิก') || label.toLowerCase().includes('register')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        addon72_switchMode(true);
+      } else if (label.includes('เข้าสู่ระบบ') || label.toLowerCase().includes('login')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        addon72_switchMode(false);
+      }
+    },
+    true
+  );
+
+  const addon72_prevHandleAuth = window.handleAuth;
+  window.handleAuth = async function () {
+    const nameInput = document.getElementById('authDisplayName');
+    if (addon72_isRegister && nameInput) {
+      nameInput.style.setProperty('display', 'block', 'important');
+    }
+    const res =
+      typeof addon72_prevHandleAuth === 'function'
+        ? await addon72_prevHandleAuth.apply(this, arguments)
+        : undefined;
+
+    try {
+      const u = typeof currentUser !== 'undefined' ? currentUser : window.currentUser;
+      if (u && addon72_isRegister) {
+        u.gender = addon72_gender;
+        u.rpgSprite = addon72_gender === 'female' ? ADDON72_FEMALE_URL : ADDON72_MALE_URL;
+        if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+      }
+    } catch (err) {}
+    return res;
+  };
+})();
