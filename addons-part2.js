@@ -15228,3 +15228,27 @@
     addon80_placeBoxOnce();
   }
 })();
+/* === FIX BIO MODAL FREEZE (หยุดลูปตีกันระหว่างส่วนที่ 44, 47 และ 48) === */
+(function fixBioModalFreeze() {
+  // 1. ล้างปุ่มที่ค้างอยู่และป้องกันการสร้างซ้ำซ้อน
+  const cleanupConflictButtons = () => {
+    ['addon44BioWorkBtn', 'addon47BioWorkBtn'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.remove();
+    });
+  };
+
+  // 2. ครอบทับ openBioModal ให้ทำงานแบบสะอาด ไม่กระตุ้น Observer วนลูป
+  const _origOpenBio = window.openBioModal;
+  window.openBioModal = function (...args) {
+    cleanupConflictButtons();
+    const res = typeof _origOpenBio === 'function' ? _origOpenBio.apply(this, args) : undefined;
+    
+    // ตรวจสอบให้แน่ใจว่าตัว Modal สามารถกดโต้ตอบได้ (ไม่โดน overlay บัง)
+    const bioModal = document.getElementById('bioProfileModal');
+    if (bioModal) {
+      bioModal.style.pointerEvents = 'auto';
+    }
+    return res;
+  };
+})();
