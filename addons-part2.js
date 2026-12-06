@@ -11618,3 +11618,543 @@
     addon68_obs.observe(document.body, { childList: true, subtree: true, characterData: true });
   }
 })();
+/* === 69. GENDER SELECTION AT REGISTRATION & NEW STUDENT SPRITES (APPEND-ONLY) === */
+(function initAddon69() {
+  const ADDON69_MALE_URL = 'https://i.ibb.co/LXJQcF1y/file-00000000aaec8211ae6d59fbafaaaba4.png';
+  const ADDON69_FEMALE_URL = 'https://i.ibb.co/Z63jWtJy/1000012894.png';
+  const ADDON69_LEGACY_DEFAULT_SUBSTR = '1000012736';
+  const ADDON69_PENDING_GENDER_KEY = 'addon69_pending_reg_gender_v1';
+  const ADDON69_STYLE_ID = 'addon69_gender_sprite_styles';
+
+  let addon69_selectedRegGender = localStorage.getItem(ADDON69_PENDING_GENDER_KEY) || 'male';
+  let addon69_processedCache = {}; // url -> dataUrl (cutout black bg)
+  let addon69_observerGuard = false;
+
+  /* --- 1. Helpers: ภาษา, ผู้ใช้ปัจจุบัน, URL ตัวละครตามเพศ --- */
+  function addon69_isEn() {
+    if (typeof window._forceAddonLang === 'string') {
+      return window._forceAddonLang.toLowerCase() === 'en';
+    }
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+        return String(currentUser.settings.lang).toLowerCase() === 'en';
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function addon69_getUser() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) return currentUser;
+    } catch (e) {}
+    return window.currentUser || null;
+  }
+
+  function addon69_normalizeGender(g) {
+    return String(g || '').toLowerCase().trim() === 'female' ? 'female' : 'male';
+  }
+
+  function addon69_getRawSpriteUrl(gender) {
+    return addon69_normalizeGender(gender) === 'female' ? ADDON69_FEMALE_URL : ADDON69_MALE_URL;
+  }
+
+  function addon69_isDefaultOrLegacySprite(spriteVal) {
+    const s = String(spriteVal || '').trim();
+    if (!s) return true;
+    if (s.includes(ADDON69_LEGACY_DEFAULT_SUBSTR)) return true;
+    if (s === ADDON69_MALE_URL || s === ADDON69_FEMALE_URL) return true;
+    if (s === addon69_processedCache[ADDON69_MALE_URL] || s === addon69_processedCache[ADDON69_FEMALE_URL]) {
+      return true;
+    }
+    return false;
+  }
+
+  /* --- 2. ฟังก์ชันตัดพื้นหลังสีดำขอบภาพอัตโนมัติ (Flood-Fill Edge Black Keying) --- */
+  function addon69_cutoutBlackEdgeBg(imgUrl) {
+    if (!imgUrl || addon69_processedCache[imgUrl]) {
+      return Promise.resolve(addon69_processedCache[imgUrl] || imgUrl);
+    }
+
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = function () {
+        try {
+          const w = img.naturalWidth || img.width;
+          const h = img.naturalHeight || img.height;
+          if (!w || !h) {
+            resolve(imgUrl);
+            return;
+          }
+
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(img, 0, 0, w, h);
+
+          const imgData = ctx.getImageData(0, 0, w, h);
+          const data = imgData.data;
+
+          // ตรวจมุมภาพ 4 มุมว่าเป็นสีดำทึบหรือไม่ (R,G,B < 26 และ Alpha > 200)
+          const isDarkPixel = (idx) =>
+            data[idx + 3] > 200 && data[idx] < 28 && data[idx + 1] < 28 && data[idx + 2] < 28;
+
+          const corners = [
+            0,
+            (w - 1) * 4,
+            (h - 1) * w * 4,
+            ((h - 1) * w + (w - 1)) * 4
+          ];
+          const hasDarkCorners = corners.some((idx) => isDarkPixel(idx));
+
+          if (!hasDarkCorners) {
+            addon69_processedCache[imgUrl] = imgUrl;
+            resolve(imgUrl);
+            return;
+          }
+
+          // Flood-fill จากขอบภาพทั้งหมดเพื่อตัดเฉพาะพื้นหลังสีดำด้านนอก (ไม่กระทบเส้นผม/รองเท้าสีเข้มด้านใน)
+          const visited = new Uint8Array(w * h);
+          const queue = new Int32Array(w * h);
+          let head = 0;
+          let tail = 0;
+
+          const enqueueIfDark = (x, y) => {
+            const p = y * w + x;
+            if (visited[p]) return;
+            const idx = p * 4;
+            if (isDarkPixel(idx)) {
+              visited[p] = 1;
+              queue[tail++] = p;
+            }
+          };
+
+          for (let x = 0; x < w; x++) {
+            enqueueIfDark(x, 0);
+            enqueueIfDark(x, h - 1);
+          }
+          for (let y = 0; y < h; y++) {
+            enqueueIfDark(0, y);
+            enqueueIfDark(w - 1, y);
+          }
+
+          while (head < tail) {
+            const p = queue[head++];
+            const idx = p * 4;
+            data[idx + 3] = 0; // ทำให้โปร่งใส
+
+            const x = p % w;
+            const y = (p - x) / w;
+            if (x > 0) enqueueIfDark(x - 1, y);
+            if (x + 1 < w) enqueueIfDark(x + 1, y);
+            if (y > 0) enqueueIfDark(x, y - 1);
+            if (y + 1 < h) enqueueIfDark(x, y + 1);
+          }
+
+          // ลดขอบหยักสีดำ 1px รอบตัวละคร
+          for (let y = 1; y < h - 1; y++) {
+            for (let x = 1; x < w - 1; x++) {
+              const p = y * w + x;
+              if (visited[p]) continue;
+              const idx = p * 4;
+              if (data[idx + 3] > 0 && data[idx] < 42 && data[idx + 1] < 42 && data[idx + 2] < 42) {
+                if (visited[p - 1] || visited[p + 1] || visited[p - w] || visited[p + w]) {
+                  data[idx + 3] = Math.round(data[idx + 3] * 0.25);
+                }
+              }
+            }
+          }
+
+          ctx.putImageData(imgData, 0, 0);
+          const cleanDataUrl = canvas.toDataURL('image/png');
+          addon69_processedCache[imgUrl] = cleanDataUrl;
+          resolve(cleanDataUrl);
+        } catch (err) {
+          // กรณีติด CORS fallback ไปใช้ URL ต้นฉบับพร้อม CSS blend/drop-shadow
+          addon69_processedCache[imgUrl] = imgUrl;
+          resolve(imgUrl);
+        }
+      };
+      img.onerror = function () {
+        resolve(imgUrl);
+      };
+      img.src = imgUrl;
+    });
+  }
+
+  /* --- 3. ฉีด CSS สำหรับเวทีตัวละคร & ปุ่มเลือกเพศ (Inline SVG + 16px Mobile Safe) --- */
+  function addon69_injectStyles() {
+    if (document.getElementById(ADDON69_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = ADDON69_STYLE_ID;
+    style.textContent = `
+      /* เวทีตัวละครกลมกลืน ไม่เป็นกรอบสี่เหลี่ยมดำ */
+      #addonRpgCompanionBox .rpg-sprite-stage,
+      .rpg-sprite-stage {
+        background: transparent !important;
+        box-shadow: none !important;
+      }
+      #addonRpgCompanionBox .rpg-sprite-stage img,
+      .rpg-sprite-stage img {
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+        object-fit: contain !important;
+        filter: drop-shadow(0 4px 8px rgba(23, 35, 59, 0.24));
+      }
+
+      /* กล่องเลือกเพศในหน้าสมัครสมาชิก */
+      #addon69_reg_gender_wrap {
+        margin: 10px 0 14px 0;
+        padding: 12px;
+        border-radius: 14px;
+        border: 1px solid var(--border, #E8E3D9);
+        background: var(--card-2, #FAF8F3);
+      }
+      .addon69_gender_grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        margin-top: 8px;
+      }
+      .addon69_gender_card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 10px 8px;
+        border-radius: 12px;
+        border: 2px solid var(--border, #E8E3D9);
+        background: var(--card, #FFFFFF);
+        color: var(--text, #26334A);
+        cursor: pointer;
+        transition: transform 0.14s ease, border-color 0.18s ease, background-color 0.18s ease;
+      }
+      .addon69_gender_card:active {
+        transform: scale(0.97);
+      }
+      .addon69_gender_card.active {
+        border-color: #65BFA5;
+        background: rgba(101, 191, 165, 0.14);
+        box-shadow: 0 3px 10px rgba(101, 191, 165, 0.18);
+      }
+      .addon69_gender_thumb {
+        width: 56px;
+        height: 56px;
+        object-fit: contain;
+        border-radius: 10px;
+        background: transparent;
+      }
+      .addon69_gender_label {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 13px;
+        font-weight: 700;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- 4. อัปเดตตัวละครให้ตรงกับเพศของ currentUser (ลบล้าง URL เก่า 1000012736.png) --- */
+  function addon69_syncUserSpriteWithGender(forceReset = false) {
+    const u = addon69_getUser();
+    if (!u) return false;
+
+    const gender = addon69_normalizeGender(u.gender || addon69_selectedRegGender);
+    u.gender = gender;
+
+    const targetRawUrl = addon69_getRawSpriteUrl(gender);
+    const currentSprite = String(u.rpgSprite || '').trim();
+
+    if (forceReset || addon69_isDefaultOrLegacySprite(currentSprite)) {
+      const resolvedSrc = addon69_processedCache[targetRawUrl] || targetRawUrl;
+      if (u.rpgSprite !== resolvedSrc) {
+        u.rpgSprite = resolvedSrc;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /* --- 5. อัปเดต <img> บนเวทีตัวละครทันทีหลังตัดพื้นหลังสีดำเสร็จ --- */
+  function addon69_refreshStageImages() {
+    const u = addon69_getUser();
+    if (!u) return;
+    const gender = addon69_normalizeGender(u.gender);
+    const rawUrl = addon69_getRawSpriteUrl(gender);
+
+    addon69_cutoutBlackEdgeBg(rawUrl).then((cleanUrl) => {
+      if (addon69_isDefaultOrLegacySprite(u.rpgSprite)) {
+        u.rpgSprite = cleanUrl;
+      }
+      document
+        .querySelectorAll('#addonRpgCompanionBox .rpg-sprite-stage img, .rpg-sprite-stage img')
+        .forEach((img) => {
+          const src = img.getAttribute('src') || '';
+          if (
+            src.includes(ADDON69_LEGACY_DEFAULT_SUBSTR) ||
+            src === ADDON69_MALE_URL ||
+            src === ADDON69_FEMALE_URL
+          ) {
+            img.src = cleanUrl;
+          }
+        });
+    });
+  }
+
+  /* --- 6. แสดง/ซ่อนช่องเลือกเพศในหน้าสมัครสมาชิก (#authView) --- */
+  function addon69_renderAuthGenderPicker() {
+    const authView = document.getElementById('authView');
+    const displayNameInput = document.getElementById('authDisplayName');
+    if (!authView || !displayNameInput) return;
+
+    const isRegisterMode =
+      displayNameInput.offsetParent !== null &&
+      window.getComputedStyle(displayNameInput).display !== 'none';
+
+    let wrap = document.getElementById('addon69_reg_gender_wrap');
+
+    if (!isRegisterMode) {
+      if (wrap) wrap.style.display = 'none';
+      return;
+    }
+
+    const en = addon69_isEn();
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.id = 'addon69_reg_gender_wrap';
+      displayNameInput.insertAdjacentElement('afterend', wrap);
+    }
+
+    wrap.style.display = 'block';
+    const maleSrc = addon69_processedCache[ADDON69_MALE_URL] || ADDON69_MALE_URL;
+    const femaleSrc = addon69_processedCache[ADDON69_FEMALE_URL] || ADDON69_FEMALE_URL;
+
+    wrap.innerHTML = `
+      <div style="font-size:13px;font-weight:700;color:var(--text,#26334A);">
+        ${en ? 'Select Main Character Gender' : 'เลือกเพศตัวละครหลักของคุณ'}
+      </div>
+      <div class="addon69_gender_grid">
+        <button type="button" class="addon69_gender_card ${
+          addon69_selectedRegGender === 'male' ? 'active' : ''
+        }" data-addon69-gender="male">
+          <img class="addon69_gender_thumb" src="${maleSrc}" alt="Male Student Sprite" />
+          <span class="addon69_gender_label">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#3B82F6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="10" cy="14" r="5"></circle>
+              <line x1="19" y1="5" x2="13.6" y2="10.4"></line>
+              <line x1="14" y1="5" x2="19" y2="5"></line>
+              <line x1="19" y1="5" x2="19" y2="10"></line>
+            </svg>
+            <span>${en ? 'Male' : 'ชาย (Male)'}</span>
+          </span>
+        </button>
+
+        <button type="button" class="addon69_gender_card ${
+          addon69_selectedRegGender === 'female' ? 'active' : ''
+        }" data-addon69-gender="female">
+          <img class="addon69_gender_thumb" src="${femaleSrc}" alt="Female Student Sprite" />
+          <span class="addon69_gender_label">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#EC4899" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="9" r="5"></circle>
+              <line x1="12" y1="14" x2="12" y2="21"></line>
+              <line x1="9" y1="18" x2="15" y2="18"></line>
+            </svg>
+            <span>${en ? 'Female' : 'หญิง (Female)'}</span>
+          </span>
+        </button>
+      </div>
+    `;
+
+    wrap.querySelectorAll('[data-addon69-gender]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const chosen = addon69_normalizeGender(btn.getAttribute('data-addon69-gender'));
+        addon69_selectedRegGender = chosen;
+        localStorage.setItem(ADDON69_PENDING_GENDER_KEY, chosen);
+        addon69_renderAuthGenderPicker();
+      });
+    });
+
+    // ประมวลผลตัดพื้นหลังสีดำให้ภาพตัวอย่างในหน้าสมัครสมาชิกด้วย
+    Promise.all([
+      addon69_cutoutBlackEdgeBg(ADDON69_MALE_URL),
+      addon69_cutoutBlackEdgeBg(ADDON69_FEMALE_URL)
+    ]).then(([cleanM, cleanF]) => {
+      const thumbs = wrap.querySelectorAll('.addon69_gender_thumb');
+      if (thumbs[0] && thumbs[0].src !== cleanM) thumbs[0].src = cleanM;
+      if (thumbs[1] && thumbs[1].src !== cleanF) thumbs[1].src = cleanF;
+    });
+  }
+
+  /* --- 7. เพิ่มตัวเลือกเปลี่ยนเพศในหน้าตั้งค่าระบบ (#sec-settings) --- */
+  function addon69_injectSettingsGenderControl() {
+    const settingsCard = document.querySelector('#sec-settings .card');
+    if (!settingsCard || document.getElementById('addon69_settings_gender_box')) return;
+
+    const u = addon69_getUser();
+    const curGender = addon69_normalizeGender(u?.gender || 'male');
+    const en = addon69_isEn();
+
+    const box = document.createElement('div');
+    box.id = 'addon69_settings_gender_box';
+    box.style.cssText =
+      'margin-bottom:14px;padding:12px 14px;border-radius:14px;border:1px solid var(--border,#E8E3D9);background:var(--card-2,#FAF8F3);';
+
+    box.innerHTML = `
+      <label for="addon69_settings_gender_select" style="font-size:13px;font-weight:700;color:var(--text,#26334A);margin-bottom:6px;display:block;">
+        ${en ? 'Character Gender (Main Student Sprite)' : 'เพศตัวละครหลัก (Character Gender)'}
+      </label>
+      <select id="addon69_settings_gender_select" style="width:100%;font-size:16px !important;min-height:44px;border-radius:12px;padding:10px 12px;border:1px solid var(--border,#E8E3D9);background:var(--card,#FFFFFF);color:var(--text,#26334A);">
+        <option value="male" ${curGender === 'male' ? 'selected' : ''}>
+          ${en ? 'Male (Student Outfit)' : 'ชาย (Male — ชุดนักศึกษาชาย)'}
+        </option>
+        <option value="female" ${curGender === 'female' ? 'selected' : ''}>
+          ${en ? 'Female (Student Outfit)' : 'หญิง (Female — ชุดนักศึกษาหญิง)'}
+        </option>
+      </select>
+    `;
+
+    const grid = settingsCard.querySelector('.grid-2');
+    if (grid) {
+      settingsCard.insertBefore(box, grid);
+    } else {
+      settingsCard.appendChild(box);
+    }
+
+    document.getElementById('addon69_settings_gender_select')?.addEventListener('change', (e) => {
+      const newGender = addon69_normalizeGender(e.target.value);
+      const userObj = addon69_getUser();
+      if (!userObj) return;
+
+      userObj.gender = newGender;
+      addon69_syncUserSpriteWithGender(true);
+
+      if (typeof window.saveCurrentUser === 'function') {
+        window.saveCurrentUser();
+      }
+      if (typeof window.renderRpgCompanionBox === 'function') {
+        window.renderRpgCompanionBox();
+      }
+      addon69_refreshStageImages();
+    });
+  }
+
+  /* --- 8. Non-Destructive Function Wrapping --- */
+  // 8.1 ห่อหุ้ม window.handleAuth (บันทึกเพศตอนสมัครสมาชิก)
+  const addon69_prevHandleAuth = window.handleAuth;
+  window.handleAuth = async function () {
+    const displayNameInput = document.getElementById('authDisplayName');
+    const isReg =
+      displayNameInput &&
+      displayNameInput.offsetParent !== null &&
+      window.getComputedStyle(displayNameInput).display !== 'none';
+
+    const chosenGender = addon69_normalizeGender(addon69_selectedRegGender);
+    const res =
+      typeof addon69_prevHandleAuth === 'function'
+        ? await addon69_prevHandleAuth.apply(this, arguments)
+        : undefined;
+
+    const u = addon69_getUser();
+    if (u && isReg) {
+      u.gender = chosenGender;
+      addon69_syncUserSpriteWithGender(true);
+      if (typeof window.saveCurrentUser === 'function') {
+        window.saveCurrentUser();
+      }
+      if (typeof window.renderRpgCompanionBox === 'function') {
+        window.renderRpgCompanionBox();
+      }
+      addon69_refreshStageImages();
+    }
+    return res;
+  };
+
+  // 8.2 ห่อหุ้ม window.bootApp
+  const addon69_prevBootApp = window.bootApp;
+  window.bootApp = function () {
+    const res = typeof addon69_prevBootApp === 'function' ? addon69_prevBootApp.apply(this, arguments) : undefined;
+    addon69_syncUserSpriteWithGender(false);
+    addon69_injectSettingsGenderControl();
+    addon69_refreshStageImages();
+    return res;
+  };
+
+  // 8.3 ห่อหุ้ม window.renderRpgCompanionBox (แทนที่ 1000012736.png ด้วยตัวละครชาย/หญิงชุดใหม่)
+  const addon69_prevRenderRpg = window.renderRpgCompanionBox;
+  window.renderRpgCompanionBox = function () {
+    addon69_syncUserSpriteWithGender(false);
+    const res =
+      typeof addon69_prevRenderRpg === 'function' ? addon69_prevRenderRpg.apply(this, arguments) : undefined;
+    addon69_refreshStageImages();
+    return res;
+  };
+
+  // 8.4 ห่อหุ้ม window.resetRpgCompanionSprite (รีเซ็ตกลับเป็นชุดนักศึกษาตรงตามเพศของบัญชี)
+  const addon69_prevResetRpg = window.resetRpgCompanionSprite;
+  window.resetRpgCompanionSprite = function () {
+    const res =
+      typeof addon69_prevResetRpg === 'function' ? addon69_prevResetRpg.apply(this, arguments) : undefined;
+    const u = addon69_getUser();
+    if (u) {
+      addon69_syncUserSpriteWithGender(true);
+      if (typeof window.saveCurrentUser === 'function') {
+        window.saveCurrentUser();
+      }
+      if (typeof addon69_prevRenderRpg === 'function') {
+        addon69_prevRenderRpg.apply(this, arguments);
+      }
+      addon69_refreshStageImages();
+    }
+    return res;
+  };
+
+  // 8.5 ห่อหุ้ม window.saveCurrentUser (ป้องกันการเขียนทับกลับเป็น 1000012736.png)
+  const addon69_prevSaveCurrentUser = window.saveCurrentUser;
+  window.saveCurrentUser = function () {
+    const u = addon69_getUser();
+    if (u) {
+      if (!u.gender) u.gender = addon69_normalizeGender(addon69_selectedRegGender);
+      if (addon69_isDefaultOrLegacySprite(u.rpgSprite)) {
+        u.rpgSprite = addon69_getRawSpriteUrl(u.gender);
+      }
+    }
+    return typeof addon69_prevSaveCurrentUser === 'function'
+      ? addon69_prevSaveCurrentUser.apply(this, arguments)
+      : undefined;
+  };
+
+  /* --- 9. Bootstrap & Safe Observer --- */
+  function addon69_bootstrap() {
+    addon69_injectStyles();
+    addon69_renderAuthGenderPicker();
+    addon69_syncUserSpriteWithGender(false);
+    addon69_injectSettingsGenderControl();
+    addon69_refreshStageImages();
+
+    if (document.body) {
+      const obs = new MutationObserver(() => {
+        if (addon69_observerGuard) return;
+        addon69_observerGuard = true;
+        try {
+          addon69_renderAuthGenderPicker();
+          if (!document.getElementById('addon69_settings_gender_box') && document.querySelector('#sec-settings .card')) {
+            addon69_injectSettingsGenderControl();
+          }
+        } finally {
+          addon69_observerGuard = false;
+        }
+      });
+      obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon69_bootstrap);
+  } else {
+    addon69_bootstrap();
+  }
+})();
