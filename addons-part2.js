@@ -15734,3 +15734,199 @@
     }
   });
 })();
+/* === 83. FIX BIO BUTTON FREEZE & SAFE COMPANION DISPLAY === */
+(function initAddon83() {
+  const ADDON83_STYLE_ID = 'addon83_fix_bio_freeze_styles';
+  const ADDON83_BOX_ID = 'addonRpgCompanionBox';
+  const ADDON83_SPRITE_ID = 'addon83_sprite_img';
+  const ADDON83_MALE_URL = 'https://i.ibb.co/LXJQcF1y/file-00000000aaec8211ae6d59fbafaaaba4.png';
+  const ADDON83_FEMALE_URL = 'https://i.ibb.co/Z63jWtJy/1000012894.png';
+
+  /* --- 1. ปลดล็อกการบล็อก DOM ของส่วนที่ 80 เพื่อไม่ให้ปุ่ม "หน้าไบโอ" หรือ Modal ค้าง --- */
+  window.__addon80_allowMove = true;
+
+  /* --- 2. ฉีด CSS ที่ไม่ขัดขวางหน้าไบโอ (ซ่อนกล่องตัวละครอัตโนมัติเมื่อเปิดหน้าไบโอหรือหน้าอื่น) --- */
+  function addon83_injectStyles() {
+    let addon83_style = document.getElementById(ADDON83_STYLE_ID);
+    if (!addon83_style) {
+      addon83_style = document.createElement('style');
+      addon83_style.id = ADDON83_STYLE_ID;
+      document.head.appendChild(addon83_style);
+    }
+    addon83_style.textContent = `
+      /* แสดงกล่องตัวละครเฉพาะตอนอยู่ในหน้าหลักเท่านั้น */
+      html body #sec-dashboard #${ADDON83_BOX_ID}:not(.addon83_hidden),
+      html body #sec-today #${ADDON83_BOX_ID}:not(.addon83_hidden) {
+        display: block !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        position: relative !important;
+        width: 100% !important;
+        margin: 12px 0 !important;
+        padding: 14px !important;
+        background: linear-gradient(145deg, rgba(22, 31, 48, 0.96), rgba(15, 22, 36, 0.98)) !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
+        border-radius: 18px !important;
+        box-sizing: border-box !important;
+      }
+
+      /* ซ่อนกล่องตัวละครทันทีเมื่อเปิดหน้าไบโอหรือแท็บอื่น */
+      html body #${ADDON83_BOX_ID}.addon83_hidden {
+        display: none !important;
+      }
+
+      html body #${ADDON83_BOX_ID} .rpg-sprite-stage {
+        width: 104px !important;
+        min-width: 104px !important;
+        max-width: 104px !important;
+        height: 126px !important;
+        min-height: 126px !important;
+        flex: 0 0 104px !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        background: #0B111E !important;
+        border-radius: 14px !important;
+        border: 1px solid rgba(255, 255, 255, 0.12) !important;
+        overflow: hidden !important;
+        margin: 0 !important;
+        padding: 4px !important;
+        box-sizing: border-box !important;
+      }
+
+      html body #${ADDON83_BOX_ID} .rpg-sprite-stage img:not(#${ADDON83_SPRITE_ID}) {
+        display: none !important;
+      }
+
+      html body #${ADDON83_BOX_ID} .rpg-sprite-stage #${ADDON83_SPRITE_ID} {
+        width: 96px !important;
+        height: 116px !important;
+        max-width: 96px !important;
+        max-height: 116px !important;
+        object-fit: contain !important;
+        object-position: center center !important;
+        image-rendering: pixelated !important;
+        filter: none !important;
+        opacity: 1 !important;
+        visibility: visible !important;
+        animation: none !important;
+        transition: none !important;
+        display: block !important;
+        margin: auto !important;
+      }
+    `;
+  }
+
+  /* --- 3. ตรวจสอบเพศปัจจุบัน --- */
+  function addon83_getGender() {
+    try {
+      const addon83_sel = document.getElementById('addon69_settings_gender_select');
+      if (addon83_sel && addon83_sel.value) {
+        return String(addon83_sel.value).trim().toLowerCase() === 'female' ? 'female' : 'male';
+      }
+      const addon83_u = (typeof currentUser !== 'undefined' && currentUser) || window.currentUser;
+      const addon83_g =
+        addon83_u &&
+        (addon83_u.gender ||
+          addon83_u.sex ||
+          (addon83_u.bioData && addon83_u.bioData.gender) ||
+          (addon83_u.settings && addon83_u.settings.gender));
+      if (String(addon83_g || '').trim().toLowerCase() === 'female') return 'female';
+      if (String(localStorage.getItem('addon69_companion_gender') || '').trim().toLowerCase() === 'female') {
+        return 'female';
+      }
+    } catch (e) {}
+    return 'male';
+  }
+
+  /* --- 4. เช็กว่ากำลังเปิดหน้าไบโอหรือหน้าอื่นที่ไม่ใช่ Dashboard อยู่หรือไม่ --- */
+  function addon83_isDashboardVisible() {
+    const addon83_dash =
+      document.getElementById('sec-dashboard') || document.getElementById('sec-today');
+    if (!addon83_dash) return false;
+    if (addon83_dash.classList.contains('hidden')) return false;
+    return window.getComputedStyle(addon83_dash).display !== 'none';
+  }
+
+  /* --- 5. อัปเดตสถานะกล่องตัวละครแบบเบา ไม่บล็อก UI Thread --- */
+  function addon83_syncCompanionState() {
+    addon83_injectStyles();
+    window.__addon80_allowMove = true;
+
+    const addon83_box = document.getElementById(ADDON83_BOX_ID);
+    if (!addon83_box) return;
+
+    const addon83_isDash = addon83_isDashboardVisible();
+    if (!addon83_isDash) {
+      addon83_box.classList.add('addon83_hidden');
+      addon83_box.style.setProperty('display', 'none', 'important');
+      return;
+    }
+
+    addon83_box.classList.remove('addon83_hidden', 'addon78_hidden_tab', 'addon81_other_tab_hidden', 'addon82_hide_on_other_page');
+    addon83_box.style.setProperty('display', 'block', 'important');
+
+    const addon83_stage = addon83_box.querySelector('.rpg-sprite-stage');
+    if (addon83_stage) {
+      const addon83_url = addon83_getGender() === 'female' ? ADDON83_FEMALE_URL : ADDON83_MALE_URL;
+      let addon83_img = document.getElementById(ADDON83_SPRITE_ID);
+      if (!addon83_img) {
+        addon83_img = document.createElement('img');
+        addon83_img.id = ADDON83_SPRITE_ID;
+        addon83_img.alt = 'Companion';
+        addon83_stage.appendChild(addon83_img);
+      } else if (addon83_img.parentNode !== addon83_stage) {
+        addon83_stage.appendChild(addon83_img);
+      }
+      if (addon83_img.getAttribute('src') !== addon83_url) {
+        addon83_img.setAttribute('src', addon83_url);
+      }
+    }
+  }
+
+  /* --- 6. ดักจับการคลิกปุ่ม "หน้าไบโอ" แบบ Capture Phase เพื่อไม่ให้ค้าง --- */
+  document.addEventListener(
+    'click',
+    function (addon83_ev) {
+      const addon83_btn = addon83_ev.target && addon83_ev.target.closest('button, a, [onclick]');
+      if (!addon83_btn) return;
+
+      const addon83_txt = (addon83_btn.textContent || '').trim();
+      const addon83_onclick = addon83_btn.getAttribute('onclick') || '';
+
+      if (addon83_txt.includes('หน้าไบโอ') || addon83_onclick.toLowerCase().includes('bio')) {
+        window.__addon80_allowMove = true;
+        const addon83_box = document.getElementById(ADDON83_BOX_ID);
+        if (addon83_box) {
+          addon83_box.classList.add('addon83_hidden');
+          addon83_box.style.setProperty('display', 'none', 'important');
+        }
+        // รอให้หน้าไบโอเปิดเสร็จก่อน แล้วค่อยเช็กสถานะรอบเดียวแบบ Async
+        requestAnimationFrame(function () {
+          setTimeout(addon83_syncCompanionState, 120);
+        });
+      }
+    },
+    true
+  );
+
+  /* --- 7. ห่อหุ้ม showSection แบบไม่ทำงานซ้ำซ้อน (ใช้ requestAnimationFrame) --- */
+  const addon83_origShowSection = window.showSection;
+  if (typeof addon83_origShowSection === 'function' && !addon83_origShowSection.__addon83Wrapped) {
+    const addon83_wrappedShowSection = function () {
+      window.__addon80_allowMove = true;
+      const addon83_res = addon83_origShowSection.apply(this, arguments);
+      requestAnimationFrame(addon83_syncCompanionState);
+      return addon83_res;
+    };
+    addon83_wrappedShowSection.__addon83Wrapped = true;
+    window.showSection = addon83_wrappedShowSection;
+  }
+
+  /* --- 8. เริ่มทำงาน --- */
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon83_syncCompanionState, { once: true });
+  } else {
+    addon83_syncCompanionState();
+  }
+})();
