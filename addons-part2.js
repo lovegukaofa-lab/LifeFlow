@@ -15930,3 +15930,173 @@
     addon83_syncCompanionState();
   }
 })();
+/* === 84. HARD LOCK STAGE SPRITE & UNFREEZE BIO MODAL/PAGE === */
+(function initAddon84() {
+  const ADDON84_STYLE_ID = 'addon84_hard_lock_styles';
+  const ADDON84_BOX_ID = 'addonRpgCompanionBox';
+  const ADDON84_MALE_URL = 'https://i.ibb.co/LXJQcF1y/file-00000000aaec8211ae6d59fbafaaaba4.png';
+  const ADDON84_FEMALE_URL = 'https://i.ibb.co/Z63jWtJy/1000012894.png';
+
+  /* --- 1. ดึงเพศปัจจุบันของผู้ใช้ --- */
+  function addon84_getGender() {
+    try {
+      const addon84_sel = document.getElementById('addon69_settings_gender_select');
+      if (addon84_sel && addon84_sel.value) {
+        return String(addon84_sel.value).trim().toLowerCase() === 'female' ? 'female' : 'male';
+      }
+      const addon84_u = (typeof currentUser !== 'undefined' && currentUser) || window.currentUser;
+      const addon84_g =
+        addon84_u &&
+        (addon84_u.gender ||
+          addon84_u.sex ||
+          (addon84_u.bioData && addon84_u.bioData.gender) ||
+          (addon84_u.settings && addon84_u.settings.gender));
+      if (String(addon84_g || '').trim().toLowerCase() === 'female') return 'female';
+      if (String(localStorage.getItem('addon69_companion_gender') || '').trim().toLowerCase() === 'female') {
+        return 'female';
+      }
+    } catch (e) {}
+    return 'male';
+  }
+
+  /* --- 2. ฉีด CSS ล็อกตำแหน่งไม่ให้เด้งสลับที่ + ใช้ background-image ใน .rpg-sprite-stage เพื่อกันรูปหาย 100% --- */
+  function addon84_injectStyles() {
+    let addon84_style = document.getElementById(ADDON84_STYLE_ID);
+    if (!addon84_style) {
+      addon84_style = document.createElement('style');
+      addon84_style.id = ADDON84_STYLE_ID;
+      document.head.appendChild(addon84_style);
+    }
+
+    const addon84_imgUrl = addon84_getGender() === 'female' ? ADDON84_FEMALE_URL : ADDON84_MALE_URL;
+
+    addon84_style.textContent = `
+      /* ล็อกเวทีด้วย CSS Background โดยตรง ต่อให้ innerHTML โดนเขียนทับ รูปตัวละครก็จะไม่มีวันหายหรือกระพริบแม้แต่ 1ms */
+      html body #${ADDON84_BOX_ID} .rpg-sprite-stage {
+        width: 104px !important;
+        min-width: 104px !important;
+        max-width: 104px !important;
+        height: 126px !important;
+        min-height: 126px !important;
+        flex: 0 0 104px !important;
+        background-color: #0B111E !important;
+        background-image: url("${addon84_imgUrl}") !important;
+        background-repeat: no-repeat !important;
+        background-position: center center !important;
+        background-size: 96px 116px !important;
+        image-rendering: pixelated !important;
+        border-radius: 14px !important;
+        border: 1px solid rgba(255, 255, 255, 0.12) !important;
+        overflow: hidden !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        box-sizing: border-box !important;
+      }
+
+      /* ซ่อน <img> และ <canvas> ทั้งหมดข้างในเวที เพื่อหยุดอาการกระพริบหาย-โผล่ของแท็ก img 100% */
+      html body #${ADDON84_BOX_ID} .rpg-sprite-stage img,
+      html body #${ADDON84_BOX_ID} .rpg-sprite-stage canvas {
+        display: none !important;
+        opacity: 0 !important;
+        visibility: hidden !important;
+      }
+
+      /* ล็อกลำดับการแสดงผลใน #sec-dashboard ให้กล่องตัวละครอยู่บนสุดเหนือ #cozy_welcome_header เสมอ */
+      html body #sec-dashboard {
+        display: flex !important;
+        flex-direction: column !important;
+      }
+      html body #sec-dashboard.hidden {
+        display: none !important;
+      }
+      html body #sec-dashboard > #${ADDON84_BOX_ID} {
+        order: -100 !important;
+      }
+      html body #sec-dashboard > #cozy_welcome_header {
+        order: -90 !important;
+      }
+
+      /* ปลดล็อก Modal / หน้าไบโอ ไม่ให้โดนซ่อนหรือค้างหลังฉาก */
+      html body .modal.show,
+      html body .modal[style*="display: block"],
+      html body .modal[style*="display: flex"],
+      html body [id*="bioModal"][style*="display: block"],
+      html body [id*="bioModal"][style*="display: flex"],
+      html body [id*="BioModal"][style*="display: block"],
+      html body [id*="BioModal"][style*="display: flex"] {
+        z-index: 99999 !important;
+        pointer-events: auto !important;
+        opacity: 1 !important;
+        visibility: visible !important;
+      }
+    `;
+  }
+
+  /* --- 3. วางกล่องตัวละครไว้ใน #sec-dashboard ครั้งเดียว แล้วล็อกไม่ให้โค้ดเก่าดึงออก --- */
+  function addon84_lockPositionOnce() {
+    addon84_injectStyles();
+
+    const addon84_dash = document.getElementById('sec-dashboard');
+    const addon84_box = document.getElementById(ADDON84_BOX_ID);
+    if (!addon84_dash || !addon84_box) return;
+
+    if (addon84_box.parentNode !== addon84_dash) {
+      window.__addon80_allowMove = true;
+      try {
+        addon84_dash.insertBefore(addon84_box, addon84_dash.firstChild);
+      } finally {
+        window.__addon80_allowMove = false;
+      }
+    } else {
+      // ปิดการย้ายกล่องจาก setInterval เก่าของส่วนที่ 57/77/78
+      window.__addon80_allowMove = false;
+    }
+
+    addon84_box.classList.remove('addon78_hidden_tab', 'addon81_other_tab_hidden', 'addon82_hide_on_other_page', 'addon83_hidden');
+    addon84_box.style.removeProperty('display');
+  }
+
+  /* --- 4. ปลดล็อกอาการค้างเมื่อกดปุ่ม "หน้าไบโอ" หรือปิด Modal --- */
+  function addon84_unfreezePage() {
+    window.__addon80_allowMove = true;
+    document.documentElement.style.overflow = '';
+    document.body.style.overflow = '';
+    document.body.style.pointerEvents = 'auto';
+    document.body.classList.remove('modal-open', 'no-scroll', 'overflow-hidden');
+
+    // บังคับรีเฟรช CSS รูปตัวละครเผื่อเพิ่งเปลี่ยนเพศในหน้าตั้งค่า
+    addon84_injectStyles();
+
+    setTimeout(function () {
+      const addon84_dash = document.getElementById('sec-dashboard');
+      const addon84_box = document.getElementById(ADDON84_BOX_ID);
+      if (addon84_dash && addon84_box && addon84_box.parentNode === addon84_dash) {
+        window.__addon80_allowMove = false;
+      }
+    }, 300);
+  }
+
+  document.addEventListener(
+    'click',
+    function (addon84_ev) {
+      const addon84_target = addon84_ev.target && addon84_ev.target.closest('button, a, [onclick], .close, [data-dismiss]');
+      if (!addon84_target) return;
+      addon84_unfreezePage();
+    },
+    true
+  );
+
+  /* --- 5. อัปเดต CSS ทันทีเมื่อเปลี่ยนเพศในหน้า Settings --- */
+  document.addEventListener('change', function (addon84_ev) {
+    if (addon84_ev.target && addon84_ev.target.id === 'addon69_settings_gender_select') {
+      addon84_injectStyles();
+    }
+  });
+
+  /* --- 6. เริ่มทำงาน --- */
+  addon84_lockPositionOnce();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon84_lockPositionOnce, { once: true });
+  }
+  window.addEventListener('load', addon84_lockPositionOnce);
+})();
