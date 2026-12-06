@@ -8444,3 +8444,869 @@
     addon62_boot();
   }
 })();
+/* === 63. TRIPLE-LAYER AUTO-SAVE, EXIT FLUSH & CLOUD SNAPSHOT VAULT === */
+(function initAddon63() {
+  const ADDON63_IDB_NAME = 'Addon63PersistentVault';
+  const ADDON63_IDB_STORE = 'user_snapshots';
+  const ADDON63_IDB_VERSION = 1;
+  const ADDON63_CARD_ID = 'addon63_backup_settings_card';
+  const ADDON63_STYLE_ID = 'addon63_backup_settings_styles';
+
+  let addon63_cloudDebounceTimer = null;
+  let addon63_pendingOfflineSync = false;
+  let addon63_lastSavedAt = 0;
+  let addon63_lastSnapshotSig = '';
+  let addon63_lastSnapshotTime = 0;
+  let addon63_snapshotsCache = [];
+  let addon63_isRestoring = false;
+  let addon63_isSyncingNow = false;
+  let addon63_domLock = false;
+
+  /* --- 1. ตัวช่วยดึงข้อมูลบัญชีปัจจุบัน & URL ฐานข้อมูล --- */
+  function addon63_getUser() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser && typeof currentUser === 'object') {
+        return currentUser;
+      }
+    } catch (e) {}
+    if (window.currentUser && typeof window.currentUser === 'object') {
+      return window.currentUser;
+    }
+    return null;
+  }
+
+  function addon63_getUserKey(u) {
+    const user = u || addon63_getUser();
+    if (!user) return '';
+    return String(user.id || user.username || '').trim();
+  }
+
+  function addon63_getFirebaseUrl() {
+    try {
+      if (typeof FIREBASE_DB_URL !== 'undefined' && FIREBASE_DB_URL) {
+        return String(FIREBASE_DB_URL).replace(/\/+$/, '');
+      }
+    } catch (e) {}
+    if (window.FIREBASE_DB_URL) {
+      return String(window.FIREBASE_DB_URL).replace(/\/+$/, '');
+    }
+    return '';
+  }
+
+  function addon63_cloneSafe(obj) {
+    try {
+      return JSON.parse(JSON.stringify(obj));
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function addon63_escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function addon63_formatTime(ts) {
+    if (!ts) return 'ยังไม่เคยสำรอง';
+    const d = new Date(Number(ts));
+    if (Number.isNaN(d.getTime())) return 'ไม่ระบุเวลา';
+    return d.toLocaleString('th-TH', {
+      day: '2-digit',
+      month: 'short',
+      year: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    });
+  }
+
+  function addon63_toast(msg, type = 'success') {
+    if (typeof window.showToast === 'function') {
+      window.showToast(msg, type);
+      return;
+    }
+    const old = document.getElementById('addon63_toast');
+    if (old) old.remove();
+    const el = document.createElement('div');
+    el.id = 'addon63_toast';
+    el.style.cssText = `
+      position: fixed;
+      top: calc(16px + env(safe-area-inset-top, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 9999999;
+      background: ${type === 'error' ? '#991b1b' : '#0f172a'};
+      color: #f8fafc;
+      border: 1px solid ${type === 'error' ? '#f87171' : 'rgba(56, 189, 248, 0.55)'};
+      padding: 10px 16px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 700;
+      box-shadow: 0 10px 26px rgba(0,0,0,0.45);
+      max-width: 90vw;
+      text-align: center;
+    `;
+    el.textContent = msg;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 2600);
+  }
+
+  /* --- 2. ตรวจสอบความสมบูรณ์ของข้อมูลก่อนบันทึก (ประสานร่วมกับ lfGuard32) --- */
+  function addon63_isValidUserPayload(u) {
+    if (!u || typeof u !== 'object') return false;
+    const uid = addon63_getUserKey(u);
+    if (!uid) return false;
+    if (typeof window.lfGuard32IsValidProfile === 'function') {
+      try {
+        if (!window.lfGuard32IsValidProfile(u)) return false;
+      } catch (e) {}
+    }
+    return true;
+  }
+
+  function addon63_buildSafeCloudPatch(u) {
+    if (!addon63_isValidUserPayload(u)) return null;
+    const uid = addon63_getUserKey(u);
+    const items = Array.isArray(u.items) ? addon63_cloneSafe(u.items) : [];
+
+    // ป้องกันการเขียนทับ items เป็นอาเรย์ว่าง หากในเครื่องเคยมีข้อมูลมากกว่า 0 รายการ
+    let allowWriteItems = true;
+    try {
+      const mirrorRaw = localStorage.getItem(`addon63_local_mirror_${uid}`);
+      if (mirrorRaw) {
+        const mirror = JSON.parse(mirrorRaw);
+        const prevCount = Array.isArray(mirror?.items) ? mirror.items.length : 0;
+        if (prevCount > 0 && items.length === 0 && !u._addon63ExplicitClear) {
+          allowWriteItems = false;
+        }
+      }
+    } catch (e) {}
+
+    const patch = {
+      id: uid,
+      updatedAt: Date.now()
+    };
+
+    if (u.username !== undefined) patch.username = u.username;
+    if (u.name !== undefined) patch.name = u.name;
+    if (u.displayName !== undefined) patch.displayName = u.displayName;
+    if (u.avatar !== undefined) patch.avatar = u.avatar;
+    if (u.points !== undefined) patch.points = Number(u.points) || 0;
+    if (u.level !== undefined) patch.level = Math.max(1, Number(u.level) || 1);
+    if (u.exp !== undefined) patch.exp = Number(u.exp) || 0;
+    if (u.hp !== undefined) patch.hp = Number(u.hp ?? 100);
+    if (u.actualHp !== undefined) patch.actualHp = Number(u.actualHp);
+    if (u.maxHp !== undefined) patch.maxHp = Number(u.maxHp);
+    if (u.inv && typeof u.inv === 'object') patch.inv = addon63_cloneSafe(u.inv);
+    if (u.pvpArsenal && typeof u.pvpArsenal === 'object') {
+      patch.pvpArsenal = addon63_cloneSafe(u.pvpArsenal);
+    }
+    if (u.dailyQuest && typeof u.dailyQuest === 'object') {
+      patch.dailyQuest = addon63_cloneSafe(u.dailyQuest);
+    }
+    if (u.bioData && typeof u.bioData === 'object') {
+      patch.bioData = addon63_cloneSafe(u.bioData);
+    }
+    if (u.bio !== undefined) patch.bio = u.bio;
+    if (u.shameBanner !== undefined) patch.shameBanner = u.shameBanner;
+    if (allowWriteItems && Array.isArray(u.items)) {
+      patch.items = items;
+    }
+
+    return patch;
+  }
+
+  /* --- 3. ชั้นที่ 1 & 2: LocalStorage Mirror + IndexedDB Vault --- */
+  function addon63_openIndexedDB() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) {
+        reject(new Error('IndexedDB not supported'));
+        return;
+      }
+      const req = window.indexedDB.open(ADDON63_IDB_NAME, ADDON63_IDB_VERSION);
+      req.onupgradeneeded = (e) => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains(ADDON63_IDB_STORE)) {
+          db.createObjectStore(ADDON63_IDB_STORE, { keyPath: 'userKey' });
+        }
+      };
+      req.onsuccess = (e) => resolve(e.target.result);
+      req.onerror = (e) => reject(e.target.error || new Error('IDB open error'));
+    });
+  }
+
+  async function addon63_saveToIndexedDB(userKey, snapshotObj) {
+    try {
+      const db = await addon63_openIndexedDB();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(ADDON63_IDB_STORE, 'readwrite');
+        const store = tx.objectStore(ADDON63_IDB_STORE);
+        store.put({
+          userKey,
+          data: snapshotObj,
+          savedAt: Date.now()
+        });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    } catch (e) {}
+  }
+
+  async function addon63_loadFromIndexedDB(userKey) {
+    try {
+      const db = await addon63_openIndexedDB();
+      const record = await new Promise((resolve, reject) => {
+        const tx = db.transaction(ADDON63_IDB_STORE, 'readonly');
+        const store = tx.objectStore(ADDON63_IDB_STORE);
+        const req = store.get(userKey);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+      db.close();
+      return record && record.data ? record.data : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function addon63_saveLocalLayers(u) {
+    if (!addon63_isValidUserPayload(u)) return null;
+    const uid = addon63_getUserKey(u);
+    const cloned = addon63_cloneSafe(u);
+    if (!cloned) return null;
+
+    cloned._addon63SavedAt = Date.now();
+    addon63_lastSavedAt = cloned._addon63SavedAt;
+
+    // ชั้นที่ 1: LocalStorage Mirror
+    try {
+      localStorage.setItem(`addon63_local_mirror_${uid}`, JSON.stringify(cloned));
+      localStorage.setItem('addon63_last_active_uid', uid);
+    } catch (e) {}
+
+    // ชั้นที่ 2: IndexedDB Vault
+    addon63_saveToIndexedDB(uid, cloned);
+
+    addon63_updateSettingsCardStatus();
+    return cloned;
+  }
+
+  /* --- 4. ชั้นที่ 3: Firebase Cloud Sync (Debounced + Keepalive Exit Flush + Retry) --- */
+  async function addon63_flushToFirebaseCloud(options = {}) {
+    const { keepalive = false, immediate = false } = options;
+    const u = addon63_getUser();
+    if (!addon63_isValidUserPayload(u)) return false;
+
+    const dbUrl = addon63_getFirebaseUrl();
+    const uid = addon63_getUserKey(u);
+    if (!dbUrl || !uid) return false;
+
+    if (navigator.onLine === false && !keepalive) {
+      addon63_pendingOfflineSync = true;
+      return false;
+    }
+
+    const patch = addon63_buildSafeCloudPatch(u);
+    if (!patch) return false;
+
+    try {
+      const res = await fetch(`${dbUrl}/users/${encodeURIComponent(uid)}.json`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+        keepalive: Boolean(keepalive)
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      addon63_pendingOfflineSync = false;
+      addon63_lastSavedAt = Date.now();
+      if (immediate) addon63_updateSettingsCardStatus();
+      return true;
+    } catch (err) {
+      addon63_pendingOfflineSync = true;
+      return false;
+    }
+  }
+
+  function addon63_scheduleCloudSync() {
+    if (addon63_cloudDebounceTimer) clearTimeout(addon63_cloudDebounceTimer);
+    addon63_cloudDebounceTimer = setTimeout(() => {
+      addon63_flushToFirebaseCloud({ keepalive: false, immediate: true });
+    }, 800);
+  }
+
+  /* --- 5. ระบบ Cloud Snapshot Vault (เก็บย้อนหลัง 5 จุดล่าสุดที่ /userBackups/${userKey}.json) --- */
+  function addon63_buildSnapshotObject(u, reason) {
+    const uid = addon63_getUserKey(u);
+    const items = Array.isArray(u.items) ? addon63_cloneSafe(u.items) : [];
+    return {
+      id: `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      userId: uid,
+      reason: reason || 'auto',
+      savedAt: Date.now(),
+      itemsCount: items.length,
+      items: items,
+      points: Number(u.points) || 0,
+      level: Math.max(1, Number(u.level) || 1),
+      exp: Number(u.exp) || 0,
+      hp: Number(u.hp ?? 100),
+      actualHp: Number(u.actualHp ?? 100),
+      maxHp: Number(u.maxHp ?? 100),
+      inv: u.inv && typeof u.inv === 'object' ? addon63_cloneSafe(u.inv) : {},
+      pvpArsenal: u.pvpArsenal && typeof u.pvpArsenal === 'object' ? addon63_cloneSafe(u.pvpArsenal) : {},
+      bioData: u.bioData && typeof u.bioData === 'object' ? addon63_cloneSafe(u.bioData) : (u.bio || null)
+    };
+  }
+
+  function addon63_computeSignature(u) {
+    const itemsLen = Array.isArray(u?.items) ? u.items.length : 0;
+    const itemIds = Array.isArray(u?.items)
+      ? u.items.map((it) => `${it.id || it.title || ''}:${it.done ? 1 : 0}`).join('|')
+      : '';
+    return `${itemsLen}#${itemIds}#${Number(u?.points) || 0}#${Number(u?.level) || 1}#${Number(u?.exp) || 0}`;
+  }
+
+  async function addon63_createCloudSnapshot(reason = 'auto', options = {}) {
+    const { force = false, keepalive = false } = options;
+    const u = addon63_getUser();
+    if (!addon63_isValidUserPayload(u)) return false;
+
+    const dbUrl = addon63_getFirebaseUrl();
+    const uid = addon63_getUserKey(u);
+    if (!dbUrl || !uid) return false;
+
+    const sig = addon63_computeSignature(u);
+    const now = Date.now();
+    if (!force && sig === addon63_lastSnapshotSig && now - addon63_lastSnapshotTime < 60 * 1000) {
+      return false;
+    }
+
+    const newSnap = addon63_buildSnapshotObject(u, reason);
+
+    try {
+      // ดึงรายการ Snapshot เดิมมาจัดเรียงและตัดให้เหลือสูงสุด 5 รายการล่าสุด
+      let list = Array.isArray(addon63_snapshotsCache) ? [...addon63_snapshotsCache] : [];
+      if (!keepalive) {
+        const res = await fetch(`${dbUrl}/userBackups/${encodeURIComponent(uid)}.json?t=${now}`);
+        if (res.ok) {
+          const raw = await res.json();
+          if (Array.isArray(raw)) list = raw.filter(Boolean);
+          else if (raw && typeof raw === 'object') list = Object.values(raw).filter(Boolean);
+        }
+      }
+
+      list.unshift(newSnap);
+      list.sort((a, b) => (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0));
+      const trimmed = list.slice(0, 5);
+
+      const saveRes = await fetch(`${dbUrl}/userBackups/${encodeURIComponent(uid)}.json`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(trimmed),
+        keepalive: Boolean(keepalive)
+      });
+
+      if (saveRes.ok) {
+        addon63_snapshotsCache = trimmed;
+        addon63_lastSnapshotSig = sig;
+        addon63_lastSnapshotTime = now;
+        try {
+          localStorage.setItem(`addon63_snapshots_cache_${uid}`, JSON.stringify(trimmed));
+        } catch (e) {}
+        addon63_updateSettingsCardStatus();
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  async function addon63_fetchCloudSnapshots() {
+    const u = addon63_getUser();
+    const dbUrl = addon63_getFirebaseUrl();
+    const uid = addon63_getUserKey(u);
+    if (!dbUrl || !uid) return [];
+
+    try {
+      const res = await fetch(`${dbUrl}/userBackups/${encodeURIComponent(uid)}.json?t=${Date.now()}`);
+      if (!res.ok) throw new Error('Fetch backups failed');
+      const raw = await res.json();
+      let list = [];
+      if (Array.isArray(raw)) list = raw.filter(Boolean);
+      else if (raw && typeof raw === 'object') list = Object.values(raw).filter(Boolean);
+
+      list.sort((a, b) => (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0));
+      addon63_snapshotsCache = list.slice(0, 5);
+      try {
+        localStorage.setItem(`addon63_snapshots_cache_${uid}`, JSON.stringify(addon63_snapshotsCache));
+      } catch (e) {}
+      return addon63_snapshotsCache;
+    } catch (e) {
+      try {
+        const cached = localStorage.getItem(`addon63_snapshots_cache_${uid}`);
+        if (cached) addon63_snapshotsCache = JSON.parse(cached) || [];
+      } catch (err) {}
+      return addon63_snapshotsCache;
+    }
+  }
+
+  /* --- 6. กู้คืนข้อมูลจาก Snapshot หรือจากแหล่งที่สมบูรณ์กว่า --- */
+  async function addon63_applyRecoveredData(sourceData, sourceLabel = 'Cloud Backup') {
+    const u = addon63_getUser();
+    if (!u || !sourceData || addon63_isRestoring) return false;
+
+    addon63_isRestoring = true;
+    try {
+      if (Array.isArray(sourceData.items)) {
+        u.items = addon63_cloneSafe(sourceData.items);
+      }
+      if (sourceData.points !== undefined) u.points = Number(sourceData.points) || 0;
+      if (sourceData.level !== undefined) u.level = Math.max(1, Number(sourceData.level) || 1);
+      if (sourceData.exp !== undefined) u.exp = Number(sourceData.exp) || 0;
+      if (sourceData.hp !== undefined) u.hp = Number(sourceData.hp ?? 100);
+      if (sourceData.actualHp !== undefined) u.actualHp = Number(sourceData.actualHp);
+      if (sourceData.maxHp !== undefined) u.maxHp = Number(sourceData.maxHp);
+      if (sourceData.inv && typeof sourceData.inv === 'object') {
+        u.inv = addon63_cloneSafe(sourceData.inv);
+      }
+      if (sourceData.pvpArsenal && typeof sourceData.pvpArsenal === 'object') {
+        u.pvpArsenal = addon63_cloneSafe(sourceData.pvpArsenal);
+      }
+      if (sourceData.bioData && typeof sourceData.bioData === 'object') {
+        u.bioData = addon63_cloneSafe(sourceData.bioData);
+      }
+
+      addon63_saveLocalLayers(u);
+      await addon63_flushToFirebaseCloud({ immediate: true });
+
+      if (typeof renderAll === 'function') renderAll();
+      else if (typeof window.renderAll === 'function') window.renderAll();
+
+      if (typeof window.lfExp30RenderCompanionUI === 'function') {
+        window.lfExp30RenderCompanionUI();
+      }
+
+      addon63_toast(`✅ กู้คืนข้อมูลจาก ${sourceLabel} เรียบร้อยแล้ว!`, 'success');
+      addon63_updateSettingsCardStatus();
+      return true;
+    } finally {
+      addon63_isRestoring = false;
+    }
+  }
+
+  /* --- 7. Auto-Integrity Check on Boot (ตรวจจับข้อมูลหายอัตโนมัติเมื่อเปิดแอป) --- */
+  function addon63_scoreCompleteness(obj) {
+    if (!obj || typeof obj !== 'object') return -1;
+    const itemsCount = Array.isArray(obj.items) ? obj.items.length : 0;
+    const pts = Number(obj.points) || 0;
+    const lv = Math.max(1, Number(obj.level) || 1);
+    return itemsCount * 1000 + lv * 100 + pts;
+  }
+
+  async function addon63_runIntegrityCheckOnBoot() {
+    const u = addon63_getUser();
+    if (!addon63_isValidUserPayload(u)) return;
+    const uid = addon63_getUserKey(u);
+    const dbUrl = addon63_getFirebaseUrl();
+
+    // เช็กจาก LocalStorage Mirror & IndexedDB ก่อน
+    let localMirror = null;
+    try {
+      const raw = localStorage.getItem(`addon63_local_mirror_${uid}`);
+      if (raw) localMirror = JSON.parse(raw);
+    } catch (e) {}
+
+    const idbData = await addon63_loadFromIndexedDB(uid);
+
+    // เช็กจาก Cloud Users และ Cloud Snapshots
+    let cloudUser = null;
+    if (dbUrl && navigator.onLine !== false) {
+      try {
+        const res = await fetch(`${dbUrl}/users/${encodeURIComponent(uid)}.json?t=${Date.now()}`);
+        if (res.ok) cloudUser = await res.json();
+      } catch (e) {}
+    }
+
+    const snapshots = await addon63_fetchCloudSnapshots();
+    const latestSnap = snapshots.length > 0 ? snapshots[0] : null;
+
+    // หาแหล่งข้อมูลที่สมบูรณ์ที่สุด
+    const candidates = [
+      { label: 'หน่วยความจำสำรองในเครื่อง', data: localMirror },
+      { label: 'IndexedDB Vault', data: idbData },
+      { label: 'Firebase Cloud', data: cloudUser },
+      { label: 'Cloud Snapshot ล่าสุด', data: latestSnap }
+    ].filter((c) => c.data && typeof c.data === 'object');
+
+    const currentItemsLen = Array.isArray(u.items) ? u.items.length : 0;
+    const currentLv = Math.max(1, Number(u.level) || 1);
+    const currentPts = Number(u.points) || 0;
+    const isCurrentSuspiciouslyEmpty = currentItemsLen === 0 && currentLv === 1 && currentPts === 0;
+
+    let bestCandidate = null;
+    let bestScore = addon63_scoreCompleteness(u);
+
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      const cItemsLen = Array.isArray(c.data.items) ? c.data.items.length : 0;
+      const cScore = addon63_scoreCompleteness(c.data);
+
+      // กู้คืนอัตโนมัติเมื่อข้อมูลในเครื่องว่างเปล่าผิดปกติ หรือรายการวิชา/งานหายไปทั้งหมดเทียบกับสำรอง
+      if (
+        (isCurrentSuspiciouslyEmpty && cScore > bestScore) ||
+        (currentItemsLen === 0 && cItemsLen > 0 && cScore > bestScore)
+      ) {
+        bestScore = cScore;
+        bestCandidate = c;
+      }
+    }
+
+    if (bestCandidate) {
+      await addon63_applyRecoveredData(bestCandidate.data, bestCandidate.label);
+    } else {
+      // บันทึก Snapshot แรกของวันอัตโนมัติ
+      const todayKey = new Date().toISOString().slice(0, 10);
+      const dailyFlagKey = `addon63_daily_snap_${uid}_${todayKey}`;
+      if (!localStorage.getItem(dailyFlagKey)) {
+        const ok = await addon63_createCloudSnapshot('เข้าใช้งานครั้งแรกของวัน', { force: true });
+        if (ok) {
+          try {
+            localStorage.setItem(dailyFlagKey, '1');
+          } catch (e) {}
+        }
+      }
+    }
+
+    addon63_injectSettingsBackupCard();
+  }
+
+  /* --- 8. การ์ดสำรองข้อมูลและกู้คืนในหน้าตั้งค่า (#sec-settings) --- */
+  function addon63_injectStyles() {
+    if (document.getElementById(ADDON63_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = ADDON63_STYLE_ID;
+    style.textContent = `
+      #${ADDON63_CARD_ID} {
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid rgba(56, 189, 248, 0.32);
+        border-radius: 16px;
+        padding: 14px;
+        margin-top: 14px;
+        margin-bottom: 14px;
+      }
+      .addon63_card_header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+      .addon63_card_title {
+        font-size: 14px;
+        font-weight: 800;
+        color: #38bdf8;
+      }
+      .addon63_sync_pill {
+        font-size: 11px;
+        font-weight: 700;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(16, 185, 129, 0.16);
+        border: 1px solid rgba(16, 185, 129, 0.4);
+        color: #6ee7b7;
+      }
+      .addon63_meta_text {
+        font-size: 12px;
+        color: #94a3b8;
+        margin-bottom: 10px;
+        line-height: 1.45;
+      }
+      .addon63_backup_now_btn {
+        width: 100%;
+        padding: 11px 12px;
+        border-radius: 12px;
+        border: 1px solid rgba(56, 189, 248, 0.55);
+        background: linear-gradient(135deg, rgba(2, 132, 199, 0.35), rgba(37, 99, 235, 0.35));
+        color: #e0f2fe;
+        font-size: 13px;
+        font-weight: 800;
+        cursor: pointer;
+        margin-bottom: 12px;
+        transition: transform 0.12s ease;
+      }
+      .addon63_backup_now_btn:active {
+        transform: scale(0.98);
+      }
+      .addon63_snap_list_title {
+        font-size: 12px;
+        font-weight: 700;
+        color: #cbd5e1;
+        margin-bottom: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .addon63_snap_item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        background: rgba(30, 41, 59, 0.72);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 11px;
+        padding: 9px 10px;
+        margin-bottom: 7px;
+      }
+      .addon63_snap_info {
+        min-width: 0;
+        flex: 1;
+      }
+      .addon63_snap_time {
+        font-size: 12px;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+      .addon63_snap_desc {
+        font-size: 11px;
+        color: #94a3b8;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .addon63_restore_btn {
+        background: rgba(245, 158, 11, 0.18);
+        border: 1px solid rgba(245, 158, 11, 0.45);
+        color: #fcd34d;
+        font-size: 11.5px;
+        font-weight: 700;
+        padding: 6px 10px;
+        border-radius: 9px;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .addon63_restore_btn:active {
+        transform: scale(0.96);
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function addon63_updateSettingsCardStatus() {
+    const card = document.getElementById(ADDON63_CARD_ID);
+    if (!card) return;
+    addon63_renderSettingsCardInner(card);
+  }
+
+  function addon63_renderSettingsCardInner(card) {
+    const u = addon63_getUser();
+    const itemsCount = Array.isArray(u?.items) ? u.items.length : 0;
+    const pts = Number(u?.points) || 0;
+    const lv = Math.max(1, Number(u?.level) || 1);
+    const savedTimeText = addon63_formatTime(addon63_lastSavedAt || u?._addon63SavedAt);
+
+    let snapsHtml = '';
+    if (!addon63_snapshotsCache || addon63_snapshotsCache.length === 0) {
+      snapsHtml = `<div style="font-size:12px;color:#64748b;text-align:center;padding:10px;">ยังไม่มีจุดกู้คืนบน Cloud (กดสำรองข้อมูลด้านบนเพื่อสร้างจุดแรก)</div>`;
+    } else {
+      snapsHtml = addon63_snapshotsCache
+        .map((snap, idx) => {
+          const tStr = addon63_escapeHtml(addon63_formatTime(snap.savedAt));
+          const reasonStr = addon63_escapeHtml(snap.reason || 'auto');
+          const count = Number(snap.itemsCount ?? (Array.isArray(snap.items) ? snap.items.length : 0));
+          const sLv = Number(snap.level) || 1;
+          const sPts = Number(snap.points) || 0;
+          return `
+            <div class="addon63_snap_item">
+              <div class="addon63_snap_info">
+                <div class="addon63_snap_time">#${idx + 1} • ${tStr}</div>
+                <div class="addon63_snap_desc">${reasonStr} • 📋 ${count} รายการ • Lv.${sLv} • ${sPts} pts</div>
+              </div>
+              <button type="button" class="addon63_restore_btn" data-snap-idx="${idx}">
+                ⏪ กู้คืน
+              </button>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    card.innerHTML = `
+      <div class="addon63_card_header">
+        <div class="addon63_card_title">☁️ ระบบสำรองข้อมูลอัตโนมัติ (Cloud &amp; Device Backup)</div>
+        <div class="addon63_sync_pill">${addon63_pendingOfflineSync ? '⏳ รอซิงก์เน็ต' : '🛡️ ปกป้อง 3 ชั้น'}</div>
+      </div>
+      <div class="addon63_meta_text">
+        🕒 บันทึกล่าสุด: <strong>${addon63_escapeHtml(savedTimeText)}</strong><br>
+        📦 ข้อมูลปัจจุบัน: <strong>${itemsCount} รายการ</strong> • <strong>Lv.${lv}</strong> • <strong>${pts} pts</strong>
+      </div>
+      <button type="button" id="addon63_manual_backup_btn" class="addon63_backup_now_btn" ${addon63_isSyncingNow ? 'disabled' : ''}>
+        ${addon63_isSyncingNow ? '⏳ กำลังสำรองข้อมูลขึ้น Cloud...' : '💾 สำรองข้อมูลขึ้น Cloud เดี๋ยวนี้'}
+      </button>
+      <div class="addon63_snap_list_title">
+        <span>🕰️ จุดกู้คืนย้อนหลัง 5 รายการล่าสุด (Cloud Snapshot Vault)</span>
+        <button type="button" id="addon63_reload_snaps_btn" style="background:none;border:none;color:#38bdf8;font-size:11px;font-weight:700;cursor:pointer;">🔄 รีเฟรช</button>
+      </div>
+      <div>${snapsHtml}</div>
+    `;
+
+    document.getElementById('addon63_manual_backup_btn')?.addEventListener('click', async () => {
+      if (addon63_isSyncingNow) return;
+      addon63_isSyncingNow = true;
+      addon63_updateSettingsCardStatus();
+      try {
+        const cur = addon63_getUser();
+        if (cur) addon63_saveLocalLayers(cur);
+        const cloudOk = await addon63_flushToFirebaseCloud({ immediate: true });
+        const snapOk = await addon63_createCloudSnapshot('สำรองข้อมูลด้วยตนเอง', { force: true });
+        if (cloudOk || snapOk) {
+          addon63_toast('☁️ สำรองข้อมูลและสร้างจุดกู้คืนบน Cloud เรียบร้อย!', 'success');
+        } else {
+          addon63_toast('⚠️ บันทึกลงเครื่องแล้ว (รอซิงก์ Cloud เมื่อเชื่อมต่อเน็ต)', 'info');
+        }
+      } finally {
+        addon63_isSyncingNow = false;
+        addon63_updateSettingsCardStatus();
+      }
+    });
+
+    document.getElementById('addon63_reload_snaps_btn')?.addEventListener('click', async () => {
+      await addon63_fetchCloudSnapshots();
+      addon63_updateSettingsCardStatus();
+      addon63_toast('🔄 อัปเดตรายการจุดกู้คืนล่าสุดแล้ว', 'info');
+    });
+
+    card.querySelectorAll('.addon63_restore_btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.getAttribute('data-snap-idx'));
+        const snap = addon63_snapshotsCache[idx];
+        if (!snap) return;
+        const ok = window.confirm(
+          `ยืนยันการกู้คืนข้อมูลจากจุดเซฟ #${idx + 1} (${addon63_formatTime(snap.savedAt)})?\n• รายการตาราง: ${snap.itemsCount || 0} รายการ\n• Lv.${snap.level || 1} • ${snap.points || 0} pts`
+        );
+        if (!ok) return;
+        await addon63_applyRecoveredData(snap, `จุดกู้คืน #${idx + 1}`);
+      });
+    });
+  }
+
+  function addon63_injectSettingsBackupCard() {
+    if (addon63_domLock) return;
+    const settingsSec = document.getElementById('sec-settings');
+    if (!settingsSec) return;
+
+    addon63_domLock = true;
+    try {
+      addon63_injectStyles();
+      let card = document.getElementById(ADDON63_CARD_ID);
+      if (!card) {
+        card = document.createElement('div');
+        card.id = ADDON63_CARD_ID;
+        settingsSec.appendChild(card);
+        addon63_renderSettingsCardInner(card);
+      }
+    } finally {
+      addon63_domLock = false;
+    }
+  }
+
+  /* --- 9. Non-Destructive Function Wrapping (saveCurrentUser, bootApp, logout) --- */
+  const addon63_prevSaveCurrentUser = window.saveCurrentUser;
+  window.saveCurrentUser = function () {
+    const prevUser = addon63_getUser();
+    const prevItemsCount = Array.isArray(prevUser?.items) ? prevUser.items.length : 0;
+
+    const res =
+      typeof addon63_prevSaveCurrentUser === 'function'
+        ? addon63_prevSaveCurrentUser.apply(this, arguments)
+        : undefined;
+
+    const u = addon63_getUser();
+    if (addon63_isValidUserPayload(u)) {
+      addon63_saveLocalLayers(u);
+      addon63_scheduleCloudSync();
+
+      // สร้าง Snapshot อัตโนมัติเมื่อจำนวนวิชา/งานเปลี่ยนแปลง
+      const newItemsCount = Array.isArray(u.items) ? u.items.length : 0;
+      if (newItemsCount !== prevItemsCount) {
+        addon63_createCloudSnapshot(
+          newItemsCount > prevItemsCount ? 'เพิ่มรายการตารางใหม่' : 'แก้ไข/ลบรายการตาราง'
+        );
+      }
+    }
+    return res;
+  };
+
+  const addon63_prevBootApp = window.bootApp;
+  window.bootApp = function () {
+    const res =
+      typeof addon63_prevBootApp === 'function'
+        ? addon63_prevBootApp.apply(this, arguments)
+        : undefined;
+
+    setTimeout(() => {
+      addon63_runIntegrityCheckOnBoot();
+    }, 350);
+    return res;
+  };
+
+  const addon63_prevLogout = window.logout;
+  window.logout = function () {
+    const u = addon63_getUser();
+    if (addon63_isValidUserPayload(u)) {
+      addon63_saveLocalLayers(u);
+      addon63_flushToFirebaseCloud({ keepalive: true, immediate: true });
+      addon63_createCloudSnapshot('ก่อนออกจากระบบ', { force: true, keepalive: true });
+    }
+    return typeof addon63_prevLogout === 'function'
+      ? addon63_prevLogout.apply(this, arguments)
+      : undefined;
+  };
+
+  /* --- 10. Exit & Background Flush (visibilitychange, pagehide, beforeunload, online) --- */
+  function addon63_handleExitFlush() {
+    const u = addon63_getUser();
+    if (!addon63_isValidUserPayload(u)) return;
+    addon63_saveLocalLayers(u);
+    addon63_flushToFirebaseCloud({ keepalive: true, immediate: true });
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      addon63_handleExitFlush();
+    }
+  });
+  window.addEventListener('pagehide', addon63_handleExitFlush);
+  window.addEventListener('beforeunload', addon63_handleExitFlush);
+
+  window.addEventListener('online', () => {
+    if (addon63_pendingOfflineSync) {
+      addon63_flushToFirebaseCloud({ immediate: true }).then((ok) => {
+        if (ok) addon63_toast('🌐 กลับมาออนไลน์: ซิงก์ข้อมูลล่าสุดขึ้น Cloud สำเร็จ!', 'success');
+      });
+    }
+  });
+
+  /* --- 11. เริ่มต้นทำงานเมื่อโหลดหน้าเว็บเสร็จ --- */
+  function addon63_init() {
+    addon63_injectSettingsBackupCard();
+    if (document.body) {
+      const obs = new MutationObserver(() => {
+        if (addon63_domLock) return;
+        const settingsSec = document.getElementById('sec-settings');
+        if (settingsSec && !document.getElementById(ADDON63_CARD_ID)) {
+          addon63_injectSettingsBackupCard();
+        }
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon63_init);
+  } else {
+    addon63_init();
+  }
+})();
