@@ -13754,3 +13754,481 @@
     return res;
   };
 })();
+/* === 76. DASHBOARD-ONLY RPG COMPANION, ANTI-FLICKER & CRISP CENTERED SPRITES === */
+(function initAddon76() {
+  const ADDON76_STYLE_ID = 'addon76_styles';
+  const ADDON76_CLEAN_IMG_ID = 'addon76_clean_sprite_img';
+  const ADDON76_SPRITE_MALE = 'https://i.ibb.co/LXJQcF1y/file-00000000aaec8211ae6d59fbafaaaba4.png';
+  const ADDON76_SPRITE_FEMALE = 'https://i.ibb.co/Z63jWtJy/1000012894.png';
+
+  const addon76_spriteCache = {
+    male: null,
+    female: null,
+  };
+  const addon76_pendingPromises = {
+    male: null,
+    female: null,
+  };
+
+  let addon76_lastAppliedSrc = '';
+  let addon76_lastAppliedGender = '';
+  let addon76_syncTimer = null;
+
+  function addon76_injectStyles() {
+    if (document.getElementById(ADDON76_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = ADDON76_STYLE_ID;
+    style.textContent = `
+      /* บังคับให้กล่องตัวละครคู่ใจแสดงเฉพาะเมื่ออยู่ใน #sec-dashboard และซ่อนเมื่ออยู่นอกหน้า Dashboard */
+      #addonRpgCompanionBox {
+        display: none !important;
+      }
+      #sec-dashboard:not(.hidden):not([style*="display: none"]) #addonRpgCompanionBox,
+      #sec-today:not(.hidden):not([style*="display: none"]) #addonRpgCompanionBox {
+        display: block !important;
+        margin-top: 12px !important;
+        margin-bottom: 14px !important;
+      }
+
+      /* จัดตำแหน่งเวทีตัวละครให้อยู่กึ่งกลางกล่องพอดี */
+      #addonRpgCompanionBox .rpg-sprite-stage {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        width: 100% !important;
+        min-height: 120px !important;
+        margin: 0 auto !important;
+        padding: 8px 0 !important;
+        box-sizing: border-box !important;
+        position: relative !important;
+        overflow: hidden !important;
+      }
+
+      /* ซ่อน <img> ตัวเก่าใน .rpg-sprite-stage ที่โดนส่วนที่ 69/70 สั่งเปลี่ยน src ซ้ำจนกระพริบ */
+      #addonRpgCompanionBox .rpg-sprite-stage img:not(#${ADDON76_CLEAN_IMG_ID}) {
+        display: none !important;
+        opacity: 0 !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+
+      /* รูปตัวละครตัวใหม่ที่ตัดพื้นหลังและขัดขอบแล้ว คมชัด นิ่งสนิท กึ่งกลางเป๊ะ */
+      #${ADDON76_CLEAN_IMG_ID} {
+        display: block !important;
+        width: 104px !important;
+        height: 104px !important;
+        max-width: 104px !important;
+        max-height: 104px !important;
+        margin: 0 auto !important;
+        object-fit: contain !important;
+        object-position: center center !important;
+        image-rendering: pixelated !important;
+        image-rendering: crisp-edges !important;
+        animation: none !important;
+        transition: none !important;
+        transform: none !important;
+        filter: none !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function addon76_getCurrentGender() {
+    const settingsSelect = document.getElementById('addon69_settings_gender_select');
+    if (settingsSelect && (settingsSelect.value === 'female' || settingsSelect.value === 'male')) {
+      return settingsSelect.value;
+    }
+
+    const activeUser =
+      (typeof currentUser !== 'undefined' && currentUser) || window.currentUser || null;
+    if (activeUser) {
+      if (activeUser.gender === 'female') return 'female';
+      if (activeUser.gender === 'male') return 'male';
+      if (
+        typeof activeUser.rpgSprite === 'string' &&
+        activeUser.rpgSprite.includes('1000012894')
+      ) {
+        return 'female';
+      }
+    }
+
+    return 'male';
+  }
+
+  function addon76_processImageToCrispDataURL(imgEl) {
+    const w = imgEl.naturalWidth || imgEl.width;
+    const h = imgEl.naturalHeight || imgEl.height;
+    if (!w || !h) return null;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(imgEl, 0, 0, w, h);
+
+    let imgData;
+    try {
+      imgData = ctx.getImageData(0, 0, w, h);
+    } catch (e) {
+      return null;
+    }
+
+    const data = imgData.data;
+    const totalPixels = w * h;
+    const visited = new Uint8Array(totalPixels);
+    const queue = new Int32Array(totalPixels);
+    let head = 0;
+    let tail = 0;
+
+    const isNearBlack = (idx) => {
+      const p = idx * 4;
+      const a = data[p + 3];
+      if (a === 0) return true;
+      return data[p] <= 25 && data[p + 1] <= 25 && data[p + 2] <= 25;
+    };
+
+    const enqueueIfBg = (x, y) => {
+      if (x < 0 || x >= w || y < 0 || y >= h) return;
+      const idx = y * w + x;
+      if (visited[idx]) return;
+      if (isNearBlack(idx)) {
+        visited[idx] = 1;
+        queue[tail++] = idx;
+      }
+    };
+
+    // 1. Flood-fill จากขอบภาพทั้ง 4 ด้านเพื่อตัดพื้นหลังสีดำสนิท (R<=25, G<=25, B<=25)
+    for (let x = 0; x < w; x++) {
+      enqueueIfBg(x, 0);
+      enqueueIfBg(x, h - 1);
+    }
+    for (let y = 0; y < h; y++) {
+      enqueueIfBg(0, y);
+      enqueueIfBg(w - 1, y);
+    }
+
+    while (head < tail) {
+      const idx = queue[head++];
+      const p = idx * 4;
+      data[p + 3] = 0;
+
+      const x = idx % w;
+      const y = (idx - x) / w;
+
+      enqueueIfBg(x - 1, y);
+      enqueueIfBg(x + 1, y);
+      enqueueIfBg(x, y - 1);
+      enqueueIfBg(x, y + 1);
+    }
+
+    // 2. ขัดขอบพิกเซลสีขาวสว่างที่ติดกับพื้นที่โปร่งใส (Anti-White-Fringe)
+    // ทำ 2 รอบเพื่อให้เส้นขอบขาวหยัก 1-2px รอบตัวละครหายสนิท
+    const dirs = [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+    ];
+
+    for (let pass = 0; pass < 2; pass++) {
+      const toClear = [];
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const idx = y * w + x;
+          const p = idx * 4;
+          if (data[p + 3] === 0) continue;
+
+          const r = data[p];
+          const g = data[p + 1];
+          const b = data[p + 2];
+
+          if (r > 210 && g > 210 && b > 210) {
+            let touchesTransparent = false;
+            for (let d = 0; d < dirs.length; d++) {
+              const nx = x + dirs[d][0];
+              const ny = y + dirs[d][1];
+              if (nx < 0 || nx >= w || ny < 0 || ny >= h) {
+                touchesTransparent = true;
+                break;
+              }
+              const np = (ny * w + nx) * 4;
+              if (data[np + 3] === 0) {
+                touchesTransparent = true;
+                break;
+              }
+            }
+            if (touchesTransparent) {
+              toClear.push(p);
+            }
+          }
+        }
+      }
+      for (let i = 0; i < toClear.length; i++) {
+        data[toClear[i] + 3] = 0;
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+
+    // 3. Auto-Crop ขอบโปร่งใสส่วนเกินออก เพื่อให้ตัวละครใหญ่เต็มสัดส่วน
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const a = data[(y * w + x) * 4 + 3];
+        if (a > 0) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    if (maxX < minX || maxY < minY) {
+      return canvas.toDataURL('image/png');
+    }
+
+    const cropW = maxX - minX + 1;
+    const cropH = maxY - minY + 1;
+    const size = Math.max(cropW, cropH);
+
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = size;
+    outCanvas.height = size;
+    const outCtx = outCanvas.getContext('2d');
+    if (!outCtx) return canvas.toDataURL('image/png');
+
+    outCtx.imageSmoothingEnabled = false;
+    const offsetX = Math.floor((size - cropW) / 2);
+    const offsetY = Math.floor((size - cropH) / 2);
+    outCtx.drawImage(canvas, minX, minY, cropW, cropH, offsetX, offsetY, cropW, cropH);
+
+    return outCanvas.toDataURL('image/png');
+  }
+
+  function addon76_prepareCrispSprite(gender) {
+    const key = gender === 'female' ? 'female' : 'male';
+    const rawUrl = key === 'female' ? ADDON76_SPRITE_FEMALE : ADDON76_SPRITE_MALE;
+
+    if (addon76_spriteCache[key]) {
+      return Promise.resolve(addon76_spriteCache[key]);
+    }
+    if (addon76_pendingPromises[key]) {
+      return addon76_pendingPromises[key];
+    }
+
+    addon76_pendingPromises[key] = new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        const processed = addon76_processImageToCrispDataURL(img);
+        addon76_spriteCache[key] = processed || rawUrl;
+        addon76_pendingPromises[key] = null;
+        resolve(addon76_spriteCache[key]);
+      };
+      img.onerror = () => {
+        addon76_spriteCache[key] = rawUrl;
+        addon76_pendingPromises[key] = null;
+        resolve(rawUrl);
+      };
+      img.src = rawUrl;
+    });
+
+    return addon76_pendingPromises[key];
+  }
+
+  function addon76_mountBoxToDashboard() {
+    const box = document.getElementById('addonRpgCompanionBox');
+    if (!box) return null;
+
+    const dashboardSec =
+      document.getElementById('sec-dashboard') || document.getElementById('sec-today');
+    if (!dashboardSec) return box;
+
+    if (!dashboardSec.contains(box)) {
+      const motivationCard = document.getElementById('cozy_motivation_card');
+      const welcomeHeader = document.getElementById('cozy_welcome_header');
+
+      if (motivationCard && motivationCard.parentNode === dashboardSec) {
+        motivationCard.insertAdjacentElement('afterend', box);
+      } else if (welcomeHeader && welcomeHeader.parentNode === dashboardSec) {
+        welcomeHeader.insertAdjacentElement('afterend', box);
+      } else if (dashboardSec.firstElementChild) {
+        dashboardSec.insertBefore(box, dashboardSec.firstElementChild);
+      } else {
+        dashboardSec.appendChild(box);
+      }
+    }
+
+    return box;
+  }
+
+  function addon76_isDashboardVisible() {
+    const dashboardSec =
+      document.getElementById('sec-dashboard') || document.getElementById('sec-today');
+    if (!dashboardSec) return false;
+    if (dashboardSec.classList.contains('hidden')) return false;
+    const inlineDisplay = (dashboardSec.style && dashboardSec.style.display) || '';
+    if (inlineDisplay.toLowerCase() === 'none') return false;
+    return dashboardSec.offsetParent !== null;
+  }
+
+  function addon76_renderCleanSprite(forceGender) {
+    addon76_injectStyles();
+    const box = addon76_mountBoxToDashboard();
+    if (!box) return;
+
+    const isDashOpen = addon76_isDashboardVisible();
+    if (!isDashOpen) {
+      box.style.setProperty('display', 'none', 'important');
+      return;
+    }
+
+    box.style.setProperty('display', 'block', 'important');
+
+    const stage = box.querySelector('.rpg-sprite-stage');
+    if (!stage) return;
+
+    let cleanImg = document.getElementById(ADDON76_CLEAN_IMG_ID);
+    if (!cleanImg) {
+      cleanImg = document.createElement('img');
+      cleanImg.id = ADDON76_CLEAN_IMG_ID;
+      cleanImg.alt = 'RPG Companion';
+      stage.appendChild(cleanImg);
+    } else if (cleanImg.parentElement !== stage) {
+      stage.appendChild(cleanImg);
+    }
+
+    const gender =
+      forceGender === 'female' || forceGender === 'male'
+        ? forceGender
+        : addon76_getCurrentGender();
+
+    // อัปเดตเฉพาะเมื่อเพศหรือ src เปลี่ยนจริงเท่านั้น (ป้องกันการกระพริบ 100%)
+    if (
+      addon76_lastAppliedGender === gender &&
+      addon76_lastAppliedSrc &&
+      cleanImg.getAttribute('src') === addon76_lastAppliedSrc
+    ) {
+      return;
+    }
+
+    addon76_prepareCrispSprite(gender).then((finalSrc) => {
+      if (!finalSrc) return;
+      const latestGender = addon76_getCurrentGender();
+      if (latestGender !== gender && !forceGender) return;
+
+      const currentImg = document.getElementById(ADDON76_CLEAN_IMG_ID);
+      if (!currentImg) return;
+
+      if (currentImg.getAttribute('src') !== finalSrc) {
+        currentImg.setAttribute('src', finalSrc);
+      }
+      addon76_lastAppliedGender = gender;
+      addon76_lastAppliedSrc = finalSrc;
+    });
+  }
+
+  function addon76_bindSettingsGenderListener() {
+    const settingsSelect = document.getElementById('addon69_settings_gender_select');
+    if (!settingsSelect || settingsSelect.dataset.addon76Bound === '1') return;
+
+    settingsSelect.dataset.addon76Bound = '1';
+    settingsSelect.addEventListener('change', () => {
+      const nextGender = settingsSelect.value === 'female' ? 'female' : 'male';
+      const activeUser =
+        (typeof currentUser !== 'undefined' && currentUser) || window.currentUser || null;
+      if (activeUser && typeof activeUser === 'object') {
+        activeUser.gender = nextGender;
+        activeUser.rpgSprite =
+          nextGender === 'female' ? ADDON76_SPRITE_FEMALE : ADDON76_SPRITE_MALE;
+        if (typeof saveCurrentUser === 'function') {
+          saveCurrentUser();
+        } else if (typeof window.saveCurrentUser === 'function') {
+          window.saveCurrentUser();
+        }
+      }
+      addon76_renderCleanSprite(nextGender);
+    });
+  }
+
+  // โหลดล่วงหน้าและทำ Cache ถาวรทั้งชายและหญิงตั้งแต่เริ่มต้น
+  addon76_injectStyles();
+  addon76_prepareCrispSprite('male');
+  addon76_prepareCrispSprite('female');
+
+  // Non-destructive Wrap window.renderRpgCompanionBox
+  if (typeof window.renderRpgCompanionBox === 'function') {
+    const addon76_prevRenderRpg = window.renderRpgCompanionBox;
+    window.renderRpgCompanionBox = function () {
+      const res = addon76_prevRenderRpg.apply(this, arguments);
+      addon76_renderCleanSprite();
+      return res;
+    };
+  }
+
+  // Non-destructive Wrap window.bootApp
+  if (typeof window.bootApp === 'function') {
+    const addon76_prevBootApp = window.bootApp;
+    window.bootApp = function () {
+      const res = addon76_prevBootApp.apply(this, arguments);
+      setTimeout(() => {
+        addon76_bindSettingsGenderListener();
+        addon76_renderCleanSprite();
+      }, 60);
+      return res;
+    };
+  }
+
+  // ซิงค์สถานะการแสดงผลเฉพาะหน้า Dashboard และผูก Event Settings แบบเบาๆ (ไม่ใช้ MutationObserver บน document.body)
+  function addon76_startLightweightSync() {
+    if (addon76_syncTimer) return;
+    addon76_syncTimer = setInterval(() => {
+      addon76_bindSettingsGenderListener();
+      const box = document.getElementById('addonRpgCompanionBox');
+      if (!box) return;
+
+      const dashboardSec =
+        document.getElementById('sec-dashboard') || document.getElementById('sec-today');
+      if (dashboardSec && !dashboardSec.contains(box)) {
+        addon76_mountBoxToDashboard();
+      }
+
+      const isDashOpen = addon76_isDashboardVisible();
+      if (!isDashOpen) {
+        if (box.style.display !== 'none') {
+          box.style.setProperty('display', 'none', 'important');
+        }
+      } else {
+        if (box.style.display === 'none') {
+          box.style.setProperty('display', 'block', 'important');
+        }
+        const cleanImg = document.getElementById(ADDON76_CLEAN_IMG_ID);
+        const currentGender = addon76_getCurrentGender();
+        if (!cleanImg || addon76_lastAppliedGender !== currentGender) {
+          addon76_renderCleanSprite(currentGender);
+        }
+      }
+    }, 350);
+  }
+
+  addon76_startLightweightSync();
+  setTimeout(() => {
+    addon76_bindSettingsGenderListener();
+    addon76_renderCleanSprite();
+  }, 100);
+})();
