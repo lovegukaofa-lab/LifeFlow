@@ -13369,3 +13369,388 @@
     return res;
   };
 })();
+/* === 75. FIX AUTH TAB SYNC & FORCE REGISTER FIELDS BY SUBMIT BUTTON TEXT === */
+(function initAddon75() {
+  const ADDON75_STYLE_ID = 'addon75_styles';
+  const ADDON75_NAME_BOX_ID = 'addon75_name_box';
+  const ADDON75_GENDER_BOX_ID = 'addon75_gender_box';
+  const ADDON75_SPRITE_MALE = 'https://i.ibb.co/LXJQcF1y/file-00000000aaec8211ae6d59fbafaaaba4.png';
+  const ADDON75_SPRITE_FEMALE = 'https://i.ibb.co/Z63jWtJy/1000012894.png';
+
+  let addon75_selectedGender = 'male';
+  let addon75_pollTimer = null;
+
+  function addon75_injectStyles() {
+    if (document.getElementById(ADDON75_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = ADDON75_STYLE_ID;
+    style.textContent = `
+      #${ADDON75_NAME_BOX_ID},
+      #${ADDON75_GENDER_BOX_ID} {
+        margin-top: 10px;
+        margin-bottom: 10px;
+        text-align: left;
+      }
+      #${ADDON75_NAME_BOX_ID} label,
+      #${ADDON75_GENDER_BOX_ID} .addon75_label {
+        display: block;
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--text, #f8fafc);
+        margin-bottom: 6px;
+      }
+      #${ADDON75_NAME_BOX_ID} input {
+        width: 100%;
+        box-sizing: border-box;
+        min-height: 42px;
+        padding: 9px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--border, rgba(148, 163, 184, 0.35));
+        background: var(--bg, #0f172a);
+        color: var(--text, #f8fafc);
+        font-size: 16px;
+      }
+      .addon75_gender_grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .addon75_gender_btn {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 10px 8px;
+        border-radius: 12px;
+        border: 1.5px solid var(--border, rgba(148, 163, 184, 0.3));
+        background: var(--bg, #0f172a);
+        color: var(--muted, #94a3b8);
+        font-size: 13px;
+        font-weight: 800;
+        cursor: pointer;
+        transition: all 0.15s ease;
+        -webkit-tap-highlight-color: transparent;
+      }
+      .addon75_gender_btn img {
+        width: 54px;
+        height: 54px;
+        object-fit: contain;
+        image-rendering: pixelated;
+        pointer-events: none;
+      }
+      .addon75_gender_btn.active {
+        border-color: #38bdf8;
+        background: rgba(14, 165, 233, 0.18);
+        color: #f8fafc;
+        box-shadow: 0 0 12px rgba(56, 189, 248, 0.3);
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function addon75_getSelectedGender() {
+    const active74 = document.querySelector('#addon74_gender_box .addon74_gender_btn.active');
+    if (active74) {
+      const g = active74.getAttribute('data-gender');
+      if (g === 'female' || g === 'male') return g;
+    }
+    const active75 = document.querySelector(`#${ADDON75_GENDER_BOX_ID} .addon75_gender_btn.active`);
+    if (active75) {
+      const g = active75.getAttribute('data-gender');
+      if (g === 'female' || g === 'male') return g;
+    }
+    return addon75_selectedGender === 'female' ? 'female' : 'male';
+  }
+
+  function addon75_setGender(gender) {
+    addon75_selectedGender = gender === 'female' ? 'female' : 'male';
+    document.querySelectorAll(`#${ADDON75_GENDER_BOX_ID} .addon75_gender_btn`).forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-gender') === addon75_selectedGender);
+    });
+    document.querySelectorAll('#addon74_gender_box .addon74_gender_btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-gender') === addon75_selectedGender);
+    });
+  }
+
+  function addon75_getSubmitButton(authView) {
+    const byId = document.getElementById('authSubmitBtn');
+    if (byId && authView.contains(byId)) return byId;
+
+    const candidates = Array.from(authView.querySelectorAll('button')).filter(
+      (btn) =>
+        !btn.classList.contains('addon74_gender_btn') &&
+        !btn.classList.contains('addon75_gender_btn')
+    );
+    if (!candidates.length) return null;
+
+    const explicitSubmit = candidates.find((b) => b.type === 'submit');
+    if (explicitSubmit) return explicitSubmit;
+
+    return candidates[candidates.length - 1];
+  }
+
+  function addon75_detectRegisterMode(authView) {
+    const submitBtn = addon75_getSubmitButton(authView);
+    if (!submitBtn) return false;
+    const text = (submitBtn.textContent || '').trim().toLowerCase();
+    return (
+      text.includes('สมัครสมาชิก') ||
+      text.includes('register') ||
+      text.includes('create account')
+    );
+  }
+
+  function addon75_syncTopTabs(authView, isRegisterMode) {
+    const submitBtn = addon75_getSubmitButton(authView);
+    const buttons = Array.from(authView.querySelectorAll('button, [role="tab"]')).filter(
+      (btn) =>
+        btn !== submitBtn &&
+        !btn.classList.contains('addon74_gender_btn') &&
+        !btn.classList.contains('addon75_gender_btn')
+    );
+
+    let loginTab = null;
+    let registerTab = null;
+
+    for (const btn of buttons) {
+      const txt = (btn.textContent || '').trim().toLowerCase();
+      if (!loginTab && (txt.includes('เข้าสู่ระบบ') || txt.includes('login'))) {
+        loginTab = btn;
+      } else if (
+        !registerTab &&
+        (txt.includes('สมัครสมาชิก') || txt.includes('register') || txt.includes('create account'))
+      ) {
+        registerTab = btn;
+      }
+    }
+
+    const applyActive = (el) => {
+      if (!el) return;
+      el.style.setProperty('background', '#65BFA5', 'important');
+      el.style.setProperty('color', '#17233B', 'important');
+    };
+
+    const applyInactive = (el) => {
+      if (!el) return;
+      el.style.setProperty('background', 'rgba(255, 255, 255, 0.06)', 'important');
+      el.style.setProperty('color', '#F3F0E8', 'important');
+    };
+
+    if (isRegisterMode) {
+      applyActive(registerTab);
+      applyInactive(loginTab);
+    } else {
+      applyActive(loginTab);
+      applyInactive(registerTab);
+    }
+  }
+
+  function addon75_ensureRegisterFields(authView) {
+    addon75_injectStyles();
+
+    const authIdInput = document.getElementById('authId');
+    const anchorEl = authIdInput || document.getElementById('authPass');
+    const anchorWrapper =
+      anchorEl &&
+      anchorEl.closest('.form-group, .input-group, .field, div') &&
+      anchorEl.parentElement !== authView
+        ? anchorEl.parentElement
+        : anchorEl;
+
+    // 1. บังคับแสดงช่องกรอกชื่อผู้ใช้งาน (#addon74_name_box หรือสร้าง #addon75_name_box)
+    const box74Name = document.getElementById('addon74_name_box');
+    let box75Name = document.getElementById(ADDON75_NAME_BOX_ID);
+    let displayNameInput = document.getElementById('authDisplayName');
+    let activeNameBox = null;
+
+    if (box74Name) {
+      box74Name.style.setProperty('display', 'block', 'important');
+      activeNameBox = box74Name;
+    } else {
+      if (!box75Name) {
+        box75Name = document.createElement('div');
+        box75Name.id = ADDON75_NAME_BOX_ID;
+
+        if (displayNameInput) {
+          const lbl = document.createElement('label');
+          lbl.setAttribute('for', 'authDisplayName');
+          lbl.textContent = 'ชื่อผู้ใช้งาน (Display Name)';
+          box75Name.appendChild(lbl);
+          box75Name.appendChild(displayNameInput);
+        } else {
+          box75Name.innerHTML = `
+            <label for="authDisplayName">ชื่อผู้ใช้งาน (Display Name)</label>
+            <input id="authDisplayName" type="text" placeholder="กรอกชื่อที่ต้องการแสดงในระบบ..." autocomplete="name" />
+          `;
+        }
+
+        if (anchorWrapper && anchorWrapper.parentNode) {
+          anchorWrapper.parentNode.insertBefore(box75Name, anchorWrapper);
+        }
+      }
+      box75Name.style.setProperty('display', 'block', 'important');
+      activeNameBox = box75Name;
+    }
+
+    displayNameInput = document.getElementById('authDisplayName');
+    if (displayNameInput) {
+      if (
+        displayNameInput.parentElement &&
+        displayNameInput.parentElement !== authView &&
+        displayNameInput.parentElement.id !== 'authView'
+      ) {
+        displayNameInput.parentElement.style.setProperty('display', 'block', 'important');
+      }
+      displayNameInput.style.setProperty('display', 'block', 'important');
+    }
+
+    // 2. บังคับแสดงกล่องเลือกเพศ (#addon74_gender_box หรือสร้าง #addon75_gender_box)
+    const box74Gender = document.getElementById('addon74_gender_box');
+    let box75Gender = document.getElementById(ADDON75_GENDER_BOX_ID);
+
+    if (box74Gender) {
+      box74Gender.style.setProperty('display', 'block', 'important');
+      if (box75Gender) box75Gender.style.setProperty('display', 'none', 'important');
+    } else {
+      if (!box75Gender && activeNameBox && activeNameBox.parentNode) {
+        box75Gender = document.createElement('div');
+        box75Gender.id = ADDON75_GENDER_BOX_ID;
+        box75Gender.innerHTML = `
+          <span class="addon75_label">เลือกเพศตัวละคร (Gender)</span>
+          <div class="addon75_gender_grid">
+            <button type="button" class="addon75_gender_btn active" data-gender="male">
+              <img src="${ADDON75_SPRITE_MALE}" alt="Male" />
+              <span>ชาย (Male)</span>
+            </button>
+            <button type="button" class="addon75_gender_btn" data-gender="female">
+              <img src="${ADDON75_SPRITE_FEMALE}" alt="Female" />
+              <span>หญิง (Female)</span>
+            </button>
+          </div>
+        `;
+        activeNameBox.insertAdjacentElement('afterend', box75Gender);
+
+        box75Gender.querySelectorAll('.addon75_gender_btn').forEach((btn) => {
+          btn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            addon75_setGender(btn.getAttribute('data-gender'));
+          });
+        });
+      }
+      if (box75Gender) {
+        box75Gender.style.setProperty('display', 'block', 'important');
+        addon75_setGender(addon75_getSelectedGender());
+      }
+    }
+  }
+
+  function addon75_hideRegisterFields() {
+    [
+      'addon74_name_box',
+      ADDON75_NAME_BOX_ID,
+      'authDisplayName',
+      'addon74_gender_box',
+      ADDON75_GENDER_BOX_ID,
+    ].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.style.setProperty('display', 'none', 'important');
+    });
+  }
+
+  function addon75_syncAuthUI() {
+    const authView = document.getElementById('authView');
+    if (!authView || authView.offsetParent === null) return;
+
+    const isRegisterMode = addon75_detectRegisterMode(authView);
+    addon75_syncTopTabs(authView, isRegisterMode);
+
+    if (isRegisterMode) {
+      addon75_ensureRegisterFields(authView);
+    } else {
+      addon75_hideRegisterFields();
+    }
+  }
+
+  window.addon75_syncAuthUI = addon75_syncAuthUI;
+
+  // Non-destructive Wrap ฟังก์ชัน window.switchAuthTab เดิม
+  if (typeof window.switchAuthTab === 'function') {
+    const addon75_prevSwitchAuthTab = window.switchAuthTab;
+    window.switchAuthTab = function () {
+      const res = addon75_prevSwitchAuthTab.apply(this, arguments);
+      setTimeout(addon75_syncAuthUI, 20);
+      return res;
+    };
+  }
+
+  // Polling ทุก 300ms เฉพาะตอนที่ #authView เปิดแสดงผลอยู่บนหน้าจอ และหยุดทันทีเมื่อล็อกอินแล้ว
+  function addon75_startPoll() {
+    if (addon75_pollTimer) return;
+    addon75_pollTimer = setInterval(() => {
+      const activeUser =
+        (typeof currentUser !== 'undefined' && currentUser) || window.currentUser || null;
+      const authView = document.getElementById('authView');
+
+      if (activeUser && (!authView || authView.offsetParent === null)) {
+        clearInterval(addon75_pollTimer);
+        addon75_pollTimer = null;
+        return;
+      }
+
+      if (authView && authView.offsetParent !== null) {
+        addon75_syncAuthUI();
+      }
+    }, 300);
+  }
+
+  addon75_startPoll();
+  setTimeout(addon75_syncAuthUI, 50);
+
+  // Non-destructive Wrap ฟังก์ชัน window.handleAuth เดิม
+  const addon75_prevHandleAuth = window.handleAuth;
+  window.handleAuth = async function (e) {
+    const authView = document.getElementById('authView');
+    const isRegisterMode = authView ? addon75_detectRegisterMode(authView) : false;
+
+    let enteredDisplayName = '';
+    if (isRegisterMode) {
+      const nameInput = document.getElementById('authDisplayName');
+      enteredDisplayName = String(nameInput?.value || '').trim();
+    }
+
+    const res =
+      typeof addon75_prevHandleAuth === 'function'
+        ? await addon75_prevHandleAuth.apply(this, arguments)
+        : undefined;
+
+    if (isRegisterMode) {
+      const activeUser =
+        (typeof currentUser !== 'undefined' && currentUser) || window.currentUser || null;
+      if (activeUser && typeof activeUser === 'object') {
+        const chosenGender = addon75_getSelectedGender();
+        const chosenSprite =
+          chosenGender === 'female' ? ADDON75_SPRITE_FEMALE : ADDON75_SPRITE_MALE;
+
+        activeUser.gender = chosenGender;
+        activeUser.rpgSprite = chosenSprite;
+
+        if (enteredDisplayName) {
+          activeUser.displayName = enteredDisplayName;
+          if (!activeUser.name) {
+            activeUser.name = enteredDisplayName;
+          }
+        }
+
+        if (typeof saveCurrentUser === 'function') {
+          saveCurrentUser();
+        } else if (typeof window.saveCurrentUser === 'function') {
+          window.saveCurrentUser();
+        }
+      }
+    }
+
+    return res;
+  };
+})();
