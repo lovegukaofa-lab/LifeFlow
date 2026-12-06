@@ -9310,3 +9310,297 @@
     addon63_init();
   }
 })();
+/* === 64. COMPACT ICON-ONLY TOPBAR CATEGORY & USER PROFILE BUTTONS === */
+(function initAddon64() {
+  const ADDON64_STYLE_ID = 'addon64_compact_topbar_styles';
+  const ADDON64_CAT_BTN_CLASS = 'addon64_cat_icon_btn';
+  const ADDON64_USER_BTN_CLASS = 'addon64_user_icon_btn';
+  const ADDON64_TOPBAR_CLASS = 'addon64_topbar_row';
+
+  let addon64_debounceTimer = null;
+  let addon64_domLock = false;
+
+  const ADDON64_HAMBURGER_SVG = `
+    <svg class="addon64_svg_icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <line x1="3" y1="6" x2="21" y2="6"></line>
+      <line x1="3" y1="12" x2="21" y2="12"></line>
+      <line x1="3" y1="18" x2="21" y2="18"></line>
+    </svg>
+  `;
+
+  const ADDON64_USER_SVG = `
+    <svg class="addon64_svg_icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+      <circle cx="12" cy="7" r="4"></circle>
+    </svg>
+  `;
+
+  /* --- 1. ฉีด CSS ปรับปุ่มซ้าย-ขวาให้เป็นไอคอน 40x40px และจัดแถว Topbar แถวเดียว --- */
+  function addon64_injectStyles() {
+    if (document.getElementById(ADDON64_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = ADDON64_STYLE_ID;
+    style.textContent = `
+      /* จัดแถว Topbar ให้เรียงแนวนอนแถวเดียว ความสูงสม่ำเสมอ ไม่ล้นจอ */
+      .${ADDON64_TOPBAR_CLASS} {
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        align-items: center !important;
+        justify-content: space-between !important;
+        gap: 6px !important;
+        min-height: 44px !important;
+        width: 100% !important;
+        box-sizing: border-box !important;
+      }
+
+      /* บังคับขนาดปุ่มเมนูซ้าย (#catMenu trigger) และปุ่มโปรไฟล์ขวา (#userMenu trigger) */
+      .${ADDON64_CAT_BTN_CLASS},
+      .${ADDON64_USER_BTN_CLASS} {
+        width: 40px !important;
+        min-width: 40px !important;
+        max-width: 40px !important;
+        height: 40px !important;
+        min-height: 40px !important;
+        max-height: 40px !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        border-radius: 10px !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        flex: 0 0 40px !important;
+        font-size: 0 !important;
+        line-height: 0 !important;
+        color: #ffffff !important;
+        overflow: hidden !important;
+        white-space: nowrap !important;
+        box-sizing: border-box !important;
+      }
+
+      /* ซ่อนลูกศรหรือข้อความย่อยภายในปุ่มทั้งหมด ยกเว้นไอคอน SVG ของ Addon 64 */
+      .${ADDON64_CAT_BTN_CLASS} > *:not(.addon64_svg_icon),
+      .${ADDON64_USER_BTN_CLASS} > *:not(.addon64_svg_icon) {
+        display: none !important;
+        width: 0 !important;
+        height: 0 !important;
+        overflow: hidden !important;
+      }
+
+      .${ADDON64_CAT_BTN_CLASS} .addon64_svg_icon,
+      .${ADDON64_USER_BTN_CLASS} .addon64_svg_icon {
+        display: block !important;
+        width: 20px !important;
+        height: 20px !important;
+        flex-shrink: 0 !important;
+        pointer-events: none !important;
+      }
+
+      /* ปรับปุ่มไอคอนอื่นๆ บนแถบ Topbar ให้สูง 40px เท่ากันและไม่เบียดกัน */
+      .${ADDON64_TOPBAR_CLASS} button,
+      .${ADDON64_TOPBAR_CLASS} .btn-icon,
+      .${ADDON64_TOPBAR_CLASS} [role="button"] {
+        height: 40px !important;
+        min-height: 40px !important;
+        border-radius: 10px !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        flex-shrink: 0 !important;
+        box-sizing: border-box !important;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* --- 2. ค้นหาปุ่มเปิด #catMenu และปุ่มเปิด #userMenu อย่างแม่นยำ --- */
+  function addon64_findTriggerButtonForMenu(menuId, fallbackSelectors) {
+    const menuEl = document.getElementById(menuId);
+    const allButtons = document.querySelectorAll('button, [role="button"]');
+
+    // วิธีที่ 1: ค้นหาจาก attribute onclick / aria-controls / data-target ที่อ้างถึง menuId
+    for (let i = 0; i < allButtons.length; i++) {
+      const btn = allButtons[i];
+      if (menuEl && menuEl.contains(btn)) continue;
+      const onclickAttr = btn.getAttribute('onclick') || '';
+      const ariaCtrl = btn.getAttribute('aria-controls') || '';
+      const dataTarget = btn.getAttribute('data-target') || '';
+      if (
+        onclickAttr.includes(menuId) ||
+        ariaCtrl === menuId ||
+        dataTarget.includes(menuId)
+      ) {
+        return btn;
+      }
+    }
+
+    // วิธีที่ 2: ค้นหาปุ่มพี่น้องที่อยู่ใน container เดียวกับ menuEl
+    if (menuEl && menuEl.parentElement) {
+      const siblingBtn = menuEl.parentElement.querySelector(':scope > button, :scope > [role="button"]');
+      if (siblingBtn && !menuEl.contains(siblingBtn)) {
+        return siblingBtn;
+      }
+    }
+
+    // วิธีที่ 3: ค้นหาจาก Selector สำรอง
+    for (let j = 0; j < fallbackSelectors.length; j++) {
+      const el = document.querySelector(fallbackSelectors[j]);
+      if (el && (!menuEl || !menuEl.contains(el))) return el;
+    }
+
+    return null;
+  }
+
+  /* --- 3. แปลงปุ่มให้เหลือเฉพาะไอคอน SVG และคง Text Node ไว้แบบซ่อน เพื่อไม่ให้ระบบเดิมพัง --- */
+  function addon64_convertButtonToIconOnly(btn, roleClass, svgHtml, ariaLabel) {
+    if (!btn) return;
+    btn.classList.add(roleClass);
+    btn.setAttribute('aria-label', ariaLabel);
+    btn.setAttribute('title', ariaLabel);
+
+    // ห่อหุ้ม Text Node เดิมด้วย <span hidden> แทนการลบทิ้ง เผื่อสคริปต์อื่นอ่านหรืออัปเดต textContent
+    const childNodes = Array.from(btn.childNodes);
+    for (let i = 0; i < childNodes.length; i++) {
+      const node = childNodes[i];
+      if (node.nodeType === Node.TEXT_NODE) {
+        const trimmed = node.nodeValue ? node.nodeValue.trim() : '';
+        if (trimmed) {
+          const span = document.createElement('span');
+          span.className = 'addon64_hidden_label';
+          span.style.display = 'none';
+          span.textContent = node.nodeValue;
+          btn.replaceChild(span, node);
+        } else {
+          node.nodeValue = '';
+        }
+      } else if (node.nodeType === Node.ELEMENT_NODE && !node.classList.contains('addon64_svg_icon')) {
+        node.style.display = 'none';
+      }
+    }
+
+    // ใส่ SVG ไอคอนเข้าไปหากยังไม่มี
+    if (!btn.querySelector('.addon64_svg_icon')) {
+      btn.insertAdjacentHTML('beforeend', svgHtml.trim());
+    }
+  }
+
+  /* --- 4. จัดระเบียบ Topbar ทั้งแถว --- */
+  function addon64_applyCompactTopbar() {
+    if (addon64_domLock) return;
+    addon64_domLock = true;
+    try {
+      addon64_injectStyles();
+
+      const catBtn = addon64_findTriggerButtonForMenu('catMenu', [
+        '#catMenuBtn',
+        '#categoryMenuBtn',
+        '.cat-menu-btn',
+        'button[onclick*="catMenu"]',
+        'button[onclick*="toggleCat"]'
+      ]);
+
+      const userBtn = addon64_findTriggerButtonForMenu('userMenu', [
+        '#userMenuBtn',
+        '#profileMenuBtn',
+        '.user-menu-btn',
+        'button[onclick*="userMenu"]',
+        'button[onclick*="toggleUser"]'
+      ]);
+
+      if (catBtn) {
+        addon64_convertButtonToIconOnly(
+          catBtn,
+          ADDON64_CAT_BTN_CLASS,
+          ADDON64_HAMBURGER_SVG,
+          'เมนูหมวดหมู่'
+        );
+      }
+
+      if (userBtn) {
+        addon64_convertButtonToIconOnly(
+          userBtn,
+          ADDON64_USER_BTN_CLASS,
+          ADDON64_USER_SVG,
+          'เมนูโปรไฟล์ผู้ใช้'
+        );
+      }
+
+      // หาแถบ Topbar หลักที่ครอบปุ่มทั้งสองแล้วจัดเรียงให้อยู่แถวเดียวความสูง 40px
+      if (catBtn && userBtn) {
+        let ancestor = catBtn.parentElement;
+        while (ancestor && ancestor !== document.body) {
+          if (ancestor.contains(userBtn)) {
+            ancestor.classList.add(ADDON64_TOPBAR_CLASS);
+            break;
+          }
+          ancestor = ancestor.parentElement;
+        }
+      }
+    } finally {
+      addon64_domLock = false;
+    }
+  }
+
+  /* --- 5. Non-Destructive Function Wrapping สำหรับฟังก์ชันเปลี่ยนหน้า/เปลี่ยนภาษา/Render --- */
+  function addon64_wrapFunction(fnName) {
+    const prevFn = window[fnName];
+    if (typeof prevFn !== 'function' || prevFn._addon64Wrapped) return;
+    const wrapped = function () {
+      const res = prevFn.apply(this, arguments);
+      addon64_applyCompactTopbar();
+      return res;
+    };
+    wrapped._addon64Wrapped = true;
+    window[fnName] = wrapped;
+  }
+
+  [
+    'renderAll',
+    'switchSection',
+    'selectCategory',
+    'setLanguage',
+    'applyLanguage',
+    'updateTopbar',
+    'bootApp'
+  ].forEach(addon64_wrapFunction);
+
+  /* --- 6. MutationObserver พร้อม Debounce เฝ้าดูการเปลี่ยนข้อความบน Topbar --- */
+  function addon64_scheduleApply() {
+    if (addon64_debounceTimer) clearTimeout(addon64_debounceTimer);
+    addon64_debounceTimer = setTimeout(addon64_applyCompactTopbar, 60);
+  }
+
+  function addon64_init() {
+    addon64_applyCompactTopbar();
+
+    if (document.body) {
+      const observer = new MutationObserver((mutations) => {
+        if (addon64_domLock) return;
+        for (let i = 0; i < mutations.length; i++) {
+          const t = mutations[i].target;
+          if (
+            t &&
+            (t.classList?.contains(ADDON64_CAT_BTN_CLASS) ||
+              t.classList?.contains(ADDON64_USER_BTN_CLASS) ||
+              t.closest?.(`.${ADDON64_CAT_BTN_CLASS}, .${ADDON64_USER_BTN_CLASS}, .${ADDON64_TOPBAR_CLASS}`))
+          ) {
+            addon64_scheduleApply();
+            break;
+          }
+        }
+      });
+
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true
+      });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon64_init);
+  } else {
+    addon64_init();
+  }
+})();
