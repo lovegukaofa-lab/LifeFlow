@@ -12266,3 +12266,100 @@
     addon69_boot();
   }
 })();
+/* === FIX BIO MODAL BUTTONS & MOTTO/BIO SAVE (APPEND AT END OF addons-part2.js) === */
+(function fixBioModalButtonsAndMotto() {
+  function restoreBioButtonsInteractive() {
+    const bioModal = document.getElementById('bioProfileModal');
+    if (!bioModal) return;
+
+    // 1. คืนค่าการคลิกและ z-index ให้กับทุกปุ่มและ input ภายในหน้าไบโอ
+    const controls = bioModal.querySelectorAll('button, input, textarea, select, [role="button"]');
+    controls.forEach((el) => {
+      if (el.id === 'addon44BioWorkBtn' || el.id === 'addon47BioWorkBtn') return;
+      el.style.pointerEvents = 'auto';
+      el.disabled = false;
+      if (el.style.zIndex && Number(el.style.zIndex) < 0) {
+        el.style.zIndex = '1';
+      }
+    });
+
+    // 2. ผูกตัวช่วยสำรองให้ปุ่มบันทึกไบโอ / เปลี่ยนคติทำงานแน่นอน หาก event เดิมหลุด
+    const allBtns = Array.from(bioModal.querySelectorAll('button'));
+    allBtns.forEach((btn) => {
+      if (btn.dataset.bioFixedBound === '1') return;
+      const txt = (btn.textContent || '').trim();
+      const isSaveOrMottoBtn =
+        txt.includes('บันทึก') ||
+        txt.includes('Save') ||
+        txt.includes('คติ') ||
+        txt.includes('Motto') ||
+        txt.includes('Bio');
+
+      if (!isSaveOrMottoBtn) return;
+      btn.dataset.bioFixedBound = '1';
+
+      btn.addEventListener(
+        'click',
+        () => {
+          setTimeout(() => {
+            // ค้นหาช่องกรอกคติ / ไบโอ ที่อยู่ใน bioModal หรือหน้าหลัก
+            const mottoInput =
+              bioModal.querySelector('input[id*="motto" i], textarea[id*="motto" i], input[placeholder*="คติ" i], textarea[placeholder*="คติ" i], input[id*="bio" i], textarea[id*="bio" i]') ||
+              document.querySelector('input[id*="motto" i], textarea[id*="motto" i], input[placeholder*="คติ" i], textarea[placeholder*="คติ" i]');
+
+            if (mottoInput && typeof currentUser !== 'undefined' && currentUser) {
+              const val = String(mottoInput.value ?? '').trim();
+              if ('motto' in currentUser) currentUser.motto = val;
+              if (currentUser.profile && 'motto' in currentUser.profile) currentUser.profile.motto = val;
+              if ('bio' in currentUser) currentUser.bio = val;
+              if (currentUser.profile && 'bio' in currentUser.profile) currentUser.profile.bio = val;
+            }
+
+            if (typeof saveCurrentUser === 'function') {
+              try {
+                saveCurrentUser();
+              } catch (e) {}
+            }
+            if (typeof renderAll === 'function') {
+              try {
+                renderAll();
+              } catch (e) {}
+            }
+          }, 80);
+        },
+        false
+      );
+    });
+  }
+
+  // ครอบ openBioModal อีกชั้นเพื่อให้ปุ่มในหน้าไบโอพร้อมใช้งานทุกครั้งที่เปิด
+  const _prevOpenBioModalFix = window.openBioModal;
+  if (typeof _prevOpenBioModalFix === 'function') {
+    window.openBioModal = function () {
+      const res = _prevOpenBioModalFix.apply(this, arguments);
+      setTimeout(restoreBioButtonsInteractive, 60);
+      setTimeout(restoreBioButtonsInteractive, 250);
+      return res;
+    };
+  }
+
+  // คอยเช็กเฉพาะตอนที่ #bioProfileModal ถูกเปิดใช้งาน (ไม่ loop ถี่ทั้งหน้าจอ)
+  const bioObserver = new MutationObserver(() => {
+    const bioModal = document.getElementById('bioProfileModal');
+    if (bioModal) {
+      const style = window.getComputedStyle(bioModal);
+      if (style.display !== 'none' && style.visibility !== 'hidden') {
+        restoreBioButtonsInteractive();
+      }
+    }
+  });
+
+  if (document.body) {
+    bioObserver.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'class', 'disabled']
+    });
+  }
+})();
