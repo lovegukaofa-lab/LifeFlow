@@ -15705,3 +15705,670 @@
     a81_init();
   }
 })();
+
+/* === 82. ADMIN DIRECT PUSH & PERSISTENT ALERT SYSTEM (APPEND-ONLY) === */
+(function initAddon82() {
+  'use strict';
+  if (window.__addon82_loaded) return;
+  window.__addon82_loaded = true;
+
+  const addon82_MODAL_ID = 'addon62_user_manager_modal';
+  const addon82_STYLE_ID = 'addon82_styles';
+  const addon82_CARD_ID = 'addon82_card';
+  const addon82_OVERLAY_ID = 'addon82_overlay';
+  const addon82_SESSION_LS = 'addon82_session';
+  const addon82_SHOWN_LS = 'addon82_shown_ids';
+  const addon82_IDB_NAME = 'Addon82SessionVault';
+  const addon82_IDB_STORE = 'session';
+  const addon82_POLL_MS = 10000;
+  const addon82_PERIODIC_TAG = 'addon82-alert-check';
+  const addon82_SYNC_TAG = 'addon82-alert-sync';
+  const addon82_QUERY = '?orderBy=%22%24key%22&limitToLast=20';
+
+  const addon82_DEFAULT_TITLE = 'แจ้งเตือนจากแอดมิน';
+  const addon82_PRESETS = [
+    '🍚 ได้เวลากินข้าวแล้ว',
+    '📚 อย่าลืมเข้าเรียน/เช็กชื่อ',
+    '💧 พักดื่มน้ำหน่อย'
+  ];
+
+  /* ---------------- State (ทุกตัวแปรขึ้นต้น addon82_) ---------------- */
+  let addon82_selectedKey = null;
+  let addon82_draft = { title: addon82_DEFAULT_TITLE, message: '', priority: 'normal' };
+  let addon82_sending = false;
+  let addon82_statusText = '';
+  let addon82_historyHtml = '';
+  let addon82_historyKey = null;
+  let addon82_polling = false;
+  let addon82_queue = [];
+  let addon82_showing = false;
+  let addon82_lastSessionJson = '';
+  let addon82_audioCtx = null;
+  let addon82_sirenStop = null;
+  let addon82_permAsked = false;
+  const addon82_shownIds = new Set();
+
+  try {
+    JSON.parse(localStorage.getItem(addon82_SHOWN_LS) || '[]').forEach((id) => addon82_shownIds.add(id));
+  } catch (e) {}
+
+  /* ---------------- Helpers ---------------- */
+  function addon82_esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function addon82_getUser() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) return currentUser;
+    } catch (e) {}
+    if (window.currentUser) return window.currentUser;
+    return null;
+  }
+
+  function addon82_isAdmin() {
+    const u = addon82_getUser();
+    if (!u) return false;
+    const uname = String(u.username || u.name || u.id || '').trim().toLowerCase();
+    return Boolean(u.isAdmin || uname === 'admin1' || uname === 'adminnam');
+  }
+
+  function addon82_dbUrl() {
+    try {
+      if (typeof FIREBASE_DB_URL !== 'undefined' && FIREBASE_DB_URL) return String(FIREBASE_DB_URL).replace(/\/+$/, '');
+    } catch (e) {}
+    if (window.FIREBASE_DB_URL) return String(window.FIREBASE_DB_URL).replace(/\/+$/, '');
+    return '';
+  }
+
+  function addon82_safeKey(str) {
+    try {
+      if (typeof safeCloudKey === 'function') return safeCloudKey(str);
+    } catch (e) {}
+    return encodeURIComponent(String(str || '').trim().toLowerCase()).replace(/\./g, '%2E');
+  }
+
+  function addon82_myKey() {
+    const u = addon82_getUser();
+    return u && u.id ? addon82_safeKey(u.id) : '';
+  }
+
+  function addon82_newAlertId() {
+    return 'a82_' + String(Date.now()).padStart(13, '0') + '_' + Math.random().toString(36).slice(2, 7);
+  }
+
+  function addon82_fmtTime(ts) {
+    try {
+      return new Date(Number(ts) || 0).toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+    } catch (e) { return ''; }
+  }
+
+  async function addon82_fetchJson(url, opts) {
+    const res = await fetch(url, opts);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }
+
+  /* ---------------- Styles ---------------- */
+  function addon82_injectStyles() {
+    if (document.getElementById(addon82_STYLE_ID)) return;
+    const st = document.createElement('style');
+    st.id = addon82_STYLE_ID;
+    st.textContent = `
+      #${addon82_CARD_ID} { border:1px solid rgba(244,63,94,0.45); background:rgba(244,63,94,0.07); border-radius:14px; padding:14px; margin-bottom:12px; }
+      #${addon82_CARD_ID} .a82_title { font-size:14px; font-weight:800; color:#fda4af; margin-bottom:10px; }
+      #${addon82_CARD_ID} label { display:block; font-size:11.5px; color:#94a3b8; margin:8px 0 4px; }
+      #${addon82_CARD_ID} input[type=text], #${addon82_CARD_ID} textarea {
+        width:100%; font-size:16px; padding:11px 12px; border-radius:10px; border:1px solid #334155;
+        background:#0b1220; color:#f8fafc; outline:none; font-family:inherit; -webkit-appearance:none; appearance:none;
+      }
+      #${addon82_CARD_ID} textarea { min-height:84px; resize:vertical; }
+      #${addon82_CARD_ID} .a82_presets { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+      #${addon82_CARD_ID} .a82_chip { min-height:44px; padding:8px 12px; border-radius:999px; border:1px solid #334155; background:#1e293b; color:#e2e8f0; font-size:13px; font-weight:700; touch-action:manipulation; }
+      #${addon82_CARD_ID} .a82_prio { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:4px; }
+      #${addon82_CARD_ID} .a82_prio button { min-height:48px; padding:8px; border-radius:10px; border:1px solid #334155; background:#0b1220; color:#cbd5e1; font-size:12.5px; font-weight:700; line-height:1.3; touch-action:manipulation; }
+      #${addon82_CARD_ID} .a82_prio button.on { border-color:#f43f5e; background:rgba(244,63,94,0.18); color:#fff; }
+      #${addon82_CARD_ID} .a82_send { width:100%; min-height:50px; margin-top:12px; border:none; border-radius:12px; background:#e11d48; color:#fff; font-size:15px; font-weight:800; touch-action:manipulation; }
+      #${addon82_CARD_ID} .a82_send:disabled { opacity:.55; }
+      #${addon82_CARD_ID} .a82_status { font-size:12.5px; margin-top:8px; min-height:18px; color:#6ee7b7; }
+      #${addon82_CARD_ID} .a82_hist_item { font-size:12px; color:#cbd5e1; padding:7px 9px; border-radius:8px; background:rgba(15,23,42,0.7); margin-top:6px; word-break:break-word; }
+      #${addon82_OVERLAY_ID} { position:fixed; left:0; right:0; top:0; height:100dvh; z-index:2147483000; display:flex; justify-content:center;
+        padding:calc(env(safe-area-inset-top, 0px) + 10px) 12px calc(env(safe-area-inset-bottom, 0px) + 10px); pointer-events:none; }
+      #${addon82_OVERLAY_ID}.urgent { align-items:center; background:rgba(127,29,29,0.82); pointer-events:auto; animation:a82_pulse 1s ease-in-out infinite; }
+      #${addon82_OVERLAY_ID}.normal { align-items:flex-start; }
+      #${addon82_OVERLAY_ID} .a82_box { pointer-events:auto; width:100%; max-width:440px; background:#0f172a; border:1px solid #f43f5e; border-radius:16px; padding:16px; color:#f8fafc; box-shadow:0 12px 40px rgba(0,0,0,.55); }
+      #${addon82_OVERLAY_ID}.urgent .a82_box { padding:22px 18px; text-align:center; border-width:2px; }
+      #${addon82_OVERLAY_ID} .a82_box_t { font-size:13px; font-weight:800; color:#fbbf24; margin-bottom:6px; }
+      #${addon82_OVERLAY_ID}.urgent .a82_box_t { font-size:16px; }
+      #${addon82_OVERLAY_ID} .a82_box_m { font-size:16px; line-height:1.5; word-break:break-word; }
+      #${addon82_OVERLAY_ID}.urgent .a82_box_m { font-size:20px; font-weight:800; }
+      #${addon82_OVERLAY_ID} .a82_ack { width:100%; min-height:48px; margin-top:12px; border:none; border-radius:12px; background:#e11d48; color:#fff; font-size:15px; font-weight:800; touch-action:manipulation; }
+      @keyframes a82_pulse { 0%,100% { background:rgba(127,29,29,0.82); } 50% { background:rgba(220,38,38,0.88); } }
+    `;
+    document.head.appendChild(st);
+  }
+
+  /* ======================================================================
+     ฝั่งแอดมิน: การ์ดส่งแจ้งเตือนในหน้า Detail ของส่วนที่ 62
+     ====================================================================== */
+  function addon82_resolveSelectedKey(modal) {
+    if (addon82_selectedKey) return addon82_selectedKey;
+    const txt = modal.textContent || '';
+    const m = txt.match(/User ID:\s*([^\s]+)/);
+    return m ? addon82_safeKey(m[1]) : null;
+  }
+
+  function addon82_cardHtml() {
+    const d = addon82_draft;
+    return `
+      <div class="a82_title">📣 ส่งข้อความแจ้งเตือนถึงผู้ใช้นี้ (Send Direct Alert)</div>
+      <label for="addon82_title_inp">หัวข้อแจ้งเตือน</label>
+      <input type="text" id="addon82_title_inp" maxlength="60" value="${addon82_esc(d.title)}" />
+      <label for="addon82_msg_inp">ข้อความแจ้งเตือน</label>
+      <textarea id="addon82_msg_inp" maxlength="300" placeholder="เช่น ได้เวลากินข้าวแล้ว!">${addon82_esc(d.message)}</textarea>
+      <div class="a82_presets">
+        ${addon82_PRESETS.map((p, i) => `<button type="button" class="a82_chip" data-a82-preset="${i}">${addon82_esc(p)}</button>`).join('')}
+      </div>
+      <label>ความสำคัญ</label>
+      <div class="a82_prio">
+        <button type="button" data-a82-prio="normal" class="${d.priority === 'normal' ? 'on' : ''}">ปกติ<br>(เสียงแจ้งเตือน + แบนเนอร์)</button>
+        <button type="button" data-a82-prio="urgent" class="${d.priority === 'urgent' ? 'on' : ''}">ด่วนมาก<br>(ไซเรน/TTS + แบนเนอร์เต็มตา)</button>
+      </div>
+      <button type="button" class="a82_send" id="addon82_send_btn" ${addon82_sending ? 'disabled' : ''}>🚀 ส่งแจ้งเตือนทันที</button>
+      <div class="a82_status" id="addon82_status">${addon82_esc(addon82_statusText)}</div>
+      <label>ประวัติการส่งล่าสุด 3 รายการ</label>
+      <div id="addon82_history">${addon82_historyHtml || '<div class="a82_hist_item">ยังไม่มีประวัติ</div>'}</div>
+    `;
+  }
+
+  function addon82_bindCard(card, userKey) {
+    const t = card.querySelector('#addon82_title_inp');
+    const m = card.querySelector('#addon82_msg_inp');
+    t.addEventListener('input', () => { addon82_draft.title = t.value; });
+    m.addEventListener('input', () => { addon82_draft.message = m.value; });
+
+    card.querySelectorAll('[data-a82-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-a82-preset'));
+        m.value = addon82_PRESETS[idx] || '';
+        addon82_draft.message = m.value;
+      });
+    });
+
+    card.querySelectorAll('[data-a82-prio]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        addon82_draft.priority = btn.getAttribute('data-a82-prio') === 'urgent' ? 'urgent' : 'normal';
+        card.querySelectorAll('[data-a82-prio]').forEach((b) => {
+          b.classList.toggle('on', b.getAttribute('data-a82-prio') === addon82_draft.priority);
+        });
+      });
+    });
+
+    card.querySelector('#addon82_send_btn').addEventListener('click', () => addon82_sendAlert(userKey));
+  }
+
+  function addon82_ensureCard() {
+    const modal = document.getElementById(addon82_MODAL_ID);
+    if (!modal) { addon82_selectedKey = null; return; }
+    const body = modal.querySelector('.addon62_scroll_body');
+    const isDetail = !!modal.querySelector('#addon62_back_btn');
+    const existing = document.getElementById(addon82_CARD_ID);
+    if (!body || !isDetail || !addon82_isAdmin()) {
+      if (existing && !isDetail) existing.remove();
+      return;
+    }
+    const userKey = addon82_resolveSelectedKey(modal);
+    if (!userKey) return;
+    if (existing && existing.getAttribute('data-user-key') === userKey && body.contains(existing)) return;
+    if (existing) existing.remove();
+
+    addon82_injectStyles();
+    const card = document.createElement('div');
+    card.id = addon82_CARD_ID;
+    card.setAttribute('data-user-key', userKey);
+    card.innerHTML = addon82_cardHtml();
+    const first = body.firstElementChild;
+    if (first && first.nextSibling) body.insertBefore(card, first.nextSibling);
+    else body.appendChild(card);
+    addon82_bindCard(card, userKey);
+
+    if (addon82_historyKey !== userKey) {
+      addon82_historyKey = userKey;
+      addon82_historyHtml = '';
+      addon82_statusText = '';
+    }
+    addon82_loadHistory(userKey);
+  }
+
+  function addon82_setStatus(text, isErr) {
+    addon82_statusText = text;
+    const el = document.getElementById('addon82_status');
+    if (el) {
+      el.textContent = text;
+      el.style.color = isErr ? '#fca5a5' : '#6ee7b7';
+    }
+  }
+
+  async function addon82_loadHistory(userKey) {
+    const url = addon82_dbUrl();
+    if (!url) return;
+    try {
+      const data = await addon82_fetchJson(`${url}/adminAlerts/${userKey}.json?orderBy=%22%24key%22&limitToLast=3`);
+      const list = Object.values(data || {}).filter((v) => v && typeof v === 'object')
+        .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)).slice(0, 3);
+      addon82_historyHtml = list.map((a) => `
+        <div class="a82_hist_item">
+          ${a.priority === 'urgent' ? '🚨' : '🔔'} <b>${addon82_esc(a.title)}</b> — ${addon82_esc(a.message)}<br>
+          <span style="color:#94a3b8;">${addon82_esc(addon82_fmtTime(a.createdAt))} • ${a.delivered === true ? '✅ ผู้ใช้ได้รับแล้ว' : '⏳ รอผู้ใช้รับ'}</span>
+        </div>`).join('');
+      const el = document.getElementById('addon82_history');
+      if (el && addon82_historyKey === userKey) {
+        el.innerHTML = addon82_historyHtml || '<div class="a82_hist_item">ยังไม่มีประวัติ</div>';
+      }
+    } catch (e) {
+      console.warn('[addon82] loadHistory error:', e);
+    }
+  }
+
+  async function addon82_sendAlert(userKey) {
+    if (addon82_sending) return;
+    const url = addon82_dbUrl();
+    const title = String(addon82_draft.title || '').trim() || addon82_DEFAULT_TITLE;
+    const message = String(addon82_draft.message || '').trim();
+    if (!url) { addon82_setStatus('❌ ไม่พบ FIREBASE_DB_URL', true); return; }
+    if (!message) { addon82_setStatus('⚠️ กรุณากรอกข้อความแจ้งเตือน', true); return; }
+
+    addon82_sending = true;
+    const btn = document.getElementById('addon82_send_btn');
+    if (btn) btn.disabled = true;
+    addon82_setStatus('กำลังส่ง...');
+
+    const alertId = addon82_newAlertId();
+    const adminUser = addon82_getUser() || {};
+    const payload = {
+      id: alertId,
+      title: title,
+      message: message,
+      priority: addon82_draft.priority === 'urgent' ? 'urgent' : 'normal',
+      createdAt: Date.now(),
+      from: String(adminUser.displayName || adminUser.username || adminUser.id || 'admin'),
+      delivered: false,
+      notifiedSw: false
+    };
+
+    try {
+      const res = await fetch(`${url}/adminAlerts/${userKey}/${alertId}.json`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      addon82_setStatus('✅ ส่งแจ้งเตือนสำเร็จ (' + addon82_fmtTime(payload.createdAt) + ')');
+      addon82_draft.message = '';
+      const m = document.getElementById('addon82_msg_inp');
+      if (m) m.value = '';
+      await addon82_loadHistory(userKey);
+    } catch (e) {
+      addon82_setStatus('❌ ส่งไม่สำเร็จ: ' + (e.message || e), true);
+    } finally {
+      addon82_sending = false;
+      const b2 = document.getElementById('addon82_send_btn');
+      if (b2) b2.disabled = false;
+    }
+  }
+
+  /* จับ userKey จากการแตะการ์ดผู้ใช้ในส่วนที่ 62 (capture, ไม่รบกวน handler เดิม) */
+  document.addEventListener('click', function (ev) {
+    try {
+      const card = ev.target && ev.target.closest ? ev.target.closest('.addon62_user_card') : null;
+      if (card) {
+        const key = card.getAttribute('data-user-key');
+        if (key) addon82_selectedKey = key;
+      } else if (ev.target && ev.target.closest && ev.target.closest('#addon62_back_btn')) {
+        addon82_selectedKey = null;
+      }
+    } catch (e) {}
+  }, true);
+
+  /* ======================================================================
+     ฝั่งผู้ใช้: Session Vault (localStorage + IndexedDB)
+     ====================================================================== */
+  function addon82_idbOpen() {
+    return new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) return reject(new Error('no idb'));
+      const req = indexedDB.open(addon82_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(addon82_IDB_STORE)) req.result.createObjectStore(addon82_IDB_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function addon82_idbWrite(value) {
+    const db = await addon82_idbOpen();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(addon82_IDB_STORE, 'readwrite');
+      if (value === null) tx.objectStore(addon82_IDB_STORE).delete('current');
+      else tx.objectStore(addon82_IDB_STORE).put(value, 'current');
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); reject(tx.error); };
+    });
+  }
+
+  function addon82_postToSw(msg) {
+    try {
+      if (!('serviceWorker' in navigator)) return;
+      navigator.serviceWorker.ready.then((reg) => {
+        const target = reg.active || navigator.serviceWorker.controller;
+        if (target) target.postMessage(msg);
+      }).catch(() => {});
+    } catch (e) {}
+  }
+
+  async function addon82_saveSession() {
+    const key = addon82_myKey();
+    const url = addon82_dbUrl();
+    if (!key || !url) return;
+    const data = { userKey: key, dbUrl: url, savedAt: Date.now() };
+    const json = key + '|' + url;
+    if (json === addon82_lastSessionJson) return;
+    addon82_lastSessionJson = json;
+    try { localStorage.setItem(addon82_SESSION_LS, JSON.stringify(data)); } catch (e) {}
+    try { await addon82_idbWrite(data); } catch (e) { console.warn('[addon82] idb write:', e); }
+    addon82_postToSw({ type: 'ADDON82_SET_SESSION', userKey: key, dbUrl: url });
+    addon82_registerBackground();
+  }
+
+  async function addon82_clearSession() {
+    addon82_lastSessionJson = '';
+    try { localStorage.removeItem(addon82_SESSION_LS); } catch (e) {}
+    try { await addon82_idbWrite(null); } catch (e) {}
+    addon82_postToSw({ type: 'ADDON82_CLEAR' });
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        if (reg.periodicSync && reg.periodicSync.unregister) await reg.periodicSync.unregister(addon82_PERIODIC_TAG).catch(() => {});
+        if (reg.getNotifications) {
+          const list = await reg.getNotifications();
+          list.forEach((n) => { if (String(n.tag || '').indexOf('addon82-') === 0) n.close(); });
+        }
+      }
+    } catch (e) {}
+    addon82_stopPolling();
+    addon82_queue = [];
+    addon82_showing = false;
+    addon82_stopSiren();
+    const ov = document.getElementById(addon82_OVERLAY_ID);
+    if (ov) ov.remove();
+  }
+
+  async function addon82_registerBackground() {
+    try {
+      if (!('serviceWorker' in navigator)) return;
+      const reg = await navigator.serviceWorker.ready;
+      if (reg.periodicSync && reg.periodicSync.register) {
+        try { await reg.periodicSync.register(addon82_PERIODIC_TAG, { minInterval: 15 * 60 * 1000 }); } catch (e) {}
+      }
+      if (reg.sync && reg.sync.register) {
+        try { await reg.sync.register(addon82_SYNC_TAG); } catch (e) {}
+      }
+    } catch (e) {}
+  }
+
+  function addon82_closeSwNotifications() {
+    try {
+      if (!('serviceWorker' in navigator)) return;
+      navigator.serviceWorker.ready.then((reg) => {
+        if (!reg.getNotifications) return;
+        reg.getNotifications().then((list) => {
+          list.forEach((n) => { if (String(n.tag || '').indexOf('addon82-') === 0) n.close(); });
+        });
+      }).catch(() => {});
+    } catch (e) {}
+  }
+
+  /* ======================================================================
+     ฝั่งผู้ใช้: เสียง / TTS / กล่องแจ้งเตือน
+     ====================================================================== */
+  function addon82_getAudio() {
+    try {
+      if (!addon82_audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        addon82_audioCtx = new AC();
+      }
+      if (addon82_audioCtx.state === 'suspended') addon82_audioCtx.resume().catch(() => {});
+      return addon82_audioCtx;
+    } catch (e) { return null; }
+  }
+
+  function addon82_chime() {
+    const ctx = addon82_getAudio();
+    if (!ctx) return;
+    try {
+      [880, 1175].forEach((f, i) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'sine';
+        o.frequency.value = f;
+        const t0 = ctx.currentTime + i * 0.18;
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(0.25, t0 + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.4);
+        o.connect(g); g.connect(ctx.destination);
+        o.start(t0); o.stop(t0 + 0.45);
+      });
+    } catch (e) {}
+  }
+
+  function addon82_stopSiren() {
+    if (typeof addon82_sirenStop === 'function') {
+      try { addon82_sirenStop(); } catch (e) {}
+    }
+    addon82_sirenStop = null;
+  }
+
+  function addon82_siren() {
+    addon82_stopSiren();
+    const ctx = addon82_getAudio();
+    if (!ctx) return;
+    try {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'sawtooth';
+      g.gain.value = 0.12;
+      o.connect(g); g.connect(ctx.destination);
+      const t0 = ctx.currentTime;
+      for (let i = 0; i < 8; i++) {
+        o.frequency.setValueAtTime(i % 2 === 0 ? 700 : 950, t0 + i * 0.5);
+      }
+      o.start(t0);
+      o.stop(t0 + 4);
+      addon82_sirenStop = () => { try { o.stop(); } catch (e) {} };
+    } catch (e) {}
+  }
+
+  function addon82_speak(text) {
+    try {
+      if (typeof window.speakRoastAlert === 'function') { window.speakRoastAlert(text); return; }
+    } catch (e) {}
+    try {
+      if (!('speechSynthesis' in window) || document.hidden) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'th-TH';
+      const th = (window.speechSynthesis.getVoices() || []).find((v) => /^th/i.test(v.lang || ''));
+      if (th) u.voice = th;
+      window.speechSynthesis.speak(u);
+    } catch (e) {}
+  }
+
+  function addon82_showNext() {
+    if (addon82_showing) return;
+    const alertObj = addon82_queue.shift();
+    if (!alertObj) return;
+    addon82_showing = true;
+    addon82_injectStyles();
+
+    const urgent = alertObj.priority === 'urgent';
+    let ov = document.getElementById(addon82_OVERLAY_ID);
+    if (!ov) {
+      ov = document.createElement('div');
+      ov.id = addon82_OVERLAY_ID;
+      document.body.appendChild(ov);
+    }
+    ov.className = urgent ? 'urgent' : 'normal';
+    ov.innerHTML = `
+      <div class="a82_box" role="alertdialog" aria-live="assertive">
+        <div class="a82_box_t">${urgent ? '🚨 ' : '📣 '}${addon82_esc(alertObj.title || addon82_DEFAULT_TITLE)}</div>
+        <div class="a82_box_m">${addon82_esc(alertObj.message)}</div>
+        <button type="button" class="a82_ack" id="addon82_ack_btn">รับทราบ</button>
+      </div>`;
+    document.getElementById('addon82_ack_btn').addEventListener('click', () => {
+      addon82_stopSiren();
+      try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch (e) {}
+      ov.remove();
+      addon82_showing = false;
+      setTimeout(addon82_showNext, 150);
+    });
+
+    try { if (navigator.vibrate) navigator.vibrate(urgent ? [400, 150, 400, 150, 600] : [200, 100, 200]); } catch (e) {}
+    if (urgent) addon82_siren(); else addon82_chime();
+    setTimeout(() => addon82_speak(String(alertObj.message || '')), urgent ? 900 : 300);
+  }
+
+  function addon82_rememberShown(id) {
+    addon82_shownIds.add(id);
+    try {
+      const arr = Array.from(addon82_shownIds).slice(-50);
+      localStorage.setItem(addon82_SHOWN_LS, JSON.stringify(arr));
+    } catch (e) {}
+  }
+
+  /* ======================================================================
+     ฝั่งผู้ใช้: Foreground polling ทุก 10 วินาที (มี Guard กันซ้อน)
+     ====================================================================== */
+  async function addon82_pollOnce() {
+    if (addon82_polling) return;
+    const key = addon82_myKey();
+    const url = addon82_dbUrl();
+    if (!key || !url) return;
+    addon82_polling = true;
+    try {
+      addon82_saveSession();
+      const data = await addon82_fetchJson(`${url}/adminAlerts/${key}.json${addon82_QUERY}`);
+      if (!data || typeof data !== 'object') return;
+      const fresh = Object.entries(data)
+        .filter(([id, v]) => v && typeof v === 'object' && v.delivered !== true && !addon82_shownIds.has(id))
+        .sort((a, b) => (Number(a[1].createdAt) || 0) - (Number(b[1].createdAt) || 0));
+      for (const [id, v] of fresh) {
+        addon82_rememberShown(id);
+        fetch(`${url}/adminAlerts/${key}/${id}.json`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ delivered: true, deliveredAt: Date.now() })
+        }).catch(() => {});
+        addon82_queue.push(v);
+      }
+      if (fresh.length) {
+        addon82_closeSwNotifications();
+        addon82_showNext();
+      }
+    } catch (e) {
+      console.warn('[addon82] poll error:', e);
+    } finally {
+      addon82_polling = false;
+    }
+  }
+
+  function addon82_stopPolling() {
+    if (window.__addon82_poll_timer) {
+      clearInterval(window.__addon82_poll_timer);
+      window.__addon82_poll_timer = null;
+    }
+  }
+
+  function addon82_startPolling() {
+    if (window.__addon82_poll_timer) return;
+    window.__addon82_poll_timer = setInterval(() => {
+      if (document.hidden) return;
+      addon82_pollOnce();
+    }, addon82_POLL_MS);
+  }
+
+  function addon82_onLoggedIn() {
+    if (!addon82_myKey()) return;
+    addon82_startPolling();
+    addon82_saveSession();
+    addon82_pollOnce();
+  }
+
+  /* ขอสิทธิ์ Notification ครั้งเดียวจากการแตะจริงของผู้ใช้ (iOS ต้องมี gesture) */
+  document.addEventListener('pointerup', function () {
+    if (addon82_permAsked || !addon82_myKey()) return;
+    addon82_permAsked = true;
+    try {
+      if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+    } catch (e) {}
+  }, { once: false, passive: true });
+
+  /* ---------------- Hooks แบบไม่ทำลายของเดิม ---------------- */
+  (function wrapBootApp() {
+    const prev = window.bootApp;
+    if (typeof prev !== 'function') return;
+    window.bootApp = function () {
+      let result;
+      try {
+        result = prev.apply(this, arguments);
+        return result;
+      } finally {
+        setTimeout(addon82_onLoggedIn, 400);
+        setTimeout(addon82_onLoggedIn, 1500);
+      }
+    };
+  })();
+
+  (function wrapLogout() {
+    const prev = window.logout;
+    if (typeof prev !== 'function') return;
+    window.logout = function () {
+      try { addon82_clearSession(); } catch (e) {}
+      return prev.apply(this, arguments);
+    };
+  })();
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') {
+      addon82_closeSwNotifications();
+      addon82_onLoggedIn();
+    } else {
+      addon82_saveSession();
+      addon82_registerBackground();
+    }
+  });
+
+  /* ตัวควบคุมเดียวสำหรับฝั่งแอดมิน: Idempotent, ไม่ใช้ MutationObserver บน body */
+  if (window.__addon82_admin_timer) clearInterval(window.__addon82_admin_timer);
+  window.__addon82_admin_timer = setInterval(function () {
+    if (document.hidden) return;
+    if (!document.getElementById(addon82_MODAL_ID)) {
+      addon82_selectedKey = null;
+      return;
+    }
+    addon82_ensureCard();
+  }, 600);
+
+  function addon82_init() {
+    addon82_injectStyles();
+    addon82_onLoggedIn();
+    setTimeout(addon82_onLoggedIn, 1200);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addon82_init, { once: true });
+  } else {
+    addon82_init();
+  }
+})();
