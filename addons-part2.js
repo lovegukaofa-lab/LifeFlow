@@ -16372,3 +16372,392 @@
     addon82_init();
   }
 })();
+/* === 83. CLASS / MAKEUP ALERTS + FORUM ALERT + MORNING CHECK-IN (APPEND-ONLY, a83_) === */
+(function a83_init() {
+  'use strict';
+  if (window.a83_installed) return;
+  window.a83_installed = true;
+
+  const a83_START_DELAY_MS = 1300;          // ต้องมากกว่า 1,200ms เพื่อไม่ให้โดนส่วนที่ 57 ล้างทิ้ง
+  const a83_CLASS_TICK_MS = 20000;
+  const a83_FORUM_TICK_MS = 20000;
+  const a83_MORNING_TICK_MS = 60000;
+  const a83_SENT_KEY = 'a83_sent_alerts_v1';
+  const a83_FORUM_TS_PREFIX = 'a83_forum_last_ts_v1_';
+  const a83_MORNING_PREFIX = 'a83_morning_done_v1_';
+  const a83_FORUM_MODAL_ID = 'addon66ForumModal';
+
+  let a83_forumBusy = false;
+  let a83_started = false;
+
+  /* ---------- Helpers ---------- */
+  function a83_isEn() {
+    try {
+      if (typeof window._forceAddonLang === 'string') return window._forceAddonLang.toLowerCase() === 'en';
+      if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+        return String(currentUser.settings.lang).toLowerCase() === 'en';
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function a83_user() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) return currentUser;
+    } catch (e) {}
+    return window.currentUser || null;
+  }
+
+  function a83_uid(u) {
+    if (!u) return '';
+    return String(u.id || u.username || u.userId || u.email || u.name || '').trim();
+  }
+
+  function a83_today() {
+    if (typeof window.todayStr === 'function') return window.todayStr(0);
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function a83_toMins(t) {
+    if (typeof window.timeToMins === 'function') return window.timeToMins(t);
+    const p = String(t || '').split(':').map((v) => parseInt(v, 10));
+    return (p[0] || 0) * 60 + (p[1] || 0);
+  }
+
+  function a83_tone() {
+    const u = a83_user();
+    const t = u?.roastTone;
+    return t === 'STRICT' || t === 'POLITE' || t === 'HARSH' ? t : 'HARSH';
+  }
+
+  function a83_esc(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function a83_dbBase() {
+    let raw = '';
+    try {
+      if (typeof FIREBASE_DB_URL !== 'undefined' && FIREBASE_DB_URL) raw = FIREBASE_DB_URL;
+    } catch (e) {}
+    if (!raw && window.FIREBASE_DB_URL) raw = window.FIREBASE_DB_URL;
+    if (!raw) raw = 'https://lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app';
+    return String(raw).replace(/\/+$/, '');
+  }
+
+  /* ---------- ประวัติแจ้งเตือนที่ส่งแล้ว (แยกตามวันที่ + รหัสรายการ) ---------- */
+  function a83_loadSent() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(a83_SENT_KEY) || '{}');
+      return raw && typeof raw === 'object' ? raw : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function a83_saveSent(map) {
+    try {
+      const today = a83_today();
+      Object.keys(map).forEach((k) => {
+        if (k.slice(0, 10) !== today) delete map[k]; // เก็บเฉพาะของวันนี้
+      });
+      localStorage.setItem(a83_SENT_KEY, JSON.stringify(map));
+    } catch (e) {}
+  }
+
+  function a83_wasSent(key) {
+    return Boolean(a83_loadSent()[key]);
+  }
+
+  function a83_markSent(key) {
+    const map = a83_loadSent();
+    map[key] = Date.now();
+    a83_saveSent(map);
+  }
+
+  /* ---------- ส่งแจ้งเตือน: banner + เสียง + System Notification ---------- */
+  async function a83_notify(title, body, tag) {
+    try {
+      if (typeof window.pushSystemRoastNotification === 'function') {
+        // ฟังก์ชันเดิมจัดการเสียงพูด, banner และ Service Worker notification ให้แล้ว
+        await window.pushSystemRoastNotification(title, body);
+        return;
+      }
+    } catch (e) {}
+
+    try {
+      if (typeof window.speakRoastAlert === 'function') window.speakRoastAlert(body);
+    } catch (e) {}
+    try {
+      if (typeof window.showIosInAppBanner === 'function') window.showIosInAppBanner(a83_esc(title), a83_esc(body));
+    } catch (e) {}
+
+    try {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      const opts = {
+        body,
+        icon: './logo.png',
+        badge: './logo.png',
+        vibrate: [300, 150, 300],
+        tag: tag || ('a83-' + Date.now()),
+        renotify: true
+      };
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        if (reg && reg.showNotification) {
+          await reg.showNotification(title, opts);
+          return;
+        }
+      }
+      new Notification(title, opts);
+    } catch (e) {}
+  }
+
+  /* ---------- ข้อความแจ้งเตือนเข้าเรียน (3 โหมด x 2 ภาษา x 3 ช่วง) ---------- */
+  const a83_MSG = {
+    TH: {
+      HARSH: {
+        p45: (n, s) => `อีก 45 นาที ${n} จะเริ่ม (${s} น.) ลุกไปอาบน้ำแต่งตัวได้แล้วโว้ย! อย่ามัวนอนอืด เตรียมออกจากหอเดี๋ยวนี้!`,
+        p15: (n, s) => `เหลืออีก 15 นาที ${n} จะเริ่ม (${s} น.) แล้ว! รีบไปห้องเรียนเดี๋ยวนี้ ชักช้าเดี๋ยวสายนะเว้ย!`,
+        now: (n, s) => `ถึงเวลา ${n} (${s} น.) แล้วโว้ย! รีบเข้าห้องแล้วถ่ายรูปเช็กชื่อด่วน เดี๋ยวติดเอฟ!`
+      },
+      STRICT: {
+        p45: (n, s) => `อีก 45 นาทีจะถึงคาบ ${n} (${s} น.) เริ่มอาบน้ำแต่งตัวและเตรียมตัวเดินทางได้แล้ว อย่าชักช้า!`,
+        p15: (n, s) => `อีก 15 นาทีคาบ ${n} (${s} น.) จะเริ่มแล้ว รีบไปห้องเรียนได้แล้ว เดี๋ยวจะสาย!`,
+        now: (n, s) => `ถึงเวลาเรียน ${n} (${s} น.) แล้ว! รีบเข้าห้องเรียนและถ่ายรูปเช็กชื่อทันที!`
+      },
+      POLITE: {
+        p45: (n, s) => `อีก 45 นาทีจะถึงคาบ ${n} (${s} น.) แล้วครับ เริ่มอาบน้ำแต่งตัวและเตรียมตัวออกเดินทางกันเถอะครับ`,
+        p15: (n, s) => `อีก 15 นาทีจะถึงคาบ ${n} (${s} น.) แล้วครับ เดินทางไปห้องเรียนได้เลยนะครับ`,
+        now: (n, s) => `ถึงเวลาเรียน ${n} (${s} น.) แล้วครับ เข้าห้องเรียนและอย่าลืมถ่ายรูปเช็กชื่อนะครับ สู้ๆ ครับ!`
+      }
+    },
+    EN: {
+      HARSH: {
+        p45: (n, s) => `45 minutes until ${n} (${s}). Get your lazy butt up, shower and get dressed NOW!`,
+        p15: (n, s) => `Only 15 minutes until ${n} (${s}). Move it to the classroom, you're about to be late!`,
+        now: (n, s) => `${n} starts NOW (${s})! Get in the room and snap your check-in photo before you get an F!`
+      },
+      STRICT: {
+        p45: (n, s) => `45 minutes until ${n} (${s}). Start getting ready and prepare to leave. No dawdling.`,
+        p15: (n, s) => `15 minutes until ${n} (${s}). Head to the classroom now or you'll be late.`,
+        now: (n, s) => `${n} (${s}) has started. Get into class and take your check-in photo immediately.`
+      },
+      POLITE: {
+        p45: (n, s) => `${n} starts in 45 minutes (${s}). Time to shower, get dressed and get ready to head out.`,
+        p15: (n, s) => `${n} starts in 15 minutes (${s}). Please make your way to the classroom.`,
+        now: (n, s) => `It's time for ${n} (${s}). Please head in and remember to take your check-in photo. Good luck!`
+      }
+    }
+  };
+
+  function a83_titleFor(stage, name, en) {
+    if (stage === 'p45') return en ? `LifeFlow • Get ready: ${name}` : `LifeFlow • เตรียมตัวไปเรียน ${name}`;
+    if (stage === 'p15') return en ? `LifeFlow • Class soon: ${name}` : `LifeFlow • ใกล้เข้าเรียน ${name}`;
+    return en ? `LifeFlow • Class time: ${name}` : `LifeFlow • ถึงเวลาเรียน ${name}`;
+  }
+
+  function a83_isCheckedToday(it, today) {
+    if (it.lastCheckedDate === today) return true;
+    if (it.type === 'makeup' && it.done) return true;
+    return false;
+  }
+
+  function a83_isScheduledToday(it, today, dow) {
+    if (it.date) return it.date === today;
+    if (it.type === 'makeup') return false;
+    if (it.day !== undefined && it.day !== null && it.day !== '' && Number(it.day) === dow) return true;
+    if (Array.isArray(it.days) && it.days.includes(dow)) return true;
+    return false;
+  }
+
+  function a83_stageFor(diff) {
+    if (diff <= 45 && diff >= 41) return 'p45';
+    if (diff <= 15 && diff >= 11) return 'p15';
+    if (diff <= 0 && diff >= -5) return 'now';
+    return null;
+  }
+
+  function a83_checkClasses() {
+    const u = a83_user();
+    if (!u || !Array.isArray(u.items)) return;
+
+    const now = new Date();
+    const today = a83_today();
+    const dow = now.getDay();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    const en = a83_isEn();
+    const tone = a83_tone();
+    const pack = (en ? a83_MSG.EN : a83_MSG.TH)[tone];
+
+    u.items.forEach((it) => {
+      if (!it || (it.type !== 'class' && it.type !== 'makeup') || !it.start) return;
+      if (a83_isCheckedToday(it, today)) return;
+      if (!a83_isScheduledToday(it, today, dow)) return;
+
+      const stage = a83_stageFor(a83_toMins(it.start) - nowMins);
+      if (!stage) return;
+
+      const key = `${today}_${a83_uid(u)}_${it.id}_${stage}`;
+      if (a83_wasSent(key)) return;
+      a83_markSent(key);
+
+      const label = it.type === 'makeup'
+        ? (en ? `${it.name || 'Makeup class'} (makeup)` : `${it.name || 'เรียนชดเชย'} (ชดเชย)`)
+        : (it.name || (en ? 'Class' : 'วิชาเรียน'));
+
+      a83_notify(a83_titleFor(stage, label, en), pack[stage](label, it.start), `a83-class-${it.id}-${stage}`);
+    });
+  }
+
+  /* ---------- กระทู้ถาม-ตอบใหม่ ---------- */
+  function a83_forumModalOpen() {
+    const m = document.getElementById(a83_FORUM_MODAL_ID);
+    return Boolean(m && m.style.display === 'flex');
+  }
+
+  async function a83_checkForum() {
+    const u = a83_user();
+    if (!u || a83_forumBusy || document.hidden) return;
+    a83_forumBusy = true;
+
+    try {
+      const uid = a83_uid(u);
+      const tsKey = a83_FORUM_TS_PREFIX + uid;
+      const res = await fetch(`${a83_dbBase()}/publicThreads.json`, { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      if (!data || typeof data !== 'object') return;
+
+      const stored = localStorage.getItem(tsKey);
+      const lastTs = Number(stored || 0);
+      const myName = String(u.name || u.username || '').trim();
+
+      let newest = lastTs;
+      const fresh = [];
+      Object.keys(data).forEach((tid) => {
+        const th = data[tid];
+        if (!th || typeof th !== 'object') return;
+        const created = Number(th.createdAt || 0);
+        if (!created) return;
+        if (created > newest) newest = created;
+        if (created > lastTs) fresh.push({ id: tid, ...th, createdAt: created });
+      });
+
+      if (newest > lastTs) localStorage.setItem(tsKey, String(newest));
+
+      // ครั้งแรกของบัญชี: ตั้งจุดอ้างอิงเฉย ๆ ไม่แจ้งกระทู้เก่าย้อนหลังรัว ๆ
+      if (stored === null) return;
+      if (!fresh.length || a83_forumModalOpen()) return;
+
+      fresh.sort((a, b) => a.createdAt - b.createdAt);
+      const mine = (t) => (t.authorId && String(t.authorId) === uid) ||
+        (!t.authorId && myName && String(t.authorName || '') === myName);
+      const others = fresh.filter((t) => !mine(t));
+      if (!others.length) return;
+
+      const en = a83_isEn();
+      const last = others[others.length - 1];
+      const who = String(last.authorName || (en ? 'Someone' : 'ผู้ใช้'));
+      const topic = String(last.title || '').slice(0, 80);
+      const extra = others.length > 1
+        ? (en ? ` (+${others.length - 1} more)` : ` (และอีก ${others.length - 1} กระทู้)`)
+        : '';
+
+      a83_notify(
+        en ? 'LifeFlow • New forum thread' : 'LifeFlow • กระทู้ถาม-ตอบใหม่',
+        (en ? `${who} posted: ${topic}` : `${who} ตั้งกระทู้: ${topic}`) + extra,
+        'a83-forum-' + last.id
+      );
+    } catch (e) {
+      /* เงียบไว้ รอรอบถัดไป */
+    } finally {
+      a83_forumBusy = false;
+    }
+  }
+
+  /* ---------- แจ้งเตือนตอนเช้าให้เข้าแอป (07:30-10:30, วันละครั้งต่อบัญชี) ---------- */
+  function a83_checkMorning() {
+    const u = a83_user();
+    if (!u) return;
+
+    const now = new Date();
+    const mins = now.getHours() * 60 + now.getMinutes();
+    if (mins < 7 * 60 + 30 || mins > 10 * 60 + 30) return;
+
+    const today = a83_today();
+    const doneKey = `${a83_MORNING_PREFIX}${a83_uid(u)}_${today}`;
+    try {
+      if (localStorage.getItem(doneKey)) return;
+      localStorage.setItem(doneKey, '1');
+      // ล้างคีย์ของวันก่อน ๆ
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && k.indexOf(a83_MORNING_PREFIX) === 0 && !k.endsWith('_' + today)) localStorage.removeItem(k);
+      }
+    } catch (e) {}
+
+    const en = a83_isEn();
+    const dow = now.getDay();
+    const items = Array.isArray(u.items) ? u.items : [];
+    const todays = items
+      .filter((it) => it && (it.type === 'class' || it.type === 'makeup') && it.start && a83_isScheduledToday(it, today, dow))
+      .sort((a, b) => a83_toMins(a.start) - a83_toMins(b.start));
+
+    let body;
+    if (todays.length) {
+      const first = todays[0];
+      body = en
+        ? `Good morning! You have ${todays.length} class${todays.length > 1 ? 'es' : ''} today. First one starts at ${first.start}${first.name ? ` (${first.name})` : ''}.`
+        : `อรุณสวัสดิ์! วันนี้คุณมีเรียน ${todays.length} วิชา คาบแรกเริ่ม ${first.start} น.${first.name ? ` (${first.name})` : ''}`;
+    } else {
+      body = en
+        ? 'Good morning! No classes today. Open the app and roll your daily quest!'
+        : 'อรุณสวัสดิ์! วันนี้ไม่มีเรียน เข้าแอปมาสุ่มรับเควสประจำวันกันเถอะ!';
+    }
+
+    a83_notify(en ? 'LifeFlow • Good morning' : 'LifeFlow • สวัสดีตอนเช้า', body, 'a83-morning-' + today);
+  }
+
+  /* ---------- ลูปแบบ setTimeout ต่อเนื่อง (ไม่ใช่ setInterval จึงไม่โดน clearInterval ย้อนหลังของส่วนที่ 57) ---------- */
+  function a83_loop(fn, ms, slot) {
+    function tick() {
+      try { fn(); } catch (e) {}
+      window[slot] = setTimeout(tick, ms);
+    }
+    if (window[slot]) clearTimeout(window[slot]);
+    window[slot] = setTimeout(tick, ms);
+  }
+
+  function a83_runAllNow() {
+    a83_checkClasses();
+    a83_checkMorning();
+    a83_checkForum();
+  }
+
+  function a83_start() {
+    if (a83_started) return;
+    a83_started = true;
+
+    a83_loop(a83_checkClasses, a83_CLASS_TICK_MS, 'a83_classTimer');
+    a83_loop(a83_checkForum, a83_FORUM_TICK_MS, 'a83_forumTimer');
+    a83_loop(a83_checkMorning, a83_MORNING_TICK_MS, 'a83_morningTimer');
+
+    a83_runAllNow();
+  }
+
+  // รันทันทีเมื่อผู้ใช้สลับกลับมาเปิดแอป (iOS Safari / Android PWA)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') a83_runAllNow();
+  });
+  window.addEventListener('pageshow', () => {
+    if (!document.hidden && a83_started) a83_runAllNow();
+  });
+
+  // ตั้งเวลาเริ่มหลังโหลดสคริปต์ >= 1,200ms
+  setTimeout(a83_start, a83_START_DELAY_MS);
+
+  window.a83_runAllNow = a83_runAllNow;
+})();
