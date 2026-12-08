@@ -17791,3 +17791,533 @@
 
   window.a84_openTaskBoard = a84_openModal;
 })();
+
+/* === 85. CLASS CANCELLED (ยกคลาส) WITH SCREENSHOT PROOF & +2 PTS (a85_) === */
+(function a85_init() {
+  'use strict';
+  if (window.a85_installed) return;
+  window.a85_installed = true;
+
+  /* ---------- Constants ---------- */
+  const a85_START_DELAY_MS = 1600;      // >= 1600ms เพื่อไม่ให้โดนส่วนที่ 57 ล้างทิ้ง
+  const a85_TICK_MS = 2500;             // ลูปตรวจ/ฉีดปุ่มซ้ำ (setTimeout แบบ recursive)
+  const a85_MODAL_ID = 'a85CancelClassModal';
+  const a85_STYLE_ID = 'a85_styles';
+  const a85_BTN_CLASS = 'a85_btn';
+  const a85_BADGE_CLASS = 'a85_badge';
+  const a85_POINTS = 2;
+  const a85_MAX_W = 960;
+  const a85_QUALITY = 0.78;
+  const a85_MAX_PROOFS = 9;             // เท่ากับขีดจำกัด proofLogs ของส่วนเช็กชื่อเดิม
+
+  let a85_started = false;
+  let a85_pendingId = null;
+  let a85_imageData = '';
+  let a85_busy = false;
+  let a85_fileToken = 0;
+  let a85_patchTimer = null;
+
+  /* ---------- Language ---------- */
+  const a85_TXT = {
+    btn:        { th: 'ยกคลาส (+2)', en: 'Cancelled (+2)' },
+    badge:      { th: '📢 ยกคลาสแล้ว (+2 แต้ม)', en: '📢 Class cancelled (+2 pts)' },
+    title:      { th: '📢 ยกคลาส / ส่งหลักฐาน', en: '📢 Class Cancelled / Proof' },
+    hint:       { th: 'เลือกรูปแคปหน้าจอแชทหรือประกาศยกคลาสจากคลังรูปภาพ', en: 'Pick a screenshot of the chat or announcement from your gallery' },
+    pickLabel:  { th: 'เลือกรูปหลักฐาน', en: 'Choose proof image' },
+    compress:   { th: 'กำลังบีบอัดรูป...', en: 'Compressing image...' },
+    ready:      { th: 'พร้อมส่งหลักฐาน', en: 'Ready to submit' },
+    readFail:   { th: 'อ่านรูปนี้ไม่สำเร็จ ลองเลือกรูปอื่น (JPG/PNG)', en: 'Could not read this image. Try another (JPG/PNG).' },
+    confirm:    { th: 'ยืนยันยกคลาส & รับ +2 แต้ม', en: 'Confirm cancellation & get +2 pts' },
+    close:      { th: 'ปิด', en: 'Close' },
+    needImage:  { th: 'กรุณาเลือกรูปหลักฐานก่อน', en: 'Please choose a proof image first' },
+    needLogin:  { th: 'กรุณาเข้าสู่ระบบก่อน', en: 'Please log in first' },
+    gone:       { th: 'ไม่พบรายการวิชานี้แล้ว', en: 'This class no longer exists' },
+    already:    { th: 'วิชานี้ของวันนี้ถูกเช็กชื่อ/ยกคลาสไปแล้ว', en: 'This class is already checked in or cancelled today' },
+    saveFail:   { th: 'บันทึกไม่สำเร็จ (พื้นที่เก็บข้อมูลอาจเต็ม) ยังไม่ได้รับแต้ม ลองใหม่อีกครั้ง', en: 'Save failed (storage may be full). No points awarded. Please retry.' },
+    successFn:  { th: (n) => `บันทึกยกคลาส ${n} สำเร็จ! +2 แต้ม`, en: (n) => `Class "${n}" cancelled and logged! +2 pts` }
+  };
+
+  function a85_isEn() {
+    if (typeof window._forceAddonLang === 'string') return window._forceAddonLang.toLowerCase() === 'en';
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser && currentUser.settings && currentUser.settings.lang) {
+        return String(currentUser.settings.lang).toLowerCase() === 'en';
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function a85_t(key) {
+    const row = a85_TXT[key];
+    if (!row) return '';
+    return a85_isEn() ? row.en : row.th;
+  }
+
+  /* ---------- Data helpers ---------- */
+  function a85_user() {
+    try { return (typeof currentUser !== 'undefined' && currentUser) ? currentUser : null; } catch (e) { return null; }
+  }
+
+  function a85_today() {
+    try { if (typeof window.todayStr === 'function') return window.todayStr(0); } catch (e) {}
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function a85_isScheduledToday(it, today, dow) {
+    if (it.date) return it.date === today;
+    if (it.type === 'makeup') return false;
+    if (it.day !== undefined && it.day !== null && it.day !== '' && Number(it.day) === dow) return true;
+    if (Array.isArray(it.days) && it.days.includes(dow)) return true;
+    return false;
+  }
+
+  function a85_todayItems(u, today) {
+    const dow = new Date().getDay();
+    return (u.items || []).filter((it) =>
+      it && (it.type === 'class' || it.type === 'makeup') && a85_isScheduledToday(it, today, dow)
+    );
+  }
+
+  function a85_isChecked(it, today) {
+    return it.lastCheckedDate === today || (it.type === 'makeup' && Boolean(it.done));
+  }
+
+  function a85_isCancelled(it, today) {
+    return it.cancelledTodayDate === today;
+  }
+
+  /* จับคู่การ์ดกับวิชาด้วย "ชื่อวิชา + เวลาเรียนจริง" (ไม่ใช้ Index) */
+  function a85_matchItem(row, items) {
+    const rowText = row.textContent || '';
+    const rowIsMakeup = /\[ชดเชย\]|\[Make-up\]/.test(rowText);
+    let cands = items.filter((it) => {
+      const nm = String(it.name || '').trim();
+      const st = String(it.start || '').trim();
+      const ed = String(it.end || '').trim();
+      if (!nm || !st) return false;
+      if (!rowText.includes(nm) || !rowText.includes(st)) return false;
+      if (ed && !rowText.includes(ed)) return false;
+      return true;
+    });
+    if (!cands.length) return null;
+    const typed = cands.filter((it) => (it.type === 'makeup') === rowIsMakeup);
+    if (typed.length) cands = typed;
+    cands.sort((a, b) => {
+      const ac = a.code && rowText.includes(`[${a.code}]`) ? 1 : 0;
+      const bc = b.code && rowText.includes(`[${b.code}]`) ? 1 : 0;
+      if (ac !== bc) return bc - ac;
+      return String(b.name).length - String(a.name).length;
+    });
+    return cands[0];
+  }
+
+  /* ---------- Styles ---------- */
+  function a85_injectStyles() {
+    if (document.getElementById(a85_STYLE_ID)) return;
+    const st = document.createElement('style');
+    st.id = a85_STYLE_ID;
+    st.textContent = `
+      .a85_btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:6px 10px;border-radius:8px;
+        border:1px solid #E0A93B;background:#F4C95D;color:#3b2a05;font-size:12px;font-weight:700;cursor:pointer;
+        white-space:nowrap;line-height:1.2;transition:filter .15s,transform .1s;}
+      .a85_btn:hover{filter:brightness(1.05);}
+      .a85_btn:active{transform:scale(.97);}
+      .a85_badge{display:inline-block;margin-top:2px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;
+        background:rgba(244,201,93,.22);border:1px solid #E0A93B;color:#B7791F;}
+      #${a85_MODAL_ID}{display:none;position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.6);
+        align-items:center;justify-content:center;padding:14px;}
+      #${a85_MODAL_ID} .a85_box{width:100%;max-width:420px;max-height:90vh;overflow:auto;border-radius:16px;padding:16px;
+        background:var(--card,#fffaf0);color:var(--text,#2b2118);border:1px solid var(--border,#e5d9c3);
+        box-shadow:0 12px 40px rgba(0,0,0,.35);}
+      #${a85_MODAL_ID} .a85_title{font-size:16px;font-weight:800;margin-bottom:6px;color:#E0A93B;}
+      #${a85_MODAL_ID} .a85_subject{font-size:14px;font-weight:700;}
+      #${a85_MODAL_ID} .a85_time{font-size:12px;color:var(--muted,#8a7a63);margin-bottom:10px;}
+      #${a85_MODAL_ID} .a85_hint{font-size:12px;color:var(--muted,#8a7a63);margin-bottom:8px;}
+      #${a85_MODAL_ID} input[type=file]{width:100%;font-size:12px;margin-bottom:8px;}
+      #${a85_MODAL_ID} .a85_preview{display:none;width:100%;max-height:260px;object-fit:contain;border-radius:10px;
+        border:1px solid var(--border,#e5d9c3);background:rgba(0,0,0,.06);margin-bottom:6px;}
+      #${a85_MODAL_ID} .a85_status{font-size:11px;min-height:15px;color:var(--muted,#8a7a63);margin-bottom:10px;}
+      #${a85_MODAL_ID} .a85_actions{display:flex;gap:8px;flex-wrap:wrap;}
+      #${a85_MODAL_ID} .a85_ok{flex:1;min-width:160px;padding:10px 12px;border-radius:10px;border:1px solid #E0A93B;
+        background:#F4C95D;color:#3b2a05;font-size:13px;font-weight:800;cursor:pointer;}
+      #${a85_MODAL_ID} .a85_ok:disabled{opacity:.45;cursor:not-allowed;}
+      #${a85_MODAL_ID} .a85_close{padding:10px 14px;border-radius:10px;border:1px solid var(--border,#e5d9c3);
+        background:transparent;color:var(--text,#2b2118);font-size:13px;font-weight:600;cursor:pointer;}
+    `;
+    document.head.appendChild(st);
+  }
+
+  /* ---------- Inject button / badge into #todayList ---------- */
+  function a85_patchToday() {
+    const u = a85_user();
+    const list = document.getElementById('todayList');
+    if (!u || !Array.isArray(u.items) || !list) return;
+    a85_injectStyles();
+
+    const today = a85_today();
+    const items = a85_todayItems(u, today);
+
+    list.querySelectorAll('.item-row').forEach((row) => {
+      const oldBtn = row.querySelector('.' + a85_BTN_CLASS);
+      const oldBadge = row.querySelector('.' + a85_BADGE_CLASS);
+      const matched = a85_matchItem(row, items);
+
+      if (!matched) {
+        if (oldBtn) oldBtn.remove();
+        return;
+      }
+
+      const info = row.firstElementChild;
+      const wrap = row.children[1];
+
+      /* ยกคลาสแล้ว: เปลี่ยนป้ายสถานะ ซ่อนปุ่มทั้งหมด */
+      if (a85_isCancelled(matched, today)) {
+        if (oldBtn) oldBtn.remove();
+        row.querySelectorAll('.badge').forEach((b) => { b.style.display = 'none'; });
+        if (wrap) wrap.querySelectorAll('button').forEach((b) => { b.style.display = 'none'; });
+        if (info) {
+          let badge = oldBadge;
+          if (!badge) {
+            badge = document.createElement('span');
+            badge.className = a85_BADGE_CLASS;
+            info.appendChild(badge);
+          }
+          const txt = a85_t('badge');
+          if (badge.textContent !== txt) badge.textContent = txt;
+        }
+        return;
+      }
+
+      /* ไม่ได้ยกคลาส: คืนค่าป้ายเดิมหากเคยซ่อนไว้ */
+      if (oldBadge) {
+        oldBadge.remove();
+        row.querySelectorAll('.badge').forEach((b) => { b.style.display = ''; });
+        if (wrap) wrap.querySelectorAll('button').forEach((b) => { b.style.display = ''; });
+      }
+
+      /* เช็กชื่อ/เสร็จสิ้นแล้ว → ไม่แสดงปุ่ม */
+      if (a85_isChecked(matched, today)) {
+        if (oldBtn) oldBtn.remove();
+        return;
+      }
+
+      if (!wrap || !wrap.querySelector('button')) return;
+
+      let btn = oldBtn;
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm ' + a85_BTN_CLASS;
+      }
+      btn.setAttribute('data-a85-id', String(matched.id));
+      const label = a85_t('btn');
+      if (btn.textContent !== label) btn.textContent = label;
+
+      const absent = wrap.querySelector('.btn-danger');
+      if (absent) {
+        if (btn.parentNode !== wrap || absent.nextElementSibling !== btn) absent.insertAdjacentElement('afterend', btn);
+      } else if (btn.parentNode !== wrap) {
+        wrap.appendChild(btn);
+      }
+      wrap.style.flexWrap = 'wrap';
+    });
+  }
+
+  function a85_schedulePatch(delay) {
+    if (a85_patchTimer) clearTimeout(a85_patchTimer);
+    a85_patchTimer = setTimeout(() => {
+      a85_patchTimer = null;
+      try { a85_patchToday(); } catch (e) {}
+    }, delay || 60);
+  }
+
+  /* ---------- Modal ---------- */
+  function a85_ensureModal() {
+    let m = document.getElementById(a85_MODAL_ID);
+    if (m) return m;
+    a85_injectStyles();
+    m = document.createElement('div');
+    m.id = a85_MODAL_ID;
+    m.innerHTML = `
+      <div class="a85_box" role="dialog" aria-modal="true">
+        <div class="a85_title" id="a85_title"></div>
+        <div class="a85_subject" id="a85_subject"></div>
+        <div class="a85_time" id="a85_time"></div>
+        <div class="a85_hint" id="a85_hint"></div>
+        <input type="file" id="a85_file" accept="image/*" />
+        <img class="a85_preview" id="a85_preview" alt="" />
+        <div class="a85_status" id="a85_status"></div>
+        <div class="a85_actions">
+          <button type="button" class="a85_ok" id="a85_okBtn" disabled></button>
+          <button type="button" class="a85_close" id="a85_closeBtn"></button>
+        </div>
+      </div>`;
+    document.body.appendChild(m);
+
+    m.addEventListener('click', (e) => { if (e.target === m) a85_closeModal(); });
+    m.querySelector('#a85_closeBtn').addEventListener('click', a85_closeModal);
+    m.querySelector('#a85_okBtn').addEventListener('click', a85_confirm);
+    m.querySelector('#a85_file').addEventListener('change', a85_onFileChange);
+    return m;
+  }
+
+  function a85_refreshModalText() {
+    const m = document.getElementById(a85_MODAL_ID);
+    if (!m) return;
+    m.querySelector('#a85_title').textContent = a85_t('title');
+    m.querySelector('#a85_hint').textContent = a85_t('hint');
+    m.querySelector('#a85_okBtn').textContent = a85_t('confirm');
+    m.querySelector('#a85_closeBtn').textContent = a85_t('close');
+  }
+
+  function a85_isOpen() {
+    const m = document.getElementById(a85_MODAL_ID);
+    return !!m && m.style.display !== 'none' && m.style.display !== '';
+  }
+
+  function a85_closeModal() {
+    const m = document.getElementById(a85_MODAL_ID);
+    if (m) m.style.display = 'none';
+    a85_pendingId = null;
+    a85_imageData = '';
+    a85_fileToken += 1;
+  }
+
+  function a85_openModal(itemId) {
+    const u = a85_user();
+    if (!u) return alert(a85_t('needLogin'));
+    const it = (u.items || []).find((i) => i && String(i.id) === String(itemId));
+    if (!it) return alert(a85_t('gone'));
+    const today = a85_today();
+    if (a85_isChecked(it, today) || a85_isCancelled(it, today)) return alert(a85_t('already'));
+
+    const m = a85_ensureModal();
+    a85_pendingId = it.id;
+    a85_imageData = '';
+    a85_fileToken += 1;
+    a85_refreshModalText();
+
+    m.querySelector('#a85_subject').textContent = `${it.code ? `[${it.code}] ` : ''}${it.name || ''}`;
+    m.querySelector('#a85_time').textContent = `${it.start || ''} - ${it.end || ''}`;
+    const fileEl = m.querySelector('#a85_file');
+    fileEl.value = '';
+    const prev = m.querySelector('#a85_preview');
+    prev.removeAttribute('src');
+    prev.style.display = 'none';
+    m.querySelector('#a85_status').textContent = '';
+    m.querySelector('#a85_okBtn').disabled = true;
+    m.style.display = 'flex';
+  }
+
+  /* ---------- Image compress (canvas, max 960px, quality 0.78) ---------- */
+  function a85_compressFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('read_failed'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('decode_failed'));
+        img.onload = () => {
+          try {
+            let w = img.naturalWidth || img.width;
+            let h = img.naturalHeight || img.height;
+            if (!w || !h) throw new Error('empty_image');
+            if (w > a85_MAX_W) {
+              h = Math.round((h * a85_MAX_W) / w);
+              w = a85_MAX_W;
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/jpeg', a85_QUALITY));
+          } catch (err) {
+            reject(err);
+          }
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function a85_onFileChange(e) {
+    const m = document.getElementById(a85_MODAL_ID);
+    if (!m) return;
+    const file = e.target.files && e.target.files[0];
+    const okBtn = m.querySelector('#a85_okBtn');
+    const status = m.querySelector('#a85_status');
+    const prev = m.querySelector('#a85_preview');
+    a85_imageData = '';
+    okBtn.disabled = true;
+    if (!file) {
+      prev.style.display = 'none';
+      status.textContent = '';
+      return;
+    }
+    const token = ++a85_fileToken;
+    status.textContent = a85_t('compress');
+    a85_compressFile(file).then((dataUrl) => {
+      if (token !== a85_fileToken) return;
+      a85_imageData = dataUrl;
+      prev.src = dataUrl;
+      prev.style.display = 'block';
+      const kb = Math.round((dataUrl.length * 3) / 4 / 1024);
+      status.textContent = `${a85_t('ready')} (~${kb} KB)`;
+      okBtn.disabled = false;
+    }).catch(() => {
+      if (token !== a85_fileToken) return;
+      prev.style.display = 'none';
+      status.textContent = a85_t('readFail');
+    });
+  }
+
+  /* ---------- Confirm: proof log + mark done + +2 pts ---------- */
+  function a85_persist() {
+    if (typeof saveCurrentUser === 'function') return saveCurrentUser();
+    if (typeof window.saveCurrentUser === 'function') return window.saveCurrentUser();
+  }
+
+  function a85_confirm() {
+    if (a85_busy) return;
+    const u = a85_user();
+    if (!u) return alert(a85_t('needLogin'));
+    if (!a85_imageData) return alert(a85_t('needImage'));
+
+    const it = (u.items || []).find((i) => i && String(i.id) === String(a85_pendingId));
+    if (!it) { a85_closeModal(); return alert(a85_t('gone')); }
+
+    const today = a85_today();
+    if (a85_isChecked(it, today) || a85_isCancelled(it, today)) {
+      a85_closeModal();
+      return alert(a85_t('already'));
+    }
+
+    a85_busy = true;
+
+    /* snapshot สำหรับ rollback หากบันทึกไม่สำเร็จ */
+    const prevProofs = Array.isArray(u.proofLogs) ? u.proofLogs.slice() : null;
+    const prevPoints = u.points;
+    const prevChecked = it.lastCheckedDate;
+    const prevCancelled = it.cancelledTodayDate;
+    const prevDone = it.done;
+
+    try {
+      const title = `${it.code ? `[${it.code}] ` : ''}${it.name || ''}`;
+      const timeRange = `${it.start || ''}-${it.end || ''}`;
+      if (!Array.isArray(u.proofLogs)) u.proofLogs = [];
+      u.proofLogs.unshift({
+        id: 'pf_' + Date.now(),
+        type: 'class_cancelled',
+        title: title,
+        subject: it.name || '',
+        date: today,
+        time: timeRange,
+        note: a85_isEn() ? `Class cancelled (${timeRange})` : `ยกคลาส (${timeRange})`,
+        image: a85_imageData,
+        photo: a85_imageData,          // IG Grid เดิมอ่านจากฟิลด์ photo
+        gpsStatus: '',
+        points: a85_POINTS,
+        pts: a85_POINTS,               // IG Grid เดิมอ่านจากฟิลด์ pts
+        reports: [],
+        penalized: false,
+        timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+      });
+      if (u.proofLogs.length > a85_MAX_PROOFS) u.proofLogs = u.proofLogs.slice(0, a85_MAX_PROOFS);
+
+      it.lastCheckedDate = today;
+      it.cancelledTodayDate = today;
+      if (it.type === 'makeup') it.done = true;
+
+      u.points = (Number(u.points) || 0) + a85_POINTS;
+
+      a85_persist();
+    } catch (err) {
+      if (prevProofs) u.proofLogs = prevProofs; else delete u.proofLogs;
+      u.points = prevPoints;
+      it.lastCheckedDate = prevChecked;
+      it.cancelledTodayDate = prevCancelled;
+      it.done = prevDone;
+      a85_busy = false;
+      alert(a85_t('saveFail'));
+      return;
+    }
+
+    const name = it.name || '';
+    a85_busy = false;
+    a85_closeModal();
+    try { if (typeof fireConfetti === 'function') fireConfetti(); } catch (e) {}
+    try { if (typeof renderAll === 'function') renderAll(); } catch (e) {}
+    a85_patchToday();
+    a85_schedulePatch(150);
+    alert(a85_isEn() ? a85_TXT.successFn.en(name) : a85_TXT.successFn.th(name));
+  }
+
+  /* ---------- Click delegation ---------- */
+  document.addEventListener('click', (e) => {
+    const b = e.target && e.target.closest ? e.target.closest('.' + a85_BTN_CLASS) : null;
+    if (!b) return;
+    e.preventDefault();
+    e.stopPropagation();
+    a85_openModal(b.getAttribute('data-a85-id'));
+  }, true);
+
+  /* ---------- Loop แบบ setTimeout recursive ---------- */
+  function a85_loop() {
+    try {
+      if (!document.hidden) a85_patchToday();
+    } catch (e) {}
+    window.a85_loopTimer = setTimeout(a85_loop, a85_TICK_MS);
+  }
+
+  function a85_start() {
+    if (a85_started) return;
+    a85_started = true;
+    a85_injectStyles();
+    a85_patchToday();
+    if (window.a85_loopTimer) clearTimeout(window.a85_loopTimer);
+    window.a85_loopTimer = setTimeout(a85_loop, a85_TICK_MS);
+  }
+
+  /* ---------- Non-destructive hooks ---------- */
+  const a85_prevRenderAll = window.renderAll;
+  if (typeof a85_prevRenderAll === 'function') {
+    window.renderAll = function () {
+      const res = a85_prevRenderAll.apply(this, arguments);
+      a85_schedulePatch(60);
+      return res;
+    };
+  }
+
+  const a85_prevBootApp = window.bootApp;
+  window.bootApp = function () {
+    const res = typeof a85_prevBootApp === 'function' ? a85_prevBootApp.apply(this, arguments) : undefined;
+    setTimeout(() => {
+      a85_injectStyles();
+      a85_patchToday();
+    }, 1700);
+    return res;
+  };
+
+  const a85_prevToggleLang = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function () {
+    const res = typeof a85_prevToggleLang === 'function' ? a85_prevToggleLang.apply(this, arguments) : undefined;
+    setTimeout(() => {
+      a85_patchToday();
+      if (a85_isOpen()) a85_refreshModalText();
+    }, 120);
+    return res;
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && a85_started) a85_schedulePatch(100);
+  });
+
+  setTimeout(a85_start, a85_START_DELAY_MS);
+
+  window.a85_openCancelClass = a85_openModal;
+})();
