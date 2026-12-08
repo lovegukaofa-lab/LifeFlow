@@ -18321,3 +18321,564 @@
 
   window.a85_openCancelClass = a85_openModal;
 })();
+
+/* ==========================================================================
+   86. iOS SAFARI USER-GESTURE CAMERA FIX (เช็กชื่อเข้าเรียน: กดปุ๊บ กล้องเด้งปั๊บ)
+   --------------------------------------------------------------------------
+   สาเหตุ: attendClass / attendMakeupClass เดิมมี await (ดึง GPS) คั่นก่อนเปิดกล้อง
+           iOS Safari จึงตัดสิทธิ์ User Gesture แล้วบล็อก input[capture].click()
+   วิธีแก้: ครอบทับแบบ Non-destructive เฉพาะ attended === true
+           1) ตรวจเงื่อนไขเบื้องต้น (เช็กซ้ำ / ช่วงเวลา) แบบ Synchronous ไม่มี await
+           2) สร้าง <input type="file" accept="image/*" capture="environment"> แล้ว .click() ทันที (0ms)
+           3) ดึง GPS ขนานไปกับการถ่ายรูป เมื่อถ่ายเสร็จจึงนำพิกัดมาตรวจระยะแล้วบันทึกผล
+           attended !== true (ขาดเรียน) ส่งต่อให้ฟังก์ชันเดิมทั้งหมด ไม่แตะต้อง
+   ตัวแปร/ฟังก์ชันทั้งหมดขึ้นต้นด้วย a86_ — ส่วนที่ 1-85 ไม่ถูกแก้ไข (Append-Only)
+   ========================================================================== */
+(function a86_iosGestureCameraFix() {
+  'use strict';
+  if (window.a86_installed) return;
+  window.a86_installed = true;
+
+  const a86_POINTS = 5;
+  const a86_HP_GAIN = 5;
+  const a86_EXP_CLASS = 25;
+  const a86_MAKEUP_GIVES_EXP = false;      // ระบบเดิมของคาบชดเชยไม่มี EXP จึงคงไว้ตามเดิม (เปลี่ยนเป็น true ถ้าต้องการให้ +25 EXP ด้วย)
+  const a86_MAX_PROOFS = 9;                // เท่ากับขีดจำกัด proofLogs ของส่วนเช็กชื่อเดิม
+  const a86_MAX_DIM = 540;                 // ย่อรูปประหยัด RAM บน iOS
+  const a86_JPEG_QUALITY = 0.65;
+  const a86_FOCUS_CANCEL_DELAY_MS = 1800;  // ใช้เฉพาะ fallback ตรวจจับกดยกเลิกในเบราว์เซอร์เก่าที่ไม่มี event 'cancel'
+  const a86_FOCUS_ARM_DELAY_MS = 900;      // กัน focus ปลอมที่เกิดทันทีหลังสั่งเปิดกล้อง
+  const a86_GPS_TIMEOUT_MS = 10000;
+
+  /* ---------- ข้อความ 2 ภาษา ---------- */
+  const a86_TXT = {
+    already:   { th: 'คุณเช็คชื่อวิชานี้ของวันนี้ไปแล้ว!', en: 'You have already checked in for this class today!' },
+    alreadyMk: { th: 'คุณเช็คชื่อคาบเรียนชดเชยนี้ไปแล้ว!', en: 'You have already checked in for this make-up class!' },
+    alreadyFn: {
+      th: (n, s, e) => `วิชานี้ (${n} เวลา ${s}-${e}) ได้เช็กชื่อและรับแต้มของวันนี้ไปแล้ว ไม่สามารถเช็กชื่อซ้ำในวันเดียวกันได้`,
+      en: (n, s, e) => `This class (${n} ${s}-${e}) has already been checked in today. Duplicate check-ins on the same day are blocked.`
+    },
+    windowFn: {
+      th: (n, s, e) => `หมดเวลาหรือยังไม่ถึงเวลาเช็กชื่อ!\nวิชา ${n} (${s}-${e}) เช็กชื่อได้เฉพาะช่วงก่อนเริ่ม 15 นาที จนถึงหลังเริ่ม 45 นาทีเท่านั้น`,
+      en: (n, s, e) => `Outside check-in window!\nClass ${n} (${s}-${e}) allows check-in from 15 mins before start up to 45 mins after start.`
+    },
+    windowMkFn: {
+      th: (n, s, e) => `หมดเวลาหรือยังไม่ถึงเวลาเช็กชื่อ!\nคาบชดเชย ${n} (${s}-${e}) เช็กชื่อได้เฉพาะช่วงก่อนเริ่ม 15 นาที จนถึงหลังเริ่ม 45 นาทีเท่านั้น`,
+      en: (n, s, e) => `Outside check-in window!\nMake-up class ${n} (${s}-${e}) allows check-in from 15 mins before start up to 45 mins after start.`
+    },
+    noGeo:     { th: 'อุปกรณ์ไม่รองรับ GPS ไม่สามารถเช็กชื่อได้', en: 'Device does not support GPS. Check-in is not possible.' },
+    needGps:   { th: 'กรุณาเปิด GPS (Location) และอนุญาตสิทธิ์ตำแหน่งที่ตั้งก่อนกดเข้าเรียนครับ', en: 'Please enable GPS (Location) permission before checking in.' },
+    farFn: {
+      th: (place, d, r) => `เช็กชื่อไม่ผ่าน! คุณอยู่ห่างจาก "${place}" ประมาณ ${d.toLocaleString()} เมตร (อนุญาตไม่เกิน ${r.toLocaleString()} เมตร)`,
+      en: (place, d, r) => `Check-in failed! You are ${d.toLocaleString()} m away from "${place}" (max ${r.toLocaleString()} m).`
+    },
+    gpsOkFn: {
+      th: (place, d) => `ยืนยันพิกัด GPS แล้ว: ${place} (ห่าง ${d.toLocaleString()} ม.)`,
+      en: (place, d) => `GPS Verified: ${place} (${d.toLocaleString()} m away)`
+    },
+    gpsRawFn: {
+      th: (la, ln, ac) => `พิกัด GPS: ${la}, ${ln} (±${ac}m)`,
+      en: (la, ln, ac) => `GPS: ${la}, ${ln} (±${ac}m)`
+    },
+    gpsNone:   { th: 'ไม่มีข้อมูลพิกัด GPS ยืนยัน', en: 'No Verified GPS Coordinates' },
+    campusFallback: { th: 'สถานที่เรียน', en: 'Campus' },
+    stampClassFn: { th: (n) => `เข้าเรียน: ${n}`, en: (n) => `Attended: ${n}` },
+    stampMkFn:    { th: (n) => `เรียนชดเชย: ${n}`, en: (n) => `Make-up Class: ${n}` },
+    camBlocked: { th: 'เบราว์เซอร์ไม่อนุญาตให้เปิดกล้อง', en: 'The browser did not allow the camera to open.' },
+    imgReadFail: { th: 'อ่านไฟล์รูปไม่สำเร็จ', en: 'Could not read the photo file.' },
+    imgProcFail: { th: 'ประมวลผลรูปภาพไม่สำเร็จ', en: 'Could not process the photo.' },
+    camFailFn: {
+      th: (err) => `ยกเลิกการเช็กชื่อ: ${err} (ต้องถ่ายรูปสดยืนยันเท่านั้นจึงจะได้แต้ม)`,
+      en: (err) => `Check-in cancelled: ${err} (Live photo proof is required to earn points).`
+    },
+    saveFail:  { th: 'บันทึกการเช็กชื่อไม่สำเร็จ กรุณาลองใหม่อีกครั้ง', en: 'Could not save the check-in. Please try again.' },
+    okClassFn: {
+      th: (n) => `ยืนยันเข้าเรียน ${n} สำเร็จ! +5 แต้ม (โพสต์ลงแคตตาล็อกหลักฐานแล้ว)`,
+      en: (n) => `Class ${n} check-in confirmed! +5 pts (posted to Proof Gallery).`
+    },
+    okMkFn: {
+      th: (n) => `ยืนยันเข้าเรียนชดเชย ${n} สำเร็จ! +5 แต้ม (โพสต์ลงคลังหลักฐานแล้ว)`,
+      en: (n) => `Make-up class ${n} check-in confirmed! +5 pts (posted to Proof Gallery).`
+    }
+  };
+
+  function a86_isEn() {
+    if (typeof window._forceAddonLang === 'string') return window._forceAddonLang.toLowerCase() === 'en';
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser && currentUser.settings && currentUser.settings.lang) {
+        return String(currentUser.settings.lang).toLowerCase() === 'en';
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function a86_t(key) {
+    const row = a86_TXT[key];
+    if (!row) return '';
+    return a86_isEn() ? row.en : row.th;
+  }
+
+  function a86_tf(key) {
+    const row = a86_TXT[key];
+    if (!row) return '';
+    const fn = a86_isEn() ? row.en : row.th;
+    return fn.apply(null, Array.prototype.slice.call(arguments, 1));
+  }
+
+  /* ---------- Utilities ---------- */
+  function a86_user() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser && Array.isArray(currentUser.items)) return currentUser;
+    } catch (e) {}
+    return null;
+  }
+
+  function a86_today() {
+    if (typeof window.todayStr === 'function') return window.todayStr();
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function a86_mins(t) {
+    if (typeof window.timeToMins === 'function') return window.timeToMins(t);
+    const p = String(t || '0:0').split(':').map(Number);
+    return (p[0] || 0) * 60 + (p[1] || 0);
+  }
+
+  function a86_keyPart(v) {
+    return String(v == null ? '' : v).trim().toLowerCase().replace(/\s+/g, '');
+  }
+
+  // ต้องตรงกับ buildDailyClaimKey ของส่วนที่ 21 เพื่อให้ระบบกันเช็กซ้ำ/กันลบแล้วสร้างใหม่ยังทำงานร่วมกัน
+  function a86_claimKey(today, it) {
+    return `${today}_${a86_keyPart(it.code)}_${a86_keyPart(it.name)}_${a86_keyPart(it.start)}-${a86_keyPart(it.end)}`;
+  }
+
+  function a86_prepClaimList(u, today) {
+    if (!Array.isArray(u.dailyClaimedClasses)) u.dailyClaimedClasses = [];
+    u.dailyClaimedClasses = u.dailyClaimedClasses.filter((k) => String(k).startsWith(`${today}_`));
+  }
+
+  function a86_distance(lat1, lon1, lat2, lon2) {
+    if (typeof window.calcDistanceMeters === 'function') return Math.round(window.calcDistanceMeters(lat1, lon1, lat2, lon2));
+    const R = 6371e3;
+    const toRad = (x) => (x * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+    return Math.round(R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))));
+  }
+
+  function a86_persist() {
+    if (typeof window.saveCurrentUser === 'function') return window.saveCurrentUser();
+    if (typeof saveCurrentUser === 'function') return saveCurrentUser();
+  }
+
+  function a86_changeHp(delta) {
+    if (typeof window.changeHp === 'function') return window.changeHp(delta);
+    if (typeof changeHp === 'function') return changeHp(delta);
+    if (currentUser) currentUser.hp = Math.max(0, Math.min(100, (Number(currentUser.hp == null ? 100 : currentUser.hp)) + delta));
+  }
+
+  function a86_confetti() {
+    try {
+      if (typeof window.fireConfetti === 'function') return window.fireConfetti();
+      if (typeof fireConfetti === 'function') return fireConfetti();
+    } catch (e) {}
+  }
+
+  function a86_rerender() {
+    try {
+      if (typeof window.renderAll === 'function') window.renderAll();
+      else if (typeof renderAll === 'function') renderAll();
+    } catch (e) {}
+    try {
+      const gridModal = document.getElementById('timetableGridModal');
+      if (gridModal && gridModal.style.display === 'flex' && typeof window.openTimetableGrid === 'function') {
+        window.openTimetableGrid();
+      }
+    } catch (e) {}
+  }
+
+  /* ---------- ล็อก/ปลดล็อกปุ่มเช็กชื่อ ---------- */
+  let a86_busy = false;
+  let a86_lockedBtns = [];
+
+  function a86_lockButtons() {
+    a86_lockedBtns = [];
+    try {
+      const list = document.querySelectorAll(
+        'button[onclick*="attendClass("], button[onclick*="attendMakeupClass("], .addon-mk-attend-btn'
+      );
+      Array.prototype.forEach.call(list, (b) => {
+        if (!b.disabled) {
+          b.disabled = true;
+          a86_lockedBtns.push(b);
+        }
+      });
+    } catch (e) {}
+  }
+
+  function a86_unlock() {
+    a86_busy = false;
+    a86_lockedBtns.forEach((b) => { try { b.disabled = false; } catch (e) {} });
+    a86_lockedBtns = [];
+  }
+
+  /* ---------- GPS แบบขนาน (เริ่มทันทีหลังสั่งเปิดกล้อง, ไม่ reject) ---------- */
+  function a86_startGps() {
+    const st = { done: false, pos: null, err: null, promise: null };
+    st.promise = new Promise((resolve) => {
+      const ok = (p) => { st.pos = p; st.done = true; resolve(st); };
+      const bad = (e) => { st.err = e || new Error('gps'); st.done = true; resolve(st); };
+      if (!navigator.geolocation) return bad(new Error('nogeo'));
+      try {
+        navigator.geolocation.getCurrentPosition(ok, bad, {
+          enableHighAccuracy: true,
+          timeout: a86_GPS_TIMEOUT_MS,
+          maximumAge: 0
+        });
+      } catch (e) {
+        bad(e);
+      }
+    });
+    return st;
+  }
+
+  /* ---------- ถ่ายรูป: สร้าง input + click() แบบ Synchronous ในจังหวะกด ---------- */
+  // คืน { promise, cancel } — promise: resolve(dataURL) | resolve(null)=ผู้ใช้ยกเลิก | reject(ข้อความ)
+  function a86_openCameraNow(labelText, gpsState) {
+    let settled = false;
+    let inp = null;
+    let resolveFn = null;
+    let rejectFn = null;
+    let focusTimer = null;
+    const openedAt = Date.now();
+
+    const promise = new Promise((res, rej) => { resolveFn = res; rejectFn = rej; });
+
+    function cleanup() {
+      if (focusTimer) { clearTimeout(focusTimer); focusTimer = null; }
+      window.removeEventListener('focus', onFocusBack, true);
+      document.removeEventListener('visibilitychange', onVisible, true);
+      try { if (inp) inp.value = ''; } catch (e) {}
+      try { if (inp) inp.remove(); } catch (e) {}
+      inp = null;
+    }
+    function finishOk(val) { if (settled) return; settled = true; cleanup(); resolveFn(val); }
+    function finishCancel() { if (settled) return; settled = true; cleanup(); resolveFn(null); }
+    function finishErr(msg) { if (settled) return; settled = true; cleanup(); rejectFn(msg); }
+
+    // fallback สำหรับเบราว์เซอร์ที่ไม่ยิง 'cancel' (iOS เก่า): กลับมาหน้าเว็บแล้วไม่มีไฟล์ = ยกเลิก
+    // ไม่ตัดสินว่ายกเลิกระหว่างรอ GPS (กล่องขอสิทธิ์ตำแหน่งทำให้ focus กระพริบได้)
+    function scheduleCancelCheck() {
+      if (settled) return;
+      if (focusTimer) clearTimeout(focusTimer);
+      focusTimer = setTimeout(function check() {
+        focusTimer = null;
+        if (settled) return;
+        if (inp && inp.files && inp.files.length) return;         // มีไฟล์แล้ว รอ change
+        if (gpsState && !gpsState.done) { focusTimer = setTimeout(check, 700); return; }
+        if (document.visibilityState && document.visibilityState !== 'visible') return;
+        finishCancel();
+      }, a86_FOCUS_CANCEL_DELAY_MS);
+    }
+    function onFocusBack() {
+      if (Date.now() - openedAt < a86_FOCUS_ARM_DELAY_MS) return;
+      scheduleCancelCheck();
+    }
+    function onVisible() {
+      if (document.visibilityState === 'visible' && Date.now() - openedAt >= a86_FOCUS_ARM_DELAY_MS) scheduleCancelCheck();
+    }
+
+    try {
+      inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = 'image/*';
+      inp.setAttribute('capture', 'environment');
+      inp.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0.01;z-index:20001;';
+
+      inp.addEventListener('change', function (e) {
+        const f = e && e.target && e.target.files && e.target.files[0];
+        if (!f) return finishCancel();
+        a86_processPhoto(f, labelText).then(finishOk, (m) => finishErr(m));
+      }, { once: true });
+      inp.addEventListener('cancel', finishCancel, { once: true });
+
+      document.body.appendChild(inp);
+      window.addEventListener('focus', onFocusBack, true);
+      document.addEventListener('visibilitychange', onVisible, true);
+
+      inp.click();    // ← จังหวะ 0ms ภายใน User Gesture เดิม
+    } catch (err) {
+      finishErr(a86_t('camBlocked'));
+    }
+
+    return { promise, cancel: finishCancel };
+  }
+
+  // ย่อรูป + ประทับเวลา (ใช้ Object URL แทน FileReader dataURL เพื่อลดการใช้ RAM บน iOS)
+  function a86_processPhoto(file, labelText) {
+    return new Promise((resolve, reject) => {
+      let objUrl = '';
+      const img = new Image();
+      const free = () => {
+        try { if (objUrl) URL.revokeObjectURL(objUrl); } catch (e) {}
+        objUrl = '';
+        try { img.onload = null; img.onerror = null; img.src = ''; } catch (e) {}
+      };
+      img.onerror = () => { free(); reject(a86_t('imgReadFail')); };
+      img.onload = () => {
+        try {
+          const w0 = img.naturalWidth || img.width || a86_MAX_DIM;
+          const h0 = img.naturalHeight || img.height || a86_MAX_DIM;
+          const scale = Math.min(1, a86_MAX_DIM / Math.max(w0, h0, 1));
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(w0 * scale));
+          c.height = Math.max(1, Math.round(h0 * scale));
+          const ctx = c.getContext('2d');
+          ctx.drawImage(img, 0, 0, c.width, c.height);
+          const stampTime = new Date().toLocaleString(a86_isEn() ? 'en-GB' : 'th-TH', {
+            day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit'
+          });
+          ctx.fillStyle = 'rgba(2,6,23,0.8)';
+          ctx.fillRect(0, Math.max(0, c.height - 34), c.width, 34);
+          ctx.fillStyle = '#34d399';
+          ctx.font = 'bold 12px sans-serif';
+          ctx.fillText(`✓ ${labelText} | ${stampTime}`, 10, c.height - 12);
+          const out = c.toDataURL('image/jpeg', a86_JPEG_QUALITY);
+          c.width = 0;
+          c.height = 0;
+          free();
+          resolve(out);
+        } catch (e) {
+          free();
+          reject(a86_t('imgProcFail'));
+        }
+      };
+      try {
+        objUrl = URL.createObjectURL(file);
+        img.src = objUrl;
+      } catch (e) {
+        free();
+        reject(a86_t('imgReadFail'));
+      }
+    });
+  }
+
+  /* ---------- ตัวหลัก: kind = 'class' | 'makeup' ---------- */
+  // ส่วนที่รันแบบ Synchronous (ก่อนถึง await ตัวแรก) ต้องจบที่ inp.click() เท่านั้น
+  function a86_checkin(kind, id) {
+    const isMk = kind === 'makeup';
+    const u = a86_user();
+    if (!u) return Promise.resolve();
+    if (a86_busy) return Promise.resolve();
+
+    const it = u.items.find((i) => i && String(i.id) === String(id) && (!isMk || i.type === 'makeup'));
+    if (!it) return Promise.resolve();
+
+    const today = a86_today();
+
+    /* 1) เช็กชื่อซ้ำ (Synchronous) */
+    if (isMk) {
+      if (it.lastCheckedDate === today || it.done) {
+        alert(a86_t('alreadyMk'));
+        return Promise.resolve();
+      }
+    } else {
+      a86_prepClaimList(u, today);
+      const claimKey0 = a86_claimKey(today, it);
+      if (it.lastCheckedDate === today || u.dailyClaimedClasses.indexOf(claimKey0) !== -1) {
+        alert(a86_tf('alreadyFn', it.name, it.start, it.end));
+        return Promise.resolve();
+      }
+    }
+
+    /* 2) ช่วงเวลาเรียน (Synchronous) */
+    const now = new Date();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    const startMins = a86_mins(it.start);
+    const endMins = a86_mins(it.end);
+    if (nowMins < startMins - 15 || nowMins > Math.max(startMins + 45, endMins)) {
+      alert(a86_tf(isMk ? 'windowMkFn' : 'windowFn', it.name, it.start, it.end));
+      return Promise.resolve();
+    }
+
+    /* 3) เช็กว่าอุปกรณ์รองรับ GPS เมื่อเปิดตรวจพิกัดไว้ (Synchronous) */
+    const gpsCfg = u.campusGps;
+    const gpsRequired = !!(gpsCfg && gpsCfg.enabled && !isNaN(Number(gpsCfg.lat)) && !isNaN(Number(gpsCfg.lng)));
+    if (gpsRequired && !navigator.geolocation) {
+      alert(a86_t('noGeo'));
+      return Promise.resolve();
+    }
+
+    /* 4) ล็อกปุ่ม + เปิดกล้องทันที (0ms) — ห้ามมี await ก่อนบรรทัดนี้ */
+    a86_busy = true;
+    a86_lockButtons();
+    const stampLabel = isMk ? a86_tf('stampMkFn', it.name) : a86_tf('stampClassFn', it.name);
+    // GPS ต้องเริ่มหลังสั่งเปิดกล้อง แต่อยู่ใน tick เดียวกัน: สร้างตัวถือสถานะก่อนเพื่อให้ fallback cancel อ้างอิงได้
+    const gpsState = { done: false };
+    const cam = a86_openCameraNow(stampLabel, gpsState);
+    const realGps = a86_startGps();                     // 5) GPS ขนานกับการถ่ายรูป
+    realGps.promise.then(() => { gpsState.done = true; });
+
+    return a86_finish(kind, it, id, today, cam.promise, realGps).catch((err) => {
+      try { console.error('a86 check-in error', err); } catch (e) {}
+      a86_unlock();
+    });
+  }
+
+  async function a86_finish(kind, it, id, today, photoPromise, gps) {
+    const isMk = kind === 'makeup';
+    let photoUrl = null;
+
+    try {
+      photoUrl = await photoPromise;
+    } catch (errMsg) {
+      a86_unlock();
+      alert(a86_tf('camFailFn', errMsg));
+      return;
+    }
+
+    /* ผู้ใช้กดยกเลิกกล้อง: ปลดล็อกทันที ไม่ให้แต้ม */
+    if (!photoUrl) {
+      a86_unlock();
+      return;
+    }
+
+    /* ถ่ายเสร็จแล้ว จึงรอผล GPS (ปกติเสร็จไปแล้วระหว่างถ่ายรูป) */
+    const u = a86_user();
+    if (!u) { a86_unlock(); return; }
+    const gpsCfg = u.campusGps;
+    const gpsRequired = !!(gpsCfg && gpsCfg.enabled && !isNaN(Number(gpsCfg.lat)) && !isNaN(Number(gpsCfg.lng)));
+
+    if (gpsRequired) {
+      await gps.promise;                                // รอได้เต็มที่ (timeout 10 วินาทีอยู่ใน getCurrentPosition)
+    } else if (!gps.done) {
+      await Promise.race([gps.promise, new Promise((r) => setTimeout(r, 1500))]);   // ไม่บังคับ GPS: รอสั้นๆ ไม่ให้หน่วง
+    }
+
+    let captureCoords = null;
+    let distanceToCampus = null;
+    let gpsStatus = a86_t('gpsNone');
+
+    if (gps.pos && gps.pos.coords) {
+      captureCoords = {
+        lat: Number(gps.pos.coords.latitude.toFixed(6)),
+        lng: Number(gps.pos.coords.longitude.toFixed(6)),
+        accuracy: Math.round(gps.pos.coords.accuracy || 0),
+        capturedAt: new Date().toISOString()
+      };
+      gpsStatus = a86_tf('gpsRawFn', captureCoords.lat, captureCoords.lng, captureCoords.accuracy);
+    }
+
+    if (gpsRequired) {
+      if (!captureCoords) {
+        a86_unlock();
+        alert(a86_t('needGps'));
+        return;
+      }
+      const radius = Number(gpsCfg.radius || 1500);
+      const place = gpsCfg.placeName || a86_t('campusFallback');
+      const dist = a86_distance(captureCoords.lat, captureCoords.lng, Number(gpsCfg.lat), Number(gpsCfg.lng));
+      if (dist > radius) {
+        a86_unlock();
+        alert(a86_tf('farFn', place, dist, radius));
+        return;
+      }
+      distanceToCampus = dist;
+      gpsStatus = a86_tf('gpsOkFn', place, dist);
+    }
+
+    /* ตรวจซ้ำอีกรอบหลังถ่ายเสร็จ (กันกรณีข้อมูลเปลี่ยนระหว่างรอกล้อง เช่น ซิงก์จากคลาวด์) */
+    const it2 = u.items.find((i) => i && String(i.id) === String(id) && (!isMk || i.type === 'makeup'));
+    if (!it2) { a86_unlock(); return; }
+    let claimKey = '';
+    if (isMk) {
+      if (it2.lastCheckedDate === today || it2.done) { a86_unlock(); alert(a86_t('alreadyMk')); return; }
+    } else {
+      a86_prepClaimList(u, today);
+      claimKey = a86_claimKey(today, it2);
+      if (it2.lastCheckedDate === today || u.dailyClaimedClasses.indexOf(claimKey) !== -1) {
+        a86_unlock();
+        alert(a86_tf('alreadyFn', it2.name, it2.start, it2.end));
+        return;
+      }
+    }
+
+    /* บันทึกผล (พร้อม rollback หากพัง) */
+    const prevPoints = u.points;
+    const prevHp = u.hp;
+    const prevLastChecked = it2.lastCheckedDate;
+    const prevDone = it2.done;
+    const prevProofs = Array.isArray(u.proofLogs) ? u.proofLogs.slice() : null;
+    const prevClaims = Array.isArray(u.dailyClaimedClasses) ? u.dailyClaimedClasses.slice() : null;
+
+    try {
+      it2.lastCheckedDate = today;
+      it2.done = true;
+      u.points = (Number(u.points) || 0) + a86_POINTS;
+      a86_changeHp(a86_HP_GAIN);
+
+      if (!Array.isArray(u.proofLogs)) u.proofLogs = [];
+      const codePart = it2.code ? `[${it2.code}] ` : '';
+      u.proofLogs.unshift({
+        id: (isMk ? 'pf_mk_' : 'pf_') + Date.now(),
+        type: 'เข้าเรียน',
+        title: isMk ? `[ชดเชย] ${codePart}${it2.name}` : `${codePart}${it2.name}`,
+        note: isMk ? `เข้าเรียนชดเชยตรงเวลา (${it2.start}-${it2.end})` : `เข้าเรียนตรงเวลา (${it2.start}-${it2.end})`,
+        photo: photoUrl,
+        gpsStatus: gpsStatus,
+        captureCoords: captureCoords,
+        distanceToCampus: distanceToCampus,
+        factCheckStatus: captureCoords ? 'gps_captured' : 'no_gps',
+        pendingPenalty: null,
+        pts: a86_POINTS,
+        reports: [],
+        penalized: false,
+        timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+      });
+      if (u.proofLogs.length > a86_MAX_PROOFS) u.proofLogs = u.proofLogs.slice(0, a86_MAX_PROOFS);
+
+      if (!isMk && u.dailyClaimedClasses.indexOf(claimKey) === -1) u.dailyClaimedClasses.push(claimKey);
+
+      a86_persist();
+    } catch (err) {
+      u.points = prevPoints;
+      u.hp = prevHp;
+      it2.lastCheckedDate = prevLastChecked;
+      it2.done = prevDone;
+      if (prevProofs) u.proofLogs = prevProofs; else delete u.proofLogs;
+      if (prevClaims) u.dailyClaimedClasses = prevClaims; else delete u.dailyClaimedClasses;
+      a86_unlock();
+      alert(a86_t('saveFail'));
+      return;
+    }
+
+    /* +25 EXP (เหมือน hook ส่วนที่ 30 ที่ครอบ attendClass เดิม) */
+    if (!isMk || a86_MAKEUP_GIVES_EXP) {
+      try {
+        if (typeof window.lfExp30GrantExp === 'function') window.lfExp30GrantExp(a86_EXP_CLASS, isMk ? 'attendMakeupClass' : 'attendClass');
+      } catch (e) {}
+    }
+
+    const name = it2.name || '';
+    a86_unlock();
+    a86_confetti();
+    a86_rerender();
+    alert(isMk ? a86_tf('okMkFn', name) : a86_tf('okClassFn', name));
+  }
+
+  /* ---------- Non-destructive wrap ---------- */
+  const a86_prevAttendClass = window.attendClass;
+  window.attendClass = function (id, attended) {
+    if (attended === true) return a86_checkin('class', id);
+    return typeof a86_prevAttendClass === 'function' ? a86_prevAttendClass.apply(this, arguments) : undefined;
+  };
+
+  const a86_prevAttendMakeupClass = window.attendMakeupClass;
+  window.attendMakeupClass = function (id, attended) {
+    if (attended === true) return a86_checkin('makeup', id);
+    return typeof a86_prevAttendMakeupClass === 'function' ? a86_prevAttendMakeupClass.apply(this, arguments) : undefined;
+  };
+})();
