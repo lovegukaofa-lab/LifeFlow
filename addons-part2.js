@@ -16761,3 +16761,1033 @@
 
   window.a83_runAllNow = a83_runAllNow;
 })();
+/* === 84. FRIEND ERRAND & TASK BOARD (a84_) === */
+(function a84_init() {
+  'use strict';
+  if (window.a84_installed) return;
+  window.a84_installed = true;
+
+  /* ---------- Constants ---------- */
+  const a84_START_DELAY_MS = 1500;      // ต้อง >= 1400ms เพื่อไม่ให้โดนส่วนที่ 57 ล้างทิ้ง
+  const a84_TICK_MS = 3000;             // ลูปหลัก (ตรวจปุ่มบนแถบนำทาง)
+  const a84_POLL_EVERY_TICKS = 4;       // ดึงข้อมูลจาก Firebase ทุก ~12 วินาที
+  const a84_MODAL_ID = 'a84FriendTaskModal';
+  const a84_BTN_ID = 'a84NavTaskBtn';
+  const a84_DOT_ID = 'a84TaskUnreadDot';
+  const a84_STYLE_ID = 'a84_styles';
+  const a84_SEEN_PREFIX = 'a84_seen_ts_v1_';
+  const a84_NOTIFIED_PREFIX = 'a84_notified_v1_';
+  const a84_MAX_POINTS = 1000000;
+  const a84_PAID_KEEP = 300;
+
+  let a84_started = false;
+  let a84_tab = 'open';                 // 'open' | 'mine' | 'post'
+  let a84_tasks = {};                   // taskId -> task
+  let a84_tickCount = 0;
+  let a84_pollBusy = false;
+  let a84_payBusy = false;
+  let a84_actBusy = false;
+  let a84_toastTimer = null;
+
+  /* ---------- Language ---------- */
+  const a84_TXT = {
+    title:        { th: 'รับงานจากเพื่อน', en: 'Friend Errands' },
+    navTitle:     { th: 'รับงานจากเพื่อน', en: 'Friend Errands' },
+    tabOpen:      { th: 'งานเปิดรับ', en: 'Open' },
+    tabMine:      { th: 'งานของฉัน', en: 'My Tasks' },
+    tabPost:      { th: '+ โพสต์ให้งาน', en: '+ Post Task' },
+    close:        { th: 'ปิด', en: 'Close' },
+    myPoints:     { th: 'แต้มของฉัน', en: 'My points' },
+    emptyOpen:    { th: 'ยังไม่มีงานเปิดรับจากเพื่อนตอนนี้', en: 'No open errands from friends right now' },
+    emptyMine:    { th: 'คุณยังไม่มีงานที่โพสต์หรือรับไว้', en: 'You have no posted or accepted tasks yet' },
+    loading:      { th: 'กำลังโหลด...', en: 'Loading...' },
+    fTitle:       { th: 'หัวข้อชื่องาน', en: 'Task title' },
+    fTitlePh:     { th: 'เช่น ฝากซื้อข้าวกล่องร้านป้าหน้ามอ', en: 'e.g. Buy a lunch box from the shop near campus' },
+    fDesc:        { th: 'รายละเอียดงาน', en: 'Task details' },
+    fDescPh:      { th: 'เช่น ขอข้าวกะเพราหมูสับไข่ดาว ส่งที่หอพักตึก B ชั้น 3', en: 'e.g. Basil pork rice with fried egg, deliver to Dorm B, 3rd floor' },
+    fPoints:      { th: 'รางวัลแต้ม (Points)', en: 'Reward points' },
+    fPointsHint:  { th: 'ระบบจะหักแต้มจากคุณทันทีเพื่อค้ำประกันรางวัล และคืนให้หากยกเลิกก่อนงานเสร็จ', en: 'Points are deducted now as escrow and refunded if you cancel before completion' },
+    fCash:        { th: 'ค่าตอบแทนเงินสด / ค่าส่ง (ไม่บังคับ)', en: 'Cash reward / delivery fee (optional)' },
+    fCashPh:      { th: 'เช่น โอนค่าส่งให้ 30 บาท + ค่าข้าวตามจริง', en: 'e.g. Transfer 30 THB delivery fee + actual food cost' },
+    fSubmit:      { th: 'โพสต์งาน', en: 'Post task' },
+    needTitle:    { th: 'กรุณากรอกหัวข้อชื่องาน', en: 'Please enter a task title' },
+    needDesc:     { th: 'กรุณากรอกรายละเอียดงาน', en: 'Please enter task details' },
+    badPoints:    { th: 'รางวัลแต้มต้องเป็นตัวเลข 0 ขึ้นไป', en: 'Reward points must be a number >= 0' },
+    notEnough:    { th: 'แต้มของคุณไม่พอสำหรับค้ำประกันรางวัล', en: 'Not enough points to escrow this reward' },
+    needLogin:    { th: 'กรุณาเข้าสู่ระบบก่อน', en: 'Please log in first' },
+    posted:       { th: 'โพสต์งานเรียบร้อยแล้ว', en: 'Task posted' },
+    postFail:     { th: 'โพสต์งานไม่สำเร็จ (ตรวจสอบอินเทอร์เน็ต) คืนแต้มให้แล้ว', en: 'Could not post (check connection). Points refunded.' },
+    netFail:      { th: 'เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ ลองใหม่อีกครั้ง', en: 'Could not reach the server. Please retry.' },
+    accept:       { th: 'รับงาน', en: 'Accept' },
+    deliver:      { th: 'ส่งมอบงาน', en: 'Deliver' },
+    confirm:      { th: 'ยืนยันรับงาน', en: 'Confirm received' },
+    cancel:       { th: 'ยกเลิกงาน', en: 'Cancel task' },
+    del:          { th: 'ลบ (แอดมิน)', en: 'Delete (admin)' },
+    accepted:     { th: 'รับงานแล้ว', en: 'Task accepted' },
+    taken:        { th: 'งานนี้ถูกรับไปแล้วหรือไม่เปิดรับอีกต่อไป', en: 'This task was already taken or is no longer open' },
+    ownTask:      { th: 'ไม่สามารถรับงานที่ตัวเองโพสต์ได้', en: 'You cannot accept your own task' },
+    gone:         { th: 'ไม่พบงานนี้แล้ว', en: 'This task no longer exists' },
+    cannotCancel: { th: 'งานนี้เสร็จสิ้นแล้ว ยกเลิกไม่ได้', en: 'This task is completed and cannot be cancelled' },
+    cancelled:    { th: 'ยกเลิกงานแล้ว คืนแต้มให้เรียบร้อย', en: 'Task cancelled, points refunded' },
+    deleted:      { th: 'ลบงานแล้ว', en: 'Task deleted' },
+    askCancel:    { th: 'ยืนยันยกเลิกงานนี้? แต้มค้ำประกันจะถูกคืนให้คุณ', en: 'Cancel this task? Your escrowed points will be refunded.' },
+    askDelete:    { th: 'ลบงานนี้ออกจากระบบ?', en: 'Delete this task from the board?' },
+    askConfirm:   { th: 'ยืนยันว่าได้รับงานแล้ว? แต้มรางวัลจะโอนให้ผู้รับงาน', en: 'Confirm the work is done? Reward points go to the worker.' },
+    askDeliver:   { th: 'ยืนยันส่งมอบงานนี้?', en: 'Mark this task as delivered?' },
+    doneWorker:   { th: 'ส่งมอบงานแล้ว แต้มรางวัลกำลังโอนเข้ากระเป๋าคุณ ผู้จ้างจะโอนค่าตอบแทนตามที่ตกลง', en: 'Delivered! Reward points are on their way. The poster will pay any cash as agreed.' },
+    donePoster:   { th: 'ยืนยันรับงานแล้ว อย่าลืมโอนค่าตอบแทน/ค่าส่งให้ผู้รับงาน', en: 'Confirmed! Remember to pay the cash reward / delivery fee to the worker.' },
+    payNotice:    { th: 'งานเสร็จแล้ว กรุณาโอนค่าตอบแทน', en: 'Task finished. Please pay' },
+    gotPoints:    { th: 'ได้รับแต้มรางวัล', en: 'Points received' },
+    refundPoints: { th: 'ได้รับแต้มคืน', en: 'Points refunded' },
+    pts:          { th: 'แต้ม', en: 'pts' },
+    by:           { th: 'โดย', en: 'by' },
+    worker:       { th: 'ผู้รับงาน', en: 'Worker' },
+    cashLbl:      { th: 'ค่าตอบแทนเงินสด', en: 'Cash' },
+    payCash:      { th: 'ผู้จ้างต้องโอนค่าตอบแทน', en: 'Poster to pay' },
+    stOpen:       { th: 'เปิดรับ', en: 'Open' },
+    stAccepted:   { th: 'กำลังทำ', en: 'In progress' },
+    stCompleted:  { th: 'เสร็จสิ้น', en: 'Completed' },
+    roleMine:     { th: 'ฉันโพสต์', en: 'I posted' },
+    roleWork:     { th: 'ฉันรับงาน', en: 'I accepted' },
+    anon:         { th: 'ผู้ใช้', en: 'User' }
+  };
+
+  function a84_isEn() {
+    try {
+      if (typeof window._forceAddonLang === 'string') return window._forceAddonLang.toLowerCase() === 'en';
+      if (typeof currentUser !== 'undefined' && currentUser?.settings?.lang) {
+        return String(currentUser.settings.lang).toLowerCase() === 'en';
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function a84_t(key) {
+    const row = a84_TXT[key];
+    if (!row) return key;
+    return a84_isEn() ? row.en : row.th;
+  }
+
+  /* ---------- Helpers ---------- */
+  function a84_user() {
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser) return currentUser;
+    } catch (e) {}
+    return window.currentUser || null;
+  }
+
+  function a84_norm(id) {
+    return String(id || '').trim().toLowerCase();
+  }
+
+  function a84_safeKey(id) {
+    try {
+      if (typeof safeCloudKey === 'function') return safeCloudKey(id);
+    } catch (e) {}
+    return encodeURIComponent(String(id || '').trim().toLowerCase()).replace(/\./g, '%2E');
+  }
+
+  function a84_myId() {
+    const u = a84_user();
+    return u && u.id ? a84_norm(u.id) : '';
+  }
+
+  function a84_myKey() {
+    const u = a84_user();
+    return u && u.id ? a84_safeKey(u.id) : '';
+  }
+
+  function a84_myName() {
+    const u = a84_user();
+    if (!u) return a84_t('anon');
+    return String(u.name || u.displayName || u.username || u.id || a84_t('anon'));
+  }
+
+  function a84_isAdmin() {
+    const u = a84_user();
+    if (!u || !u.id) return false;
+    const uid = a84_norm(u.id);
+    return uid === 'admin1' || uid === 'adminnam' || Boolean(u.isAdmin);
+  }
+
+  function a84_esc(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function a84_dbBase() {
+    try {
+      if (typeof FIREBASE_DB_URL !== 'undefined' && FIREBASE_DB_URL) {
+        return String(FIREBASE_DB_URL).replace(/\/+$/, '');
+      }
+    } catch (e) {}
+    if (window.FIREBASE_DB_URL) return String(window.FIREBASE_DB_URL).replace(/\/+$/, '');
+    return ['https:/', 'lifeflow-16cb8-default-rtdb.asia-southeast1.firebasedatabase.app'].join('/');
+  }
+
+  async function a84_req(path, method, body) {
+    try {
+      const opt = { method: method || 'GET' };
+      if (body !== undefined) {
+        opt.headers = { 'Content-Type': 'application/json' };
+        opt.body = JSON.stringify(body);
+      }
+      const res = await fetch(a84_dbBase() + path + '.json', opt);
+      if (!res.ok) return { ok: false, data: null };
+      let data = null;
+      try { data = await res.json(); } catch (e) {}
+      return { ok: true, data };
+    } catch (e) {
+      return { ok: false, data: null };
+    }
+  }
+
+  function a84_friendIds() {
+    const ids = new Set();
+    const u = a84_user();
+    if (!u) return ids;
+    const sources = [u.friends, u.friendList, u.social && u.social.friends, u.cloudFriends];
+    sources.forEach((src) => {
+      if (Array.isArray(src)) {
+        src.forEach((item) => {
+          if (typeof item === 'string' && item.trim()) ids.add(a84_norm(item));
+          else if (item && typeof item === 'object' && (item.id || item.friendId || item.userId)) {
+            ids.add(a84_norm(item.id || item.friendId || item.userId));
+          }
+        });
+      } else if (src && typeof src === 'object') {
+        Object.entries(src).forEach(([k, val]) => {
+          if (val === true || (val && typeof val === 'object' && val.status !== 'pending' && val.status !== 'blocked')) {
+            const cand = (val && typeof val === 'object' && (val.id || val.userId)) ? (val.id || val.userId) : k;
+            if (cand) ids.add(a84_norm(cand));
+          }
+        });
+      }
+    });
+    return ids;
+  }
+
+  function a84_newTaskId() {
+    return 'a84_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+  }
+
+  function a84_fmtTime(ts) {
+    const d = new Date(Number(ts) || Date.now());
+    const p = (n) => String(n).padStart(2, '0');
+    return p(d.getDate()) + '/' + p(d.getMonth() + 1) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  function a84_cleanPoints(v) {
+    const n = Math.floor(Number(v));
+    if (!Number.isFinite(n) || n < 0) return 0;
+    return Math.min(n, a84_MAX_POINTS);
+  }
+
+  function a84_lsGet(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw === null ? fallback : raw;
+    } catch (e) { return fallback; }
+  }
+
+  function a84_lsSet(key, val) {
+    try { localStorage.setItem(key, val); } catch (e) {}
+  }
+
+  function a84_save() {
+    try {
+      if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser();
+    } catch (e) {}
+  }
+
+  function a84_refreshApp() {
+    try {
+      if (typeof window.renderAll === 'function') window.renderAll();
+    } catch (e) {}
+  }
+
+  function a84_normalizeTasks(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    Object.keys(raw).forEach((id) => {
+      const t = raw[id];
+      if (t && typeof t === 'object' && t.title) out[id] = Object.assign({}, t, { id });
+    });
+    return out;
+  }
+
+  /* ---------- Styles ---------- */
+  function a84_injectStyles() {
+    if (document.getElementById(a84_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = a84_STYLE_ID;
+    style.textContent = `
+      html body #addon51IgBottomBar #a84NavTaskBtn,
+      #a84NavTaskBtn {
+        position: relative !important;
+        width: 56px !important; min-width: 56px !important; max-width: 56px !important;
+        height: 44px !important;
+        padding: 0 !important; margin: 0 !important; gap: 0 !important;
+        background: transparent !important; background-color: transparent !important;
+        border: none !important; box-shadow: none !important;
+        border-radius: 12px !important;
+        color: #F3F0E8 !important;
+        display: inline-flex !important; align-items: center !important; justify-content: center !important;
+        font-size: 0 !important; line-height: 0 !important;
+        overflow: visible !important; flex-shrink: 0 !important;
+        cursor: pointer;
+        -webkit-tap-highlight-color: transparent;
+      }
+      html body #addon51IgBottomBar #a84NavTaskBtn:active { transform: scale(0.92) !important; background: transparent !important; }
+      html body #addon51IgBottomBar #a84NavTaskBtn > svg,
+      #a84NavTaskBtn > svg {
+        width: 22px !important; height: 22px !important; display: block !important; margin: 0 !important; flex-shrink: 0 !important;
+      }
+      #a84NavTaskBtn > #a84TaskUnreadDot {
+        position: absolute !important; top: 8px !important; right: 12px !important;
+        width: 9px !important; height: 9px !important; border-radius: 50% !important;
+        background: #EF4444 !important; border: 1.5px solid #17233B !important;
+        z-index: 3 !important; pointer-events: none !important; display: none;
+      }
+      #a84NavTaskBtn > #a84TaskUnreadDot.a84_show { display: block !important; }
+
+      body.a84_modal_active #addon51IgBottomBar,
+      body.a84_modal_active #addonLangSwitchPill,
+      body.a84_modal_active .chat-fab { display: none !important; }
+
+      #a84FriendTaskModal {
+        position: fixed; inset: 0; z-index: 100000;
+        display: none; flex-direction: column;
+        height: 100vh; height: 100dvh;
+        background: var(--bg, #09090b); color: var(--text, #f4f4f6);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+      }
+      #a84FriendTaskModal.a84_open { display: flex; }
+      #a84FriendTaskModal .a84_head {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        padding: calc(env(safe-area-inset-top, 0px) + 12px) calc(env(safe-area-inset-right, 0px) + 14px) 12px calc(env(safe-area-inset-left, 0px) + 14px);
+        background: #F3F0E8; color: #17233B;
+        border-bottom: 1px solid var(--border, #272730);
+      }
+      #a84FriendTaskModal .a84_head h2 { font-size: 17px; font-weight: 800; color: #17233B; margin: 0; }
+      #a84FriendTaskModal .a84_pts { font-size: 12px; font-weight: 700; color: #17233B; opacity: .8; margin-top: 2px; }
+      #a84FriendTaskModal .a84_close {
+        background: #17233B; color: #F3F0E8; border: none; border-radius: 10px;
+        padding: 8px 14px; font-size: 14px; font-weight: 700; cursor: pointer;
+      }
+      #a84FriendTaskModal .a84_tabs {
+        display: flex; gap: 6px; padding: 10px calc(env(safe-area-inset-right, 0px) + 12px) 8px calc(env(safe-area-inset-left, 0px) + 12px);
+        background: var(--bg, #09090b);
+      }
+      #a84FriendTaskModal .a84_tab {
+        flex: 1; padding: 10px 6px; border-radius: 12px; font-size: 13px; font-weight: 700;
+        background: var(--card, #121216); color: var(--text, #f4f4f6);
+        border: 1px solid var(--border, #272730); cursor: pointer;
+      }
+      #a84FriendTaskModal .a84_tab.a84_active { background: #65BFA5; color: #17233B; border-color: #65BFA5; }
+      #a84FriendTaskModal .a84_body {
+        flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
+        padding: 6px calc(env(safe-area-inset-right, 0px) + 12px) 24px calc(env(safe-area-inset-left, 0px) + 12px);
+      }
+      #a84FriendTaskModal .a84_card {
+        background: var(--card, #121216); border: 1px solid var(--border, #272730);
+        border-radius: 16px; padding: 14px; margin-bottom: 10px;
+      }
+      #a84FriendTaskModal .a84_card h3 { font-size: 15px; font-weight: 800; margin: 0 0 4px; word-break: break-word; }
+      #a84FriendTaskModal .a84_desc { font-size: 13.5px; line-height: 1.5; color: var(--text, #f4f4f6); opacity: .9; white-space: pre-wrap; word-break: break-word; }
+      #a84FriendTaskModal .a84_meta { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+      #a84FriendTaskModal .a84_chip {
+        font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+        background: rgba(101,191,165,.16); color: #65BFA5; border: 1px solid rgba(101,191,165,.35);
+      }
+      #a84FriendTaskModal .a84_chip.a84_warn { background: rgba(245,158,11,.14); color: #f59e0b; border-color: rgba(245,158,11,.35); }
+      #a84FriendTaskModal .a84_chip.a84_mute { background: transparent; color: var(--muted, #9ca3af); border-color: var(--border, #272730); }
+      #a84FriendTaskModal .a84_note { font-size: 12.5px; color: #f59e0b; margin: 6px 0; line-height: 1.45; }
+      #a84FriendTaskModal .a84_actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+      #a84FriendTaskModal .a84_btn {
+        flex: 1; min-width: 110px; padding: 10px 12px; border-radius: 12px; border: none;
+        font-size: 14px; font-weight: 800; cursor: pointer;
+        background: #65BFA5; color: #17233B;
+      }
+      #a84FriendTaskModal .a84_btn.a84_ghost { background: transparent; color: var(--text, #f4f4f6); border: 1px solid var(--border, #272730); }
+      #a84FriendTaskModal .a84_btn.a84_danger { background: #ef4444; color: #fff; }
+      #a84FriendTaskModal .a84_btn[disabled] { opacity: .55; cursor: default; }
+      #a84FriendTaskModal .a84_empty { text-align: center; color: var(--muted, #9ca3af); padding: 40px 12px; font-size: 14px; }
+      #a84FriendTaskModal label.a84_lbl { display: block; font-size: 13px; font-weight: 700; margin: 12px 0 6px; }
+      #a84FriendTaskModal .a84_hint { font-size: 12px; color: var(--muted, #9ca3af); margin-top: 4px; line-height: 1.4; }
+      #a84FriendTaskModal input.a84_input,
+      #a84FriendTaskModal textarea.a84_input {
+        width: 100%; font-size: 16px; padding: 12px; border-radius: 12px;
+        background: var(--card-2, #1a1a20); color: var(--text, #f4f4f6);
+        border: 1px solid var(--border, #272730); outline: none; font-family: inherit;
+      }
+      #a84FriendTaskModal textarea.a84_input { min-height: 96px; resize: vertical; }
+      #a84FriendTaskModal input.a84_input:focus,
+      #a84FriendTaskModal textarea.a84_input:focus { border-color: #65BFA5; }
+      #a84FriendTaskModal .a84_submit { width: 100%; margin-top: 16px; padding: 14px; font-size: 16px; }
+
+      #a84_toast {
+        position: fixed; left: 50%; transform: translateX(-50%);
+        top: calc(env(safe-area-inset-top, 0px) + 14px);
+        max-width: min(92vw, 420px); z-index: 100001;
+        background: #17233B; color: #F3F0E8; border: 1px solid #65BFA5;
+        border-radius: 14px; padding: 12px 16px; font-size: 14px; font-weight: 600;
+        line-height: 1.45; box-shadow: 0 8px 24px rgba(0,0,0,.4);
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  /* ---------- Toast ---------- */
+  function a84_toast(msg) {
+    let el = document.getElementById('a84_toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'a84_toast';
+      document.body.appendChild(el);
+    }
+    el.textContent = msg;
+    el.style.display = 'block';
+    if (a84_toastTimer) clearTimeout(a84_toastTimer);
+    a84_toastTimer = setTimeout(() => {
+      const t = document.getElementById('a84_toast');
+      if (t) t.style.display = 'none';
+    }, 4200);
+  }
+
+  /* ---------- Nav button ---------- */
+  function a84_btnHtml() {
+    return `
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect>
+        <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path>
+      </svg>
+      <span id="${a84_DOT_ID}"></span>
+    `;
+  }
+
+  function a84_ensureNavBtn() {
+    const bar = document.getElementById('addon51IgBottomBar');
+    if (!bar || !a84_user()) return;
+    let btn = document.getElementById(a84_BTN_ID);
+    if (btn && btn.parentElement === bar) return;
+    if (btn) btn.remove();
+
+    btn = document.createElement('button');
+    btn.id = a84_BTN_ID;
+    btn.type = 'button';
+    btn.title = a84_t('navTitle');
+    btn.setAttribute('aria-label', a84_t('navTitle'));
+    btn.innerHTML = a84_btnHtml();
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      a84_openModal();
+    });
+
+    const chatBtn = document.getElementById('addon51NavChatBtn');
+    if (chatBtn && chatBtn.parentElement === bar) chatBtn.insertAdjacentElement('afterend', btn);
+    else bar.appendChild(btn);
+    a84_updateDot();
+  }
+
+  function a84_updateDot() {
+    const dot = document.getElementById(a84_DOT_ID);
+    if (!dot) return;
+    const myKey = a84_myKey();
+    if (!myKey) { dot.classList.remove('a84_show'); return; }
+    const seen = Number(a84_lsGet(a84_SEEN_PREFIX + myKey, '0')) || 0;
+    let unread = false;
+    Object.values(a84_tasks).forEach((t) => {
+      const upd = Number(t.updatedAt || t.createdAt) || 0;
+      if (upd <= seen) return;
+      if (t.posterKey === myKey) {
+        if (t.status !== 'open' && t.acceptedByKey !== myKey) unread = true;
+      } else if (t.acceptedByKey === myKey) {
+        // งานที่ฉันรับ เปลี่ยนสถานะโดยอีกฝ่าย
+        if (t.status === 'completed' && t.completedBy !== myKey) unread = true;
+      } else if (t.status === 'open' && a84_canSeeOpen(t)) {
+        unread = true;
+      }
+    });
+    dot.classList.toggle('a84_show', unread);
+  }
+
+  function a84_markSeen() {
+    const myKey = a84_myKey();
+    if (!myKey) return;
+    a84_lsSet(a84_SEEN_PREFIX + myKey, String(Date.now()));
+    a84_updateDot();
+  }
+
+  /* ---------- Visibility ---------- */
+  function a84_canSeeOpen(t) {
+    const myKey = a84_myKey();
+    if (!t || !myKey) return false;
+    if (t.posterKey === myKey || a84_isAdmin()) return true;
+    return a84_friendIds().has(a84_norm(t.posterId));
+  }
+
+  /* ---------- Modal ---------- */
+  function a84_buildModal() {
+    let modal = document.getElementById(a84_MODAL_ID);
+    if (modal) return modal;
+    modal = document.createElement('div');
+    modal.id = a84_MODAL_ID;
+    modal.innerHTML = `
+      <div class="a84_head">
+        <div>
+          <h2 id="a84HeadTitle"></h2>
+          <div class="a84_pts" id="a84HeadPts"></div>
+        </div>
+        <button type="button" class="a84_close" id="a84CloseBtn"></button>
+      </div>
+      <div class="a84_tabs" id="a84Tabs"></div>
+      <div class="a84_body" id="a84Body"></div>
+    `;
+    document.body.appendChild(modal);
+
+    modal.addEventListener('click', (e) => {
+      const closeBtn = e.target.closest('#a84CloseBtn');
+      if (closeBtn) { a84_closeModal(); return; }
+      const tabBtn = e.target.closest('[data-a84-tab]');
+      if (tabBtn) { a84_setTab(tabBtn.getAttribute('data-a84-tab')); return; }
+      const actBtn = e.target.closest('[data-a84-act]');
+      if (actBtn) {
+        a84_handleAction(actBtn.getAttribute('data-a84-act'), actBtn.getAttribute('data-a84-id'));
+        return;
+      }
+      if (e.target.closest('#a84SubmitBtn')) { a84_submitTask(); }
+    });
+    return modal;
+  }
+
+  function a84_openModal() {
+    if (!a84_user()) { a84_toast(a84_t('needLogin')); return; }
+    a84_injectStyles();
+    const modal = a84_buildModal();
+    modal.classList.add('a84_open');
+    document.body.classList.add('a84_modal_active');
+    a84_tab = 'open';
+    a84_renderAll(true);
+    a84_pollTasks().then(() => {
+      a84_markSeen();
+    });
+    a84_markSeen();
+  }
+
+  function a84_closeModal() {
+    const modal = document.getElementById(a84_MODAL_ID);
+    if (modal) modal.classList.remove('a84_open');
+    document.body.classList.remove('a84_modal_active');
+    a84_markSeen();
+  }
+
+  function a84_isOpen() {
+    const modal = document.getElementById(a84_MODAL_ID);
+    return !!(modal && modal.classList.contains('a84_open'));
+  }
+
+  function a84_setTab(tab) {
+    if (tab !== 'open' && tab !== 'mine' && tab !== 'post') return;
+    a84_tab = tab;
+    a84_renderAll(true);
+  }
+
+  /* ---------- Rendering ---------- */
+  function a84_renderChrome() {
+    const title = document.getElementById('a84HeadTitle');
+    const pts = document.getElementById('a84HeadPts');
+    const closeBtn = document.getElementById('a84CloseBtn');
+    const tabs = document.getElementById('a84Tabs');
+    if (!title || !pts || !closeBtn || !tabs) return;
+    const u = a84_user();
+    title.textContent = a84_t('title');
+    pts.textContent = a84_t('myPoints') + ': ' + (Number(u && u.points) || 0);
+    closeBtn.textContent = a84_t('close');
+    tabs.innerHTML = [
+      ['open', 'tabOpen'], ['mine', 'tabMine'], ['post', 'tabPost']
+    ].map(([id, label]) =>
+      `<button type="button" class="a84_tab${a84_tab === id ? ' a84_active' : ''}" data-a84-tab="${id}">${a84_esc(a84_t(label))}</button>`
+    ).join('');
+  }
+
+  function a84_statusChip(t) {
+    if (t.status === 'completed') return `<span class="a84_chip">${a84_esc(a84_t('stCompleted'))}</span>`;
+    if (t.status === 'accepted') return `<span class="a84_chip a84_warn">${a84_esc(a84_t('stAccepted'))}</span>`;
+    return `<span class="a84_chip">${a84_esc(a84_t('stOpen'))}</span>`;
+  }
+
+  function a84_cardHtml(t, ctx) {
+    const myKey = a84_myKey();
+    const isPoster = t.posterKey === myKey;
+    const isWorker = t.acceptedByKey === myKey;
+    const admin = a84_isAdmin();
+    const pts = a84_cleanPoints(t.points);
+    const id = a84_esc(t.id);
+
+    let chips = `<span class="a84_chip">⭐ ${pts} ${a84_esc(a84_t('pts'))}</span>` + a84_statusChip(t);
+    if (ctx === 'mine') {
+      chips += `<span class="a84_chip a84_mute">${a84_esc(isPoster ? a84_t('roleMine') : a84_t('roleWork'))}</span>`;
+    }
+    chips += `<span class="a84_chip a84_mute">${a84_esc(a84_fmtTime(t.updatedAt || t.createdAt))}</span>`;
+
+    let info = `<div class="a84_hint">${a84_esc(a84_t('by'))} ${a84_esc(t.posterName || a84_t('anon'))}`;
+    if (t.acceptedByName) info += ` · ${a84_esc(a84_t('worker'))}: ${a84_esc(t.acceptedByName)}`;
+    info += '</div>';
+
+    const cash = t.cash ? `<div class="a84_note">💵 ${a84_esc(a84_t('cashLbl'))}: ${a84_esc(t.cash)}</div>` : '';
+
+    let notice = '';
+    if (t.status === 'completed' && t.cash) {
+      if (isPoster) notice = `<div class="a84_note">💸 ${a84_esc(a84_t('payNotice'))}: ${a84_esc(t.cash)}</div>`;
+      else if (isWorker) notice = `<div class="a84_note">💸 ${a84_esc(a84_t('payCash'))}: ${a84_esc(t.cash)}</div>`;
+    }
+
+    const btns = [];
+    if (t.status === 'open') {
+      if (!isPoster) btns.push(`<button type="button" class="a84_btn" data-a84-act="accept" data-a84-id="${id}">${a84_esc(a84_t('accept'))}</button>`);
+      if (isPoster) btns.push(`<button type="button" class="a84_btn a84_ghost" data-a84-act="cancel" data-a84-id="${id}">${a84_esc(a84_t('cancel'))}</button>`);
+    } else if (t.status === 'accepted') {
+      if (isWorker) btns.push(`<button type="button" class="a84_btn" data-a84-act="complete" data-a84-id="${id}">${a84_esc(a84_t('deliver'))}</button>`);
+      if (isPoster) {
+        btns.push(`<button type="button" class="a84_btn" data-a84-act="complete" data-a84-id="${id}">${a84_esc(a84_t('confirm'))}</button>`);
+        btns.push(`<button type="button" class="a84_btn a84_ghost" data-a84-act="cancel" data-a84-id="${id}">${a84_esc(a84_t('cancel'))}</button>`);
+      }
+    }
+    if (admin) btns.push(`<button type="button" class="a84_btn a84_danger" data-a84-act="adminDelete" data-a84-id="${id}">${a84_esc(a84_t('del'))}</button>`);
+
+    return `
+      <div class="a84_card">
+        <h3>${a84_esc(t.title)}</h3>
+        <div class="a84_desc">${a84_esc(t.desc)}</div>
+        <div class="a84_meta">${chips}</div>
+        ${cash}${notice}${info}
+        ${btns.length ? `<div class="a84_actions">${btns.join('')}</div>` : ''}
+      </div>
+    `;
+  }
+
+  function a84_formHtml() {
+    return `
+      <div class="a84_card" id="a84Form">
+        <label class="a84_lbl" for="a84InTitle">${a84_esc(a84_t('fTitle'))} *</label>
+        <input class="a84_input" id="a84InTitle" type="text" maxlength="80" autocomplete="off" placeholder="${a84_esc(a84_t('fTitlePh'))}" />
+
+        <label class="a84_lbl" for="a84InDesc">${a84_esc(a84_t('fDesc'))} *</label>
+        <textarea class="a84_input" id="a84InDesc" maxlength="600" placeholder="${a84_esc(a84_t('fDescPh'))}"></textarea>
+
+        <label class="a84_lbl" for="a84InPoints">${a84_esc(a84_t('fPoints'))}</label>
+        <input class="a84_input" id="a84InPoints" type="number" inputmode="numeric" min="0" step="1" value="0" />
+        <div class="a84_hint">${a84_esc(a84_t('fPointsHint'))}</div>
+
+        <label class="a84_lbl" for="a84InCash">${a84_esc(a84_t('fCash'))}</label>
+        <input class="a84_input" id="a84InCash" type="text" maxlength="120" autocomplete="off" placeholder="${a84_esc(a84_t('fCashPh'))}" />
+
+        <button type="button" class="a84_btn a84_submit" id="a84SubmitBtn">${a84_esc(a84_t('fSubmit'))}</button>
+      </div>
+    `;
+  }
+
+  function a84_renderAll(force) {
+    if (!a84_isOpen()) return;
+    a84_renderChrome();
+    const body = document.getElementById('a84Body');
+    if (!body) return;
+    const myKey = a84_myKey();
+
+    if (a84_tab === 'post') {
+      // ไม่เรนเดอร์ทับฟอร์มระหว่างที่ผู้ใช้กำลังพิมพ์ เว้นแต่สลับแท็บ/ภาษา
+      if (force || !body.querySelector('#a84Form')) body.innerHTML = a84_formHtml();
+      return;
+    }
+
+    const all = Object.values(a84_tasks);
+    let list;
+    if (a84_tab === 'open') {
+      list = all.filter((t) => t.status === 'open' && a84_canSeeOpen(t));
+      list.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+    } else {
+      list = all.filter((t) => t.posterKey === myKey || t.acceptedByKey === myKey);
+      list.sort((a, b) => (Number(b.updatedAt || b.createdAt) || 0) - (Number(a.updatedAt || a.createdAt) || 0));
+    }
+
+    if (!list.length) {
+      body.innerHTML = `<div class="a84_empty">${a84_esc(a84_t(a84_tab === 'open' ? 'emptyOpen' : 'emptyMine'))}</div>`;
+      return;
+    }
+    const scroll = body.scrollTop;
+    body.innerHTML = list.map((t) => a84_cardHtml(t, a84_tab)).join('');
+    body.scrollTop = scroll;
+  }
+
+  /* ---------- Actions ---------- */
+  async function a84_submitTask() {
+    if (a84_actBusy) return;
+    const u = a84_user();
+    if (!u || !u.id) { a84_toast(a84_t('needLogin')); return; }
+
+    const title = String(document.getElementById('a84InTitle')?.value || '').trim();
+    const desc = String(document.getElementById('a84InDesc')?.value || '').trim();
+    const rawPts = String(document.getElementById('a84InPoints')?.value ?? '0').trim();
+    const cash = String(document.getElementById('a84InCash')?.value || '').trim();
+
+    if (!title) { a84_toast(a84_t('needTitle')); return; }
+    if (!desc) { a84_toast(a84_t('needDesc')); return; }
+    const num = Number(rawPts === '' ? '0' : rawPts);
+    if (!Number.isFinite(num) || num < 0 || Math.floor(num) !== num) { a84_toast(a84_t('badPoints')); return; }
+    const pts = Math.min(num, a84_MAX_POINTS);
+    const have = Number(u.points) || 0;
+    if (pts > have) { a84_toast(a84_t('notEnough')); return; }
+
+    a84_actBusy = true;
+    const btn = document.getElementById('a84SubmitBtn');
+    if (btn) btn.disabled = true;
+    try {
+      // หักแต้มค้ำประกันก่อน
+      u.points = have - pts;
+      a84_save();
+
+      const now = Date.now();
+      const id = a84_newTaskId();
+      const task = {
+        id,
+        title: title.slice(0, 80),
+        desc: desc.slice(0, 600),
+        points: pts,
+        cash: cash.slice(0, 120),
+        posterId: a84_myId(),
+        posterKey: a84_myKey(),
+        posterName: a84_myName(),
+        status: 'open',
+        acceptedBy: '',
+        acceptedByName: '',
+        acceptedByKey: '',
+        createdAt: now,
+        updatedAt: now
+      };
+      const res = await a84_req('/friendErrands/' + id, 'PATCH', task);
+      if (!res.ok) {
+        u.points = (Number(u.points) || 0) + pts;   // คืนแต้ม
+        a84_save();
+        a84_toast(a84_t('postFail'));
+        a84_renderChrome();
+        return;
+      }
+      a84_tasks[id] = task;
+      a84_toast(a84_t('posted'));
+      a84_refreshApp();
+      a84_tab = 'mine';
+      a84_renderAll(true);
+    } finally {
+      a84_actBusy = false;
+      const b2 = document.getElementById('a84SubmitBtn');
+      if (b2) b2.disabled = false;
+    }
+  }
+
+  async function a84_fetchTask(id) {
+    const res = await a84_req('/friendErrands/' + encodeURIComponent(id), 'GET');
+    if (!res.ok) return { ok: false, task: null };
+    if (!res.data || typeof res.data !== 'object') return { ok: true, task: null };
+    return { ok: true, task: Object.assign({}, res.data, { id }) };
+  }
+
+  async function a84_sendPayout(workerKey, payoutId, entry) {
+    if (!workerKey) return false;
+    const res = await a84_req('/friendTaskPayouts/' + workerKey + '/' + payoutId, 'PATCH', entry);
+    return res.ok;
+  }
+
+  async function a84_handleAction(act, id) {
+    if (a84_actBusy || !id) return;
+    const u = a84_user();
+    if (!u || !u.id) { a84_toast(a84_t('needLogin')); return; }
+    a84_actBusy = true;
+    try {
+      if (act === 'accept') await a84_doAccept(id);
+      else if (act === 'complete') await a84_doComplete(id);
+      else if (act === 'cancel') await a84_doCancel(id, false);
+      else if (act === 'adminDelete') await a84_doCancel(id, true);
+    } finally {
+      a84_actBusy = false;
+      a84_renderAll(false);
+    }
+  }
+
+  async function a84_doAccept(id) {
+    const myKey = a84_myKey();
+    const cur = await a84_fetchTask(id);
+    if (!cur.ok) { a84_toast(a84_t('netFail')); return; }
+    if (!cur.task) { delete a84_tasks[id]; a84_toast(a84_t('gone')); return; }
+    if (cur.task.posterKey === myKey) { a84_toast(a84_t('ownTask')); return; }
+    if (cur.task.status !== 'open') { a84_tasks[id] = cur.task; a84_toast(a84_t('taken')); return; }
+
+    const now = Date.now();
+    const patch = {
+      status: 'accepted',
+      acceptedBy: a84_myId(),
+      acceptedByKey: myKey,
+      acceptedByName: a84_myName(),
+      acceptedAt: now,
+      updatedAt: now
+    };
+    const res = await a84_req('/friendErrands/' + encodeURIComponent(id), 'PATCH', patch);
+    if (!res.ok) { a84_toast(a84_t('netFail')); return; }
+
+    // ตรวจซ้ำว่าเรายังเป็นผู้รับงานจริง (กันกดรับชนกัน)
+    const verify = await a84_fetchTask(id);
+    if (verify.ok && verify.task) {
+      a84_tasks[id] = verify.task;
+      if (verify.task.acceptedByKey !== myKey) { a84_toast(a84_t('taken')); return; }
+    } else {
+      a84_tasks[id] = Object.assign({}, cur.task, patch);
+    }
+    a84_toast(a84_t('accepted'));
+  }
+
+  async function a84_doComplete(id) {
+    const myKey = a84_myKey();
+    if (!window.confirm(a84_t(a84_tasks[id] && a84_tasks[id].posterKey === myKey ? 'askConfirm' : 'askDeliver'))) return;
+
+    const cur = await a84_fetchTask(id);
+    if (!cur.ok) { a84_toast(a84_t('netFail')); return; }
+    const t = cur.task;
+    if (!t) { delete a84_tasks[id]; a84_toast(a84_t('gone')); return; }
+    if (t.status !== 'accepted') { a84_tasks[id] = t; a84_toast(a84_t('taken')); return; }
+    if (t.posterKey !== myKey && t.acceptedByKey !== myKey) return;
+
+    const now = Date.now();
+    const patch = { status: 'completed', completedAt: now, completedBy: myKey, payoutDone: false, updatedAt: now };
+    const res = await a84_req('/friendErrands/' + encodeURIComponent(id), 'PATCH', patch);
+    if (!res.ok) { a84_toast(a84_t('netFail')); return; }
+    const done = Object.assign({}, t, patch);
+    a84_tasks[id] = done;
+
+    await a84_ensurePayout(done);
+
+    a84_markNotified(id);
+    a84_toast(a84_t(t.posterKey === myKey ? 'donePoster' : 'doneWorker') + (t.cash ? ' (' + t.cash + ')' : ''));
+  }
+
+  // ส่งแต้มรางวัลเข้าคิวของผู้รับงาน (payoutId คงที่ต่องาน จึงส่งซ้ำได้ปลอดภัย)
+  async function a84_ensurePayout(t) {
+    if (!t || t.status !== 'completed' || t.payoutDone === true) return;
+    const pts = a84_cleanPoints(t.points);
+    let ok = true;
+    if (pts > 0 && t.acceptedByKey) {
+      ok = await a84_sendPayout(t.acceptedByKey, 'a84p_' + t.id, {
+        taskId: t.id, kind: 'reward', points: pts,
+        title: String(t.title || '').slice(0, 80),
+        fromName: String(t.posterName || ''), ts: Date.now()
+      });
+    }
+    if (ok) {
+      const r = await a84_req('/friendErrands/' + encodeURIComponent(t.id), 'PATCH', { payoutDone: true });
+      if (r.ok && a84_tasks[t.id]) a84_tasks[t.id].payoutDone = true;
+    }
+  }
+
+  async function a84_doCancel(id, asAdmin) {
+    const myKey = a84_myKey();
+    if (!window.confirm(a84_t(asAdmin ? 'askDelete' : 'askCancel'))) return;
+
+    const cur = await a84_fetchTask(id);
+    if (!cur.ok) { a84_toast(a84_t('netFail')); return; }
+    const t = cur.task;
+    if (!t) { delete a84_tasks[id]; a84_toast(a84_t('gone')); return; }
+
+    const isPoster = t.posterKey === myKey;
+    if (!asAdmin) {
+      if (!isPoster) return;
+      if (t.status === 'completed') { a84_tasks[id] = t; a84_toast(a84_t('cannotCancel')); return; }
+    } else if (!a84_isAdmin()) {
+      return;
+    }
+
+    const res = await a84_req('/friendErrands/' + encodeURIComponent(id), 'DELETE');
+    if (!res.ok) { a84_toast(a84_t('netFail')); return; }
+    delete a84_tasks[id];
+
+    const pts = a84_cleanPoints(t.points);
+    const needsRefund = t.status !== 'completed' && pts > 0;
+    if (needsRefund) {
+      if (isPoster) {
+        const u = a84_user();
+        u.points = (Number(u.points) || 0) + pts;
+        a84_save();
+        a84_refreshApp();
+      } else {
+        // แอดมินลบงานของคนอื่น: ส่งแต้มคืนผ่านคิว ไม่แก้ points ของเจ้าของโดยตรง
+        await a84_sendPayout(t.posterKey, 'a84r_' + t.id, {
+          taskId: t.id, kind: 'refund', points: pts,
+          title: String(t.title || '').slice(0, 80), fromName: 'Admin', ts: Date.now()
+        });
+      }
+    }
+    a84_toast(a84_t(asAdmin && !isPoster ? 'deleted' : 'cancelled'));
+  }
+
+  /* ---------- Payout queue (รับแต้มเข้าเครื่องตัวเอง) ---------- */
+  async function a84_processPayouts() {
+    if (a84_payBusy) return;
+    const u = a84_user();
+    const myKey = a84_myKey();
+    if (!u || !myKey) return;
+    a84_payBusy = true;
+    try {
+      const res = await a84_req('/friendTaskPayouts/' + myKey, 'GET');
+      if (!res.ok || !res.data || typeof res.data !== 'object') return;
+
+      if (!Array.isArray(u.a84_paidPayouts)) u.a84_paidPayouts = [];
+      let gained = 0;
+      let refunded = 0;
+      const toDelete = [];
+
+      Object.keys(res.data).forEach((pid) => {
+        const p = res.data[pid];
+        toDelete.push(pid);
+        if (!p || typeof p !== 'object') return;
+        if (u.a84_paidPayouts.indexOf(pid) !== -1) return;   // เคยรับแล้ว กันรับซ้ำ
+        const pts = a84_cleanPoints(p.points);
+        if (pts > 0) {
+          u.points = (Number(u.points) || 0) + pts;
+          if (p.kind === 'refund') refunded += pts; else gained += pts;
+        }
+        u.a84_paidPayouts.push(pid);
+      });
+
+      if (u.a84_paidPayouts.length > a84_PAID_KEEP) {
+        u.a84_paidPayouts = u.a84_paidPayouts.slice(-a84_PAID_KEEP);
+      }
+
+      if (gained > 0 || refunded > 0) {
+        a84_save();                 // บันทึกก่อน แล้วค่อยลบคิว
+        a84_refreshApp();
+      }
+      for (const pid of toDelete) {
+        await a84_req('/friendTaskPayouts/' + myKey + '/' + pid, 'DELETE');
+      }
+      if (gained > 0) a84_toast('⭐ ' + a84_t('gotPoints') + ' +' + gained + ' ' + a84_t('pts'));
+      else if (refunded > 0) a84_toast('⭐ ' + a84_t('refundPoints') + ' +' + refunded + ' ' + a84_t('pts'));
+      if (a84_isOpen()) a84_renderChrome();
+    } finally {
+      a84_payBusy = false;
+    }
+  }
+
+  /* ---------- Notification: ผู้จ้างต้องโอนเงินค่าส่ง ---------- */
+  function a84_getNotified() {
+    const myKey = a84_myKey();
+    try {
+      const raw = a84_lsGet(a84_NOTIFIED_PREFIX + myKey, null);
+      return raw === null ? null : JSON.parse(raw);
+    } catch (e) { return []; }
+  }
+
+  function a84_markNotified(id) {
+    const myKey = a84_myKey();
+    if (!myKey) return;
+    let arr = a84_getNotified();
+    if (!Array.isArray(arr)) arr = [];
+    if (arr.indexOf(id) === -1) arr.push(id);
+    a84_lsSet(a84_NOTIFIED_PREFIX + myKey, JSON.stringify(arr.slice(-200)));
+  }
+
+  function a84_checkPayNotices() {
+    const myKey = a84_myKey();
+    if (!myKey) return;
+    const mine = Object.values(a84_tasks).filter((t) => t.status === 'completed' && t.posterKey === myKey);
+    let notified = a84_getNotified();
+    if (notified === null) {
+      // เปิดใช้ครั้งแรก: ทำเครื่องหมายงานเก่าทั้งหมดโดยไม่เด้งแจ้งเตือนย้อนหลัง
+      a84_lsSet(a84_NOTIFIED_PREFIX + myKey, JSON.stringify(mine.map((t) => t.id)));
+      return;
+    }
+    for (const t of mine) {
+      if (notified.indexOf(t.id) !== -1) continue;
+      a84_markNotified(t.id);
+      a84_toast('💸 ' + a84_t('payNotice') + ': ' + (t.cash || t.title));
+      break; // เด้งทีละงาน
+    }
+  }
+
+  /* ---------- Polling ---------- */
+  async function a84_pollTasks() {
+    if (a84_pollBusy || !a84_user()) return;
+    a84_pollBusy = true;
+    try {
+      const res = await a84_req('/friendErrands', 'GET');
+      if (!res.ok) return;
+      a84_tasks = a84_normalizeTasks(res.data);
+
+      // ลองส่งแต้มรางวัลซ้ำหากรอบก่อนส่งไม่สำเร็จ (ปลอดภัยเพราะ payoutId คงที่)
+      const myKey = a84_myKey();
+      const pending = Object.values(a84_tasks).filter((t) =>
+        t.status === 'completed' && t.payoutDone !== true && (t.posterKey === myKey || t.acceptedByKey === myKey));
+      for (const t of pending) await a84_ensurePayout(t);
+
+      a84_checkPayNotices();
+      a84_updateDot();
+      if (a84_isOpen() && !a84_actBusy) a84_renderAll(false);
+    } finally {
+      a84_pollBusy = false;
+    }
+  }
+
+  async function a84_pollAll() {
+    await a84_processPayouts();
+    await a84_pollTasks();
+  }
+
+  /* ---------- Loop แบบ setTimeout (ห้ามใช้ setInterval) ---------- */
+  function a84_loop() {
+    try {
+      a84_ensureNavBtn();
+      a84_tickCount += 1;
+      if (a84_tickCount % a84_POLL_EVERY_TICKS === 0 && !document.hidden) a84_pollAll();
+    } catch (e) {}
+    window.a84_loopTimer = setTimeout(a84_loop, a84_TICK_MS);
+  }
+
+  function a84_start() {
+    if (a84_started) return;
+    a84_started = true;
+    a84_injectStyles();
+    a84_ensureNavBtn();
+    a84_pollAll();
+    if (window.a84_loopTimer) clearTimeout(window.a84_loopTimer);
+    window.a84_loopTimer = setTimeout(a84_loop, a84_TICK_MS);
+  }
+
+  /* ---------- Non-destructive hooks ---------- */
+  const a84_prevBootApp = window.bootApp;
+  window.bootApp = function () {
+    const res = typeof a84_prevBootApp === 'function' ? a84_prevBootApp.apply(this, arguments) : undefined;
+    setTimeout(() => {
+      a84_injectStyles();
+      a84_ensureNavBtn();
+      a84_pollAll();
+    }, 1500);
+    return res;
+  };
+
+  const a84_prevToggleLang = window.toggleAddonForceLang;
+  window.toggleAddonForceLang = function () {
+    const res = typeof a84_prevToggleLang === 'function' ? a84_prevToggleLang.apply(this, arguments) : undefined;
+    setTimeout(() => {
+      const btn = document.getElementById(a84_BTN_ID);
+      if (btn) { btn.title = a84_t('navTitle'); btn.setAttribute('aria-label', a84_t('navTitle')); }
+      if (a84_isOpen()) a84_renderAll(true);
+    }, 120);
+    return res;
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && a84_started) a84_pollAll();
+  });
+
+  setTimeout(a84_start, a84_START_DELAY_MS);
+
+  window.a84_openTaskBoard = a84_openModal;
+})();
