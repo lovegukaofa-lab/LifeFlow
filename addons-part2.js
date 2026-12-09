@@ -18882,3 +18882,356 @@
     return typeof a86_prevAttendMakeupClass === 'function' ? a86_prevAttendMakeupClass.apply(this, arguments) : undefined;
   };
 })();
+
+/* ==========================================================================
+   87. FIX: บันทึกวิชาเรียนใหม่แล้วมีวิชาอื่นโผล่แทรกเข้ามาเอง (a87_)
+   --------------------------------------------------------------------------
+   สาเหตุ: 1) ส่วนที่ 11 / 12 / 32 ต่างตั้ง setTimeout หลัง submit ฟอร์มเพิ่มวิชา
+              แล้ว push รายการ "ชดเชย" ซ้ำ (ส่วนที่ 32 ยังสร้าง cls_ios_...)
+           2) ส่วนที่ 32 (lfGuard32PersistAndProtectItems) ดึง LocalStorage /
+              IndexedDB / Cloud กลับมา Merge ทันทีหลังบันทึก วิชาเก่า/ที่เคยลบเลยเด้งกลับ
+   วิธีแก้ (ครอบทับแบบ Non-destructive ไม่แก้ส่วนที่ 1-86):
+     A) ล็อก a87_isSavingClass 800ms หลังกดบันทึก — ให้เหลือรายการใหม่ได้ "1 รายการ"
+        (ตัวที่ addItem เดิมสร้าง) รายการอื่นที่โผล่เข้ามาในช่วงนี้ถูกลบก่อน save / render
+        ถ้าผู้ใช้กดยกเลิกตอนเตือนเวลาชน หรือเวลาไม่ถูกต้อง จะไม่เหลือรายการใหม่เลย
+     B) 3 วินาทีหลังเพิ่มวิชา: ห่อ lfGuard32PersistAndProtectItems / syncCloudSocialState
+        ไม่ให้ Merge จาก Backup / Cloud ทับ และเขียน Backup (LS + IDB) ให้ตรง items ล่าสุดทันที
+     C) alert / Toast ซ้ำถูกกดทิ้ง แสดง Toast เดียวตอนบันทึกสำเร็จ
+   ตัวแปร/ฟังก์ชันทั้งหมดขึ้นต้นด้วย a87_ — ส่วนที่ 1-86 ไม่ถูกแก้ไข (Append-Only)
+   ========================================================================== */
+(function a87_classSaveDedupeFix() {
+  'use strict';
+  if (window.a87_installed) return;
+  window.a87_installed = true;
+
+  const a87_LOCK_MS = 800;
+  const a87_RECENT_ADD_MS = 3000;
+  const a87_DB_NAME = 'LifeFlowIosTimetableVault32';
+  const a87_STORE_NAME = 'itemsBackupStore';
+  const a87_LS_PREFIX = 'lf_backup_items_';
+  const a87_S32_BANNER_RE = /บันทึกตารางเรียนลงเครื่องและ Cloud สำเร็จ|Class schedule saved to Device & Cloud/;
+
+  let a87_isSavingClass = false;
+  let a87_lockTimers = [];
+  let a87_baseKeys = null;   // key ของรายการทั้งหมดก่อนกดบันทึก
+  let a87_snap = null;       // ค่าในฟอร์มก่อน addItem รีเซ็ตฟอร์ม
+  let a87_legitKey = '';     // key ของรายการใหม่ตัวเดียวที่อนุญาต
+  let a87_cancelled = false; // ผู้ใช้กดยกเลิกตอนเตือนเวลาชน
+  let a87_toastShown = false;
+  let a87_alertSeen = 0;
+  let a87_lastAddAt = 0;
+  let a87_syncGuard = 0;
+
+  /* อ่านอย่างเดียว ไว้ดีบัก */
+  try {
+    Object.defineProperty(window, 'a87_isSavingClass', { get: function () { return a87_isSavingClass; }, configurable: true });
+  } catch (e) {}
+
+  /* ---------- helpers ---------- */
+  function a87_user() {
+    try { return (typeof currentUser !== 'undefined' && currentUser) ? currentUser : null; } catch (e) { return null; }
+  }
+  function a87_items() {
+    const u = a87_user();
+    return u && Array.isArray(u.items) ? u.items : null;
+  }
+  function a87_isEn() {
+    if (typeof window._forceAddonLang === 'string') return window._forceAddonLang.toLowerCase() === 'en';
+    const u = a87_user();
+    return !!(u && u.settings && String(u.settings.lang || '').toLowerCase() === 'en');
+  }
+  function a87_sig(it) {
+    return [
+      it.type || '',
+      String(it.code || '').trim().toLowerCase(),
+      String(it.name || '').trim().toLowerCase(),
+      String(it.day === undefined || it.day === null ? '' : it.day),
+      String(it.start || '')
+    ].join('|');
+  }
+  function a87_keyOf(it) {
+    if (it.id !== undefined && it.id !== null && String(it.id).trim() !== '') return 'id:' + String(it.id).trim();
+    return 'sig:' + a87_sig(it);
+  }
+  function a87_isClassForm(form) {
+    if (!form || form.tagName !== 'FORM') return false;
+    if (form.closest && form.closest('#sec-class')) return true;
+    return !!form.querySelector('#c_code') || (form.textContent || '').includes('บันทึกตารางเรียน');
+  }
+  function a87_readSnap() {
+    const v = (id) => {
+      const el = document.getElementById(id);
+      return el && typeof el.value === 'string' ? el.value.trim() : '';
+    };
+    const s = { code: v('c_code'), name: v('c_name'), day: v('c_day'), start: v('c_start'), end: v('c_end') };
+    s.valid = !!(s.code || s.name) && !!s.start && !!s.end && s.end > s.start;
+    return s;
+  }
+  function a87_matchesSnap(it) {
+    if (!a87_snap || !it || it.type !== 'class') return false;
+    const sameCode = a87_snap.code && String(it.code || '').trim() === a87_snap.code;
+    const sameName = a87_snap.name && String(it.name || '').trim() === a87_snap.name;
+    return !!(sameCode || sameName) &&
+      String(it.day === undefined || it.day === null ? '' : it.day) === String(a87_snap.day) &&
+      String(it.start || '') === String(a87_snap.start);
+  }
+  function a87_freshItems() {
+    const items = a87_items();
+    if (!items || !a87_baseKeys) return [];
+    return items.filter((it) => it && typeof it === 'object' && !a87_baseKeys.has(a87_keyOf(it)));
+  }
+  function a87_resolveLegit(fresh) {
+    if (a87_cancelled || (a87_snap && !a87_snap.valid)) return '';
+    if (a87_legitKey && fresh.some((it) => a87_keyOf(it) === a87_legitKey)) return a87_legitKey;
+    const pick = fresh.find(a87_matchesSnap) || fresh.find((it) => it.type === 'class');
+    return pick ? a87_keyOf(pick) : '';
+  }
+
+  /* ---------- Backup LocalStorage + IndexedDB ให้ตรงกับ items ล่าสุด (เขียนทับ ไม่ Merge) ---------- */
+  function a87_userId() {
+    const u = a87_user();
+    if (u) return String(u.id || u.uid || u.username || 'default_user').trim();
+    try {
+      return String(localStorage.getItem('currentUserId') || localStorage.getItem('lf_last_user_id') || 'default_user').trim();
+    } catch (e) { return 'default_user'; }
+  }
+  function a87_syncBackups() {
+    const items = a87_items();
+    if (!items || !items.length) return;
+    const uid = a87_userId();
+    if (!uid) return;
+    let clone = [];
+    try { clone = JSON.parse(JSON.stringify(items.filter((it) => it && typeof it === 'object'))); } catch (e) { return; }
+    if (!clone.length) return;
+    const stamp = Date.now();
+    try {
+      localStorage.setItem(a87_LS_PREFIX + uid, JSON.stringify({ items: clone, updatedAt: stamp }));
+      localStorage.setItem('lf_last_user_id', uid);
+    } catch (e) {}
+    try {
+      if (!('indexedDB' in window)) return;
+      const req = indexedDB.open(a87_DB_NAME, 1);
+      req.onupgradeneeded = function (ev) {
+        const db = ev.target.result;
+        if (!db.objectStoreNames.contains(a87_STORE_NAME)) db.createObjectStore(a87_STORE_NAME, { keyPath: 'userId' });
+      };
+      req.onsuccess = function () {
+        const db = req.result;
+        try {
+          const tx = db.transaction(a87_STORE_NAME, 'readwrite');
+          tx.objectStore(a87_STORE_NAME).put({ userId: uid, items: clone, updatedAt: stamp });
+          tx.oncomplete = function () { db.close(); };
+          tx.onerror = function () { db.close(); };
+          tx.onabort = function () { db.close(); };
+        } catch (e) { try { db.close(); } catch (e2) {} }
+      };
+      req.onerror = function () {};
+    } catch (e) {}
+  }
+
+  /* ---------- Toast เดียว ---------- */
+  (function a87_injectStyle() {
+    if (document.getElementById('a87Style')) return;
+    const st = document.createElement('style');
+    st.id = 'a87Style';
+    /* ซ่อน Toast "บันทึกตารางเรียนลงเครื่องและ Cloud" ของส่วนที่ 32 (กรณีไม่มี showIosInAppBanner) */
+    st.textContent = '#lfGuard32SavedToast{display:none !important;}';
+    (document.head || document.documentElement).appendChild(st);
+  })();
+
+  function a87_showToast(it) {
+    const en = a87_isEn();
+    const name = (it && (it.name || it.code)) || '';
+    const hrs = it && it.hours ? ' (' + it.hours + (en ? ' hrs' : ' ชม.') + ')' : '';
+    const msg = en ? '✅ Saved class "' + name + '"' + hrs : '✅ บันทึกวิชา "' + name + '" เรียบร้อยแล้ว' + hrs;
+    let t = document.getElementById('a87SavedToast');
+    if (!t) {
+      t = document.createElement('div');
+      t.id = 'a87SavedToast';
+      t.style.cssText = [
+        'position:fixed', 'bottom:max(20px, env(safe-area-inset-bottom, 20px))', 'left:50%',
+        'transform:translateX(-50%)', 'z-index:100002', 'background:rgba(6,78,59,0.96)',
+        'border:1.5px solid #34d399', 'color:#ecfdf5', 'padding:10px 16px', 'border-radius:12px',
+        'font-size:12.5px', 'font-weight:800', 'box-shadow:0 10px 28px rgba(0,0,0,0.65)',
+        'max-width:92vw', 'text-align:center', 'pointer-events:none'
+      ].join(';');
+      document.body.appendChild(t);
+    }
+    t.textContent = msg;
+    t.style.display = 'block';
+    clearTimeout(t._a87Timer);
+    t._a87Timer = setTimeout(function () { t.style.display = 'none'; }, 2600);
+  }
+
+  /* ---------- A) คัดกรองรายการที่โผล่เกินในช่วงล็อก ---------- */
+  function a87_onCommitted(it) {
+    a87_lastAddAt = Date.now();
+    a87_syncBackups();
+    if (!a87_toastShown) {
+      a87_toastShown = true;
+      a87_showToast(it);
+    }
+  }
+
+  function a87_sanitize() {
+    if (!a87_isSavingClass) return 0;
+    const items = a87_items();
+    if (!items) return 0;
+    const fresh = a87_freshItems();
+    if (!fresh.length) return 0;
+
+    const keep = a87_resolveLegit(fresh);
+    if (keep && !a87_legitKey) {
+      a87_legitKey = keep;
+      a87_onCommitted(fresh.find((it) => a87_keyOf(it) === keep));
+    }
+
+    const kept = [];
+    let keptLegit = false;
+    items.forEach((it) => {
+      if (!it || typeof it !== 'object') { kept.push(it); return; }
+      const k = a87_keyOf(it);
+      if (a87_baseKeys.has(k)) { kept.push(it); return; }
+      if (keep && k === keep && !keptLegit) { keptLegit = true; kept.push(it); }
+    });
+    const removed = items.length - kept.length;
+    if (removed > 0) items.splice(0, items.length, ...kept);
+    return removed;
+  }
+
+  function a87_commitCleanState() {
+    a87_syncBackups();
+    try { if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser(); } catch (e) {}
+    try { if (typeof window.renderAll === 'function') window.renderAll(); } catch (e) {}
+  }
+
+  function a87_runPass() {
+    if (!a87_isSavingClass) return;
+    if (a87_sanitize() > 0) a87_commitCleanState();
+  }
+
+  function a87_endLock() {
+    if (!a87_isSavingClass) return;
+    const removed = a87_sanitize();
+    if (removed > 0) a87_commitCleanState();
+    else if (a87_legitKey) a87_syncBackups();
+    a87_isSavingClass = false;
+    a87_lockTimers.forEach(clearTimeout);
+    a87_lockTimers = [];
+    a87_baseKeys = null;
+    a87_snap = null;
+    a87_legitKey = '';
+    a87_cancelled = false;
+  }
+
+  function a87_beginLock(form, items) {
+    a87_isSavingClass = true;
+    a87_baseKeys = new Set(items.filter((it) => it && typeof it === 'object').map(a87_keyOf));
+    a87_snap = a87_readSnap();
+    a87_legitKey = '';
+    a87_cancelled = false;
+    a87_toastShown = false;
+    a87_alertSeen = 0;
+    a87_lockTimers.forEach(clearTimeout);
+    a87_lockTimers = [100, 220, 420, 700].map((ms) => setTimeout(a87_runPass, ms));
+    a87_lockTimers.push(setTimeout(a87_endLock, a87_LOCK_MS));
+  }
+
+  /* capture: ก่อน addItem / ส่วน 11 / 12 (ส่วน 32 ที่ดัก capture ไว้ก่อนหน้ายังทำงานตามเดิม) */
+  document.addEventListener('submit', function (e) {
+    if (!a87_isClassForm(e.target)) return;
+    if (a87_isSavingClass) {          // กดซ้ำระหว่างล็อก 800ms
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    const items = a87_items();
+    if (!items) return;
+    a87_beginLock(e.target, items);
+  }, true);
+
+  /* bubble: หลัง addItem เดิม push เสร็จ (ก่อน setTimeout ของส่วน 11/12/32) ล็อกตัวจริงไว้ทันที */
+  document.addEventListener('submit', function (e) {
+    if (!a87_isSavingClass || !a87_isClassForm(e.target)) return;
+    a87_sanitize();
+  }, false);
+
+  /* ---------- confirm: จำว่าผู้ใช้กดยกเลิกตอนเตือนเวลาชน ---------- */
+  const a87_origConfirm = window.confirm;
+  window.confirm = function () {
+    const r = a87_origConfirm.apply(window, arguments);
+    if (a87_isSavingClass && r === false) a87_cancelled = true;
+    return r;
+  };
+
+  /* ---------- C) alert ซ้ำ: ช่วงล็อก ถ้าบันทึกสำเร็จ/ยกเลิกแล้ว ไม่เด้ง alert; ถ้าแค่ error ให้เด้งครั้งเดียว ---------- */
+  const a87_origAlert = window.alert;
+  window.alert = function () {
+    if (a87_isSavingClass) {
+      a87_alertSeen++;
+      const committed = a87_cancelled || !!a87_legitKey || a87_freshItems().length > 0;
+      if (committed || a87_alertSeen > 1) return;
+    }
+    return a87_origAlert.apply(window, arguments);
+  };
+
+  /* Toast ของส่วนที่ 32 ("บันทึกตารางเรียนลงเครื่องและ Cloud สำเร็จ") ถูกแทนด้วย Toast ของส่วนนี้ */
+  const a87_prevBanner = window.showIosInAppBanner;
+  if (typeof a87_prevBanner === 'function') {
+    window.showIosInAppBanner = function (title, body) {
+      if (a87_S32_BANNER_RE.test(String(title || '') + ' ' + String(body || ''))) return;
+      return a87_prevBanner.apply(this, arguments);
+    };
+  }
+
+  /* ---------- save / render: คัดกรองก่อนบันทึกและก่อนวาดหน้าจอ ---------- */
+  const a87_prevSave = window.saveCurrentUser;
+  if (typeof a87_prevSave === 'function') {
+    window.saveCurrentUser = function () {
+      if (a87_isSavingClass) a87_sanitize();
+      return a87_prevSave.apply(this, arguments);
+    };
+  }
+
+  const a87_prevRender = window.renderAll;
+  if (typeof a87_prevRender === 'function') {
+    window.renderAll = function () {
+      if (a87_isSavingClass) a87_sanitize();
+      return a87_prevRender.apply(this, arguments);
+    };
+  }
+
+  /* ---------- B) 3 วินาทีหลังเพิ่มวิชา: ห้าม Merge Backup / Cloud ทับ ---------- */
+  function a87_recent() {
+    return a87_syncGuard > 0 || (Date.now() - a87_lastAddAt) < a87_RECENT_ADD_MS;
+  }
+
+  const a87_prevPersist = window.lfGuard32PersistAndProtectItems;
+  if (typeof a87_prevPersist === 'function') {
+    window.lfGuard32PersistAndProtectItems = async function (options) {
+      if (a87_recent()) {
+        a87_sanitize();
+        a87_syncBackups();
+        const safeOpts = Object.assign({}, options || {}, { mergeWithBackup: false, syncCloud: false });
+        return a87_prevPersist.call(this, safeOpts);
+      }
+      return a87_prevPersist.apply(this, arguments);
+    };
+  }
+
+  const a87_prevSync = window.syncCloudSocialState;
+  if (typeof a87_prevSync === 'function') {
+    window.syncCloudSocialState = async function () {
+      const guard = (Date.now() - a87_lastAddAt) < a87_RECENT_ADD_MS;
+      if (guard) a87_syncGuard++;
+      try {
+        return await a87_prevSync.apply(this, arguments);
+      } finally {
+        if (guard) {
+          a87_syncGuard--;
+          a87_sanitize();
+        }
+      }
+    };
+  }
+})();
