@@ -20155,3 +20155,529 @@
   a88_ensureMenu();
   setTimeout(function () { try { a88_afterBoot(); } catch (e) {} }, 600);
 })();
+
+/* =====================================================================
+   89. ธีม "Sakura Pastel / Kawaii Pink" (a89_)
+   - เพิ่มตัวเลือก <option value="sakura-pink"> ใน #cozy_mode_select (ส่วนที่ 65)
+     หากไม่มีกล่องเลือกธีม จะสร้างกล่องสำรอง #a89_theme_box ให้เอง
+   - ใช้ html[data-cozy-mode="sakura-pink"] (ส่วนที่ 65 ตั้งค่า attribute + บันทึก
+     localStorage 'lifeflow_cozy_theme_mode_v1' + currentUser.settings.cozyMode ให้แล้ว)
+   - การตกแต่ง Kawaii ทั้งหมดเป็น CSS + SVG Data URI ในตัว ซ่อนเองเมื่อสลับธีมอื่น
+   - คงสีแดงวิกฤต (html.cozy_critical_override) เมื่อแต้ม <= 0 หรือ HP = 0
+   ตัวแปร/ฟังก์ชัน/คลาส CSS/ID ขึ้นต้นด้วย a89_ — ส่วนที่ 1-88 ไม่ถูกแก้ไข (Append-Only)
+   ===================================================================== */
+(function initAddon89() {
+  'use strict';
+  if (window.a89_initialized) return;
+  window.a89_initialized = true;
+
+  const a89_MODE = 'sakura-pink';
+  const a89_MODE_KEY = 'lifeflow_cozy_theme_mode_v1';
+  const a89_STYLE_ID = 'a89_sakura_styles';
+  const a89_BOX_ID = 'a89_theme_box';
+  const a89_SELECT_ID = 'a89_mode_select';
+  const a89_META_PINK = '#FDE8F0';
+  const a89_LOOP_MS = 2000;
+  const a89_BACKUP_AFTER_MISSES = 3;
+
+  let a89_loopActive = false;
+  let a89_loopTimer = null;
+  let a89_selectMisses = 0;
+  let a89_origMeta = null;
+  let a89_metaObserved = false;
+
+  /* ---------------------------------------------------------------
+     Helpers: ภาษา / ผู้ใช้ / โหมด
+     --------------------------------------------------------------- */
+  function a89_isEn() {
+    if (window._forceAddonLang === 'en') return true;
+    if (window._forceAddonLang === 'th') return false;
+    try {
+      if (typeof currentUser !== 'undefined' && currentUser && currentUser.settings && currentUser.settings.lang) {
+        return String(currentUser.settings.lang).toLowerCase() === 'en';
+      }
+    } catch (e) {}
+    return false;
+  }
+  function a89_tx(th, en) { return a89_isEn() ? en : th; }
+  function a89_user() {
+    try { if (typeof currentUser !== 'undefined' && currentUser) return currentUser; } catch (e) {}
+    return window.currentUser || null;
+  }
+  function a89_storedMode() {
+    const u = a89_user();
+    let ls = '';
+    try { ls = localStorage.getItem(a89_MODE_KEY) || ''; } catch (e) {}
+    return (u && u.settings && u.settings.cozyMode) || ls || 'cozy-light';
+  }
+  function a89_isActive() {
+    return document.documentElement.getAttribute('data-cozy-mode') === a89_MODE;
+  }
+  function a89_isCritical() {
+    const u = a89_user();
+    if (!u) return false;
+    return Number(u.points == null ? 0 : u.points) <= 0 || Number(u.hp == null ? 100 : u.hp) <= 0 || Boolean(u.isDead);
+  }
+  function a89_esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  /* ---------------------------------------------------------------
+     SVG Data URI (ไม่พึ่งลิงก์ภายนอก)
+     --------------------------------------------------------------- */
+  function a89_uri(svg) {
+    return 'url("data:image/svg+xml;utf8,' + encodeURIComponent(svg) + '")';
+  }
+  function a89_flower(x, y, s, op) {
+    let p = '';
+    for (let k = 0; k < 5; k++) p += '<ellipse cx="0" cy="-8" rx="5" ry="8" transform="rotate(' + (k * 72) + ')"/>';
+    return '<g transform="translate(' + x + ' ' + y + ') scale(' + s + ')" opacity="' + op + '"><g fill="#F9A8D4">' + p + '</g><circle r="3" fill="#F472B6"/></g>';
+  }
+  function a89_cloud(x, y, s, op) {
+    return '<g transform="translate(' + x + ' ' + y + ') scale(' + s + ')" fill="#fff" opacity="' + op + '">' +
+      '<ellipse cx="0" cy="0" rx="26" ry="9"/><ellipse cx="-14" cy="-6" rx="14" ry="9"/><ellipse cx="12" cy="-5" rx="16" ry="10"/></g>';
+  }
+  function a89_heart(x, y, s, op, col) {
+    return '<path transform="translate(' + x + ' ' + y + ') scale(' + s + ')" opacity="' + op + '" fill="' + col + '" d="M0 5 C-9 -2 -7 -9 0 -4 C7 -9 9 -2 0 5Z"/>';
+  }
+  function a89_sparkle(x, y, s, op) {
+    return '<path transform="translate(' + x + ' ' + y + ') scale(' + s + ')" opacity="' + op + '" fill="#fff" d="M0 -5 L1.5 -1.5 L5 0 L1.5 1.5 L0 5 L-1.5 1.5 L-5 0 L-1.5 -1.5Z"/>';
+  }
+
+  function a89_petalTile() {
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="260" height="260" viewBox="0 0 260 260">' +
+      a89_flower(38, 46, 1.0, 0.45) + a89_flower(170, 28, 0.7, 0.4) + a89_flower(214, 128, 1.1, 0.4) +
+      a89_flower(90, 150, 0.6, 0.38) + a89_flower(30, 210, 0.8, 0.4) + a89_flower(150, 226, 0.9, 0.38) +
+      a89_cloud(120, 90, 1.0, 0.55) + a89_cloud(206, 206, 0.8, 0.5) + a89_cloud(48, 128, 0.7, 0.45) +
+      '</svg>';
+  }
+  function a89_bannerTile() {
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="180" height="90" viewBox="0 0 180 90">' +
+      a89_flower(22, 24, 0.9, 0.5) + a89_flower(96, 62, 0.7, 0.45) + a89_flower(160, 22, 1.0, 0.5) +
+      a89_flower(60, 8, 0.5, 0.4) + a89_sparkle(130, 70, 1, 0.9) + a89_sparkle(42, 64, 0.8, 0.9) +
+      '</svg>';
+  }
+  function a89_stageTile() {
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="108" height="112" viewBox="0 0 108 112">' +
+      a89_heart(18, 24, 1.0, 0.7, '#F9A8D4') + a89_heart(90, 34, 0.7, 0.65, '#F472B6') + a89_heart(94, 94, 0.9, 0.6, '#F9A8D4') +
+      a89_flower(14, 62, 0.55, 0.6) + a89_flower(80, 10, 0.45, 0.55) +
+      a89_sparkle(26, 92, 1.1, 0.95) + a89_sparkle(72, 18, 1.0, 0.95) + a89_sparkle(100, 62, 0.8, 0.9) +
+      '</svg>';
+  }
+  function a89_mascot() {
+    const stroke = 'stroke="#F3B6CF" stroke-width="2" stroke-linejoin="round"';
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="72" viewBox="0 0 96 72">' +
+      '<polygon points="18,26 20,4 42,17" fill="#fff" ' + stroke + '/>' +
+      '<polygon points="78,26 76,4 54,17" fill="#fff" ' + stroke + '/>' +
+      '<polygon points="23,21 24,11 34,17" fill="#F9A8D4"/>' +
+      '<polygon points="73,21 72,11 62,17" fill="#F9A8D4"/>' +
+      '<ellipse cx="48" cy="40" rx="32" ry="25" fill="#fff" ' + stroke + '/>' +
+      '<ellipse cx="35" cy="40" rx="3.3" ry="4.4" fill="#4A2538"/>' +
+      '<ellipse cx="61" cy="40" rx="3.3" ry="4.4" fill="#4A2538"/>' +
+      '<circle cx="36" cy="38.2" r="1.2" fill="#fff"/><circle cx="62" cy="38.2" r="1.2" fill="#fff"/>' +
+      '<ellipse cx="25" cy="49" rx="6" ry="3.6" fill="#F9A8D4" opacity="0.75"/>' +
+      '<ellipse cx="71" cy="49" rx="6" ry="3.6" fill="#F9A8D4" opacity="0.75"/>' +
+      '<polygon points="46,45 50,45 48,48" fill="#F472B6"/>' +
+      '<path d="M42.5 51 Q45.2 54.5 48 51 Q50.8 54.5 53.5 51" fill="none" stroke="#4A2538" stroke-width="1.6" stroke-linecap="round"/>' +
+      '<g stroke="#E9B5CB" stroke-width="1.3" stroke-linecap="round"><line x1="14" y1="42" x2="4" y2="40"/><line x1="14" y1="47" x2="4" y2="49"/><line x1="82" y1="42" x2="92" y2="40"/><line x1="82" y1="47" x2="92" y2="49"/></g>' +
+      a89_flower(72, 12, 0.6, 1) +
+      '<ellipse cx="31" cy="66" rx="9" ry="5.5" fill="#fff" ' + stroke + '/>' +
+      '<ellipse cx="65" cy="66" rx="9" ry="5.5" fill="#fff" ' + stroke + '/>' +
+      '<g stroke="#F3B6CF" stroke-width="1.2" stroke-linecap="round"><line x1="29" y1="64" x2="29" y2="68"/><line x1="33" y1="64" x2="33" y2="68"/><line x1="63" y1="64" x2="63" y2="68"/><line x1="67" y1="64" x2="67" y2="68"/></g>' +
+      '</svg>';
+  }
+
+  /* ---------------------------------------------------------------
+     CSS
+     --------------------------------------------------------------- */
+  const S = 'html[data-cozy-mode="' + a89_MODE + '"]';
+  function a89_rule(selectors, body) {
+    return selectors.split(',').map(function (s) { return S + ' ' + s.trim(); }).join(',\n') + ' {\n' + body + '\n}';
+  }
+
+  function a89_buildCss() {
+    const petals = a89_uri(a89_petalTile());
+    const banner = a89_uri(a89_bannerTile());
+    const stage = a89_uri(a89_stageTile());
+    const mascot = a89_uri(a89_mascot());
+    const grad = 'linear-gradient(135deg, #F472B6, #EC4899)';
+
+    const css = [];
+
+    /* --- ตัวแปรสี --- */
+    css.push(S + ' {\n' +
+      '  --bg: #FFF5F8; --surface: #FFF5F8; --card: rgba(255,255,255,0.92); --card-2: #FFF0F6;\n' +
+      '  --accent: #EC4899; --accent-hover: #DB2777; --accent-soft: rgba(244,114,182,0.18);\n' +
+      '  --ok: #34B38A; --danger: #E11D48; --warn: #F59E0B; --pink: #F472B6; --mint: #6EC9A8;\n' +
+      '  --text: #4A2538; --muted: #9D6B84; --border: #F8C8DC;\n' +
+      '  --cozy-shadow: 0 6px 20px rgba(236,72,153,0.08); --cozy-shadow-lg: 0 10px 28px rgba(236,72,153,0.14);\n' +
+      '  --a89-row-bd: #FBCFE8; --a89-pop: #FFFFFF; --a89-input: #FFFFFF; --a89-track: #FCE7F3;\n' +
+      '  color-scheme: light;\n}');
+
+    css.push(a89_rule('body',
+      '  background-color: #FFF5F8 !important;\n' +
+      '  background-image: ' + petals + ', linear-gradient(180deg, #FDE8F0 0%, #FFF5F8 45%, #FCE7F0 100%) !important;\n' +
+      '  background-size: 260px 260px, 100% 100% !important;\n' +
+      '  background-repeat: repeat, no-repeat !important;\n' +
+      '  color: var(--text) !important;'));
+
+    /* --- Topbar --- */
+    css.push(a89_rule('.topbar',
+      '  background: rgba(253,232,240,0.88) !important;\n' +
+      '  -webkit-backdrop-filter: blur(10px) !important; backdrop-filter: blur(10px) !important;\n' +
+      '  border-bottom: 1px solid #F8C8DC !important;\n' +
+      '  padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px 14px !important;\n' +
+      '  box-shadow: 0 4px 14px rgba(236,72,153,0.10) !important;'));
+    css.push(a89_rule('.topbar .btn',
+      '  background: #FFFFFF !important; border: 1px solid #F8C8DC !important; color: #BE185D !important;\n' +
+      '  border-radius: 12px !important; min-height: 40px !important;'));
+    css.push(a89_rule('.topbar .btn-primary, .topbar .addon64_cat_icon_btn',
+      '  background: #EC4899 !important; border-color: #EC4899 !important; color: #FFFFFF !important;'));
+    css.push(a89_rule('.topbar .addon64_user_icon_btn',
+      '  background: #FFFFFF !important; border: 1px solid #F8C8DC !important; color: #DB2777 !important;'));
+    css.push(a89_rule('.topbar .badge',
+      '  background: ' + grad + ' !important; color: #FFFFFF !important; border: none !important; font-weight: 700 !important;'));
+
+    /* --- เมนู Dropdown / Modal --- */
+    css.push(a89_rule('.dropdown-menu',
+      '  background: var(--a89-pop) !important; border: 1px solid #F8C8DC !important; border-radius: 14px !important;\n' +
+      '  box-shadow: 0 12px 30px rgba(236,72,153,0.18) !important;'));
+    css.push(a89_rule('.dropdown-item',
+      '  color: var(--text) !important; border-radius: 10px !important;'));
+    css.push(a89_rule('.dropdown-item:hover, .dropdown-item.active',
+      '  background: #FFE4EF !important; color: #BE185D !important;'));
+    css.push(a89_rule('.modal-backdrop',
+      '  background: rgba(74,37,56,0.45) !important;'));
+    css.push(a89_rule('.modal-box',
+      '  background: var(--a89-pop) !important; border: 1px solid #F8C8DC !important; border-radius: 18px !important;\n' +
+      '  box-shadow: 0 18px 40px rgba(236,72,153,0.18) !important; color: var(--text) !important;'));
+
+    /* --- การ์ด / แถว --- */
+    css.push(a89_rule('.card, .addon44-card',
+      '  background: var(--card) !important; border: 1px solid #F8C8DC !important; border-radius: 18px !important;\n' +
+      '  box-shadow: 0 6px 20px rgba(236,72,153,0.08) !important; color: var(--text) !important;'));
+    css.push(a89_rule('.item-row',
+      '  background: var(--card-2) !important; border: 1px solid var(--a89-row-bd) !important; border-radius: 14px !important;'));
+
+    /* --- ปุ่ม & Badge --- */
+    css.push(a89_rule('.btn',
+      '  background: #FFF5F8 !important; border: 1px solid #F472B6 !important; color: #BE185D !important; border-radius: 12px !important;'));
+    css.push(a89_rule('.btn-primary, .addon44-btn-primary, .a88_btn_primary',
+      '  background: ' + grad + ' !important; border-color: #EC4899 !important; color: #FFFFFF !important;'));
+    css.push(a89_rule('.btn-ok, .a88_btn_ok',
+      '  background: rgba(52,179,138,0.14) !important; border-color: #34B38A !important; color: #047857 !important;'));
+    css.push(a89_rule('.btn-danger, .a88_btn_danger',
+      '  background: rgba(225,29,72,0.10) !important; border-color: #E11D48 !important; color: #BE123C !important;'));
+    css.push(a89_rule('.a88_close',
+      '  background: #FFF5F8 !important; border-color: #F472B6 !important; color: #BE185D !important;'));
+    css.push(a89_rule('.badge',
+      '  background: rgba(244,114,182,0.16) !important; color: #BE185D !important; border-color: #F472B6 !important;'));
+    css.push(a89_rule('.badge-ok, .a88_badge.a88_ok',
+      '  background: rgba(52,179,138,0.14) !important; color: #047857 !important; border-color: #34B38A !important;'));
+    css.push(a89_rule('.badge-warn, .a88_badge.a88_danger',
+      '  background: rgba(225,29,72,0.10) !important; color: #BE123C !important; border-color: #E11D48 !important;'));
+    css.push(a89_rule('.a88_badge.a88_warn',
+      '  background: rgba(245,158,11,0.14) !important; color: #B45309 !important; border-color: #F59E0B !important;'));
+
+    /* --- HP / Progress --- */
+    css.push(a89_rule('.hp-bar',
+      '  background: var(--a89-track) !important;'));
+    css.push(a89_rule('#profHpFill, .hp-fill, #weeklyPctBar',
+      '  background: linear-gradient(90deg, #F472B6, #EC4899) !important;'));
+    css.push(a89_rule('#profHpFill.low, .hp-fill.low',
+      '  background: linear-gradient(90deg, #FB7185, #E11D48) !important;'));
+
+    /* --- ช่องกรอก (16px กัน iOS Safari ซูมเอง) --- */
+    css.push(a89_rule('input, select, textarea, .addon44-input',
+      '  background: var(--a89-input) !important; color: var(--text) !important; border: 1px solid #F8C8DC !important;\n' +
+      '  border-radius: 12px !important; font-size: 16px !important;'));
+    css.push(a89_rule('input:focus, select:focus, textarea:focus, .addon44-input:focus',
+      '  border-color: #EC4899 !important; box-shadow: 0 0 0 3px rgba(236,72,153,0.18) !important;'));
+
+    /* --- แถบล่าง / แชท --- */
+    css.push(a89_rule('#addon51IgBottomBar',
+      '  background: rgba(255,255,255,0.94) !important; border-top: 1px solid #F8C8DC !important;\n' +
+      '  padding-bottom: env(safe-area-inset-bottom, 0px) !important;'));
+    css.push(a89_rule('.chat-fab',
+      '  background: ' + grad + ' !important; color: #FFFFFF !important; box-shadow: 0 8px 20px rgba(236,72,153,0.30) !important;'));
+    css.push(a89_rule('.chat-window',
+      '  background: var(--a89-pop) !important; border: 1px solid #F8C8DC !important; border-radius: 18px !important; color: var(--text) !important;'));
+    css.push(a89_rule('.msg-user',
+      '  background: ' + grad + ' !important; color: #FFFFFF !important;'));
+    css.push(a89_rule('.msg-ai',
+      '  background: #FFF0F6 !important; color: var(--text) !important; border: 1px solid #FBCFE8 !important;'));
+
+    /* --- การ์ดต้อนรับ + มาสคอตแมวขาว (#cozy_welcome_header) --- */
+    css.push(a89_rule('#cozy_welcome_header, .cozy_welcome_card',
+      '  position: relative !important; min-height: 78px !important; padding-right: 100px !important;\n' +
+      '  background-color: #FFE4EF !important;\n' +
+      '  background-image: ' + banner + ', linear-gradient(135deg, #FFD6E7 0%, #FFE9F2 55%, #FBCFE8 100%) !important;\n' +
+      '  background-size: 180px 90px, 100% 100% !important; background-repeat: repeat, no-repeat !important;\n' +
+      '  border: 1px solid #F8C8DC !important; border-radius: 20px !important;\n' +
+      '  box-shadow: 0 8px 22px rgba(236,72,153,0.16) !important; color: var(--text) !important;'));
+    css.push(a89_rule('#cozy_welcome_header > div > div:nth-child(1)', '  color: #DB2777 !important;'));
+    css.push(a89_rule('#cozy_welcome_header > div > div:nth-child(2)', '  color: #4A2538 !important;'));
+    css.push(a89_rule('#cozy_welcome_header > div > div:nth-child(3)', '  color: #9D6B84 !important;'));
+    css.push(a89_rule('#cozy_welcome_header .cozy_cat_avatar', '  display: none !important;'));
+    css.push(a89_rule('#cozy_welcome_header::after',
+      '  content: ""; position: absolute; top: 8px; right: 10px; width: 78px; height: 58px; pointer-events: none;\n' +
+      '  background: ' + mascot + ' center / contain no-repeat;'));
+    css.push(a89_rule('.cozy_motivation_card',
+      '  background: #FFF0F6 !important; border: 1px solid #FBCFE8 !important; border-radius: 18px !important;'));
+    css.push(a89_rule('.cozy_motivation_card .cozy_cat_avatar',
+      '  border-color: #F472B6 !important; background: #FFE4EF !important;'));
+
+    /* --- ตัวละครคู่ใจ (ไม่แตะตำแหน่ง/ขนาดรูปตัวละคร) --- */
+    css.push(a89_rule('#addonRpgCompanionBox',
+      '  background: var(--card) !important; border: 1px solid #F8C8DC !important; border-radius: 18px !important;\n' +
+      '  box-shadow: 0 6px 20px rgba(236,72,153,0.08) !important; color: var(--text) !important;'));
+    css.push(a89_rule('#addonRpgCompanionBox .rpg-window-frame',
+      '  background: var(--card-2) !important; border: 1px solid var(--a89-row-bd) !important; border-radius: 14px !important;'));
+    css.push(a89_rule('#addonRpgCompanionBox .rpg-sprite-stage:not(.is-critical)',
+      '  background-color: #FBCFE8 !important;\n' +
+      '  background-image: ' + stage + ', radial-gradient(circle, #FFF0F6 0%, #FBCFE8 100%) !important;\n' +
+      '  background-size: 100% 100%, 100% 100% !important; background-repeat: no-repeat, no-repeat !important;\n' +
+      '  border: 1.5px solid #F8C8DC !important; border-radius: 50% !important; overflow: visible !important;\n' +
+      '  box-shadow: 0 4px 14px rgba(236,72,153,0.18) !important;'));
+
+    /* --- สีแดงวิกฤต (แต้ม <= 0 หรือ HP = 0) คงไว้ตามเดิม --- */
+    css.push('html.cozy_critical_override' + S.slice(4) + ' {\n' +
+      '  --text: #FEE2E2; --muted: #FCA5A5; --card: #3B0F19; --card-2: #4A1420; --border: #7F1D1D;\n' +
+      '  --a89-row-bd: #7F1D1D; --a89-pop: #3B0F19; --a89-input: #4A1420; --a89-track: #4A1420;\n' +
+      '  color-scheme: dark;\n}');
+    css.push('html.cozy_critical_override' + S.slice(4) + ' body {\n' +
+      '  background: #2B0B12 !important; color: #FEE2E2 !important;\n}');
+    css.push('html.cozy_critical_override' + S.slice(4) + ' .card,\n' +
+      'html.cozy_critical_override' + S.slice(4) + ' #addonRpgCompanionBox {\n' +
+      '  background: #3B0F19 !important; border-color: #EF4444 !important; color: #FEE2E2 !important;\n}');
+    css.push('html.cozy_critical_override' + S.slice(4) + ' .topbar {\n' +
+      '  background: rgba(43,11,18,0.92) !important; border-bottom-color: #EF4444 !important;\n}');
+
+    return css.join('\n\n');
+  }
+
+  function a89_injectStyles() {
+    if (document.getElementById(a89_STYLE_ID)) return;
+    const st = document.createElement('style');
+    st.id = a89_STYLE_ID;
+    st.textContent = a89_buildCss();
+    document.head.appendChild(st);
+  }
+
+  /* ---------------------------------------------------------------
+     สถานะธีม + theme-color (แถบสถานะมือถือ)
+     --------------------------------------------------------------- */
+  function a89_syncMode() {
+    /* ส่วนที่ 65 ตั้ง attribute ให้อยู่แล้ว — ตรงนี้กันกรณีค่าที่บันทึกเป็น sakura-pink แต่ attribute ยังไม่ถูกตั้ง */
+    if (a89_storedMode() === a89_MODE && !a89_isActive() && document.documentElement.getAttribute('data-cozy-mode') !== null) {
+      document.documentElement.setAttribute('data-cozy-mode', a89_MODE);
+    }
+    document.documentElement.classList.toggle('cozy_critical_override', a89_isActive() ? a89_isCritical() : document.documentElement.classList.contains('cozy_critical_override'));
+  }
+
+  function a89_syncMeta() {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (!meta) return;
+    if (a89_isActive()) {
+      if (a89_origMeta === null) a89_origMeta = meta.getAttribute('content') || '';
+      if (meta.getAttribute('content') !== a89_META_PINK) meta.setAttribute('content', a89_META_PINK);
+    } else if (a89_origMeta !== null) {
+      if (meta.getAttribute('content') === a89_META_PINK) meta.setAttribute('content', a89_origMeta || '#17233B');
+      a89_origMeta = null;
+    }
+    if (!a89_metaObserved && typeof MutationObserver === 'function') {
+      a89_metaObserved = true;
+      /* เฝ้าเฉพาะ <meta theme-color> (ไม่ใช่ document.body) เพื่อกันส่วนที่ 65 รีเซ็ตสีกลับเป็นกรมท่า */
+      new MutationObserver(function () { a89_syncMeta(); }).observe(meta, { attributes: true, attributeFilter: ['content'] });
+    }
+  }
+
+  /* ---------------------------------------------------------------
+     ตัวเลือกธีมในหน้าตั้งค่า
+     --------------------------------------------------------------- */
+  function a89_optionLabel() {
+    return a89_tx('Sakura Pastel (ธีมชมพูพาสเทลสุดละมุน)', 'Sakura Pastel (Soft Kawaii Pink)');
+  }
+
+  function a89_removeBackupBox() {
+    const b = document.getElementById(a89_BOX_ID);
+    if (b) b.remove();
+  }
+
+  function a89_saveMode(mode) {
+    try { localStorage.setItem(a89_MODE_KEY, mode); } catch (e) {}
+    const u = a89_user();
+    if (u) {
+      if (!u.settings) u.settings = {};
+      u.settings.cozyMode = mode;
+      try { if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser(); } catch (e) {}
+    }
+  }
+
+  function a89_applyModeDirect(mode) {
+    const root = document.documentElement;
+    if (mode === 'legacy') {
+      root.removeAttribute('data-cozy-mode');
+      root.classList.remove('cozy_critical_override');
+    } else {
+      root.setAttribute('data-cozy-mode', mode);
+      root.classList.toggle('cozy_critical_override', a89_isCritical());
+    }
+    a89_syncMeta();
+  }
+
+  function a89_ensureCozyOption(sel) {
+    let opt = sel.querySelector('option[value="' + a89_MODE + '"]');
+    if (!opt) {
+      opt = document.createElement('option');
+      opt.value = a89_MODE;
+      sel.appendChild(opt);
+    }
+    const label = a89_optionLabel();
+    if (opt.textContent !== label) opt.textContent = label;
+    if (a89_storedMode() === a89_MODE && sel.value !== a89_MODE) sel.value = a89_MODE;
+  }
+
+  function a89_buildBackupBox(card) {
+    const mode = a89_storedMode();
+    const box = document.createElement('div');
+    box.id = a89_BOX_ID;
+    box.style.cssText = 'margin-bottom:14px;padding:12px 14px;border-radius:14px;border:1px solid var(--border);background:var(--card-2);';
+    const opts = [
+      [a89_MODE, a89_optionLabel()],
+      ['cozy-light', a89_tx('Cozy Focus Light (โทนครีมอบอุ่น)', 'Cozy Focus Light (Warm Cream)')],
+      ['cozy-dark', a89_tx('Cozy Focus Dark (โหมดมืดถนอมสายตา)', 'Cozy Focus Dark (Midnight Navy)')],
+      ['legacy', a89_tx('ธีมดั้งเดิม (Classic RPG)', 'Classic RPG Theme (Original)')]
+    ];
+    box.innerHTML =
+      '<label for="' + a89_SELECT_ID + '" style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:6px;display:block;">' +
+      a89_tx('โหมดหน้าตาแอป (ธีม)', 'Appearance Mode (Theme)') + '</label>' +
+      '<select id="' + a89_SELECT_ID + '">' +
+      opts.map(function (o) {
+        return '<option value="' + o[0] + '"' + (mode === o[0] ? ' selected' : '') + '>' + a89_esc(o[1]) + '</option>';
+      }).join('') + '</select>';
+    const grid = card.querySelector('.grid-2');
+    if (grid) card.insertBefore(box, grid); else card.appendChild(box);
+    const sel = box.querySelector('select');
+    sel.addEventListener('change', function (e) {
+      const next = e.target.value;
+      a89_saveMode(next);
+      a89_applyModeDirect(next);
+    });
+  }
+
+  function a89_ensureThemeSelector() {
+    const cozySel = document.getElementById('cozy_mode_select');
+    if (cozySel) {
+      a89_selectMisses = 0;
+      a89_removeBackupBox();
+      a89_ensureCozyOption(cozySel);
+      return;
+    }
+    const card = document.querySelector('#sec-settings .card');
+    if (!card) return;
+    const existing = document.getElementById(a89_BOX_ID);
+    if (existing) {
+      const sel = document.getElementById(a89_SELECT_ID);
+      const wantLabel = a89_optionLabel();
+      const o = sel && sel.querySelector('option[value="' + a89_MODE + '"]');
+      if (o && o.textContent !== wantLabel) { existing.remove(); a89_buildBackupBox(card); }
+      else if (sel && sel.value !== a89_storedMode() && a89_storedMode() !== 'cozy-light') sel.value = a89_storedMode();
+      return;
+    }
+    /* รอให้ส่วนที่ 65 ฉีดกล่องเลือกธีมก่อน หากยังไม่มีหลายรอบจึงสร้างกล่องสำรอง */
+    a89_selectMisses++;
+    if (a89_selectMisses >= a89_BACKUP_AFTER_MISSES) a89_buildBackupBox(card);
+  }
+
+  function a89_refresh() {
+    try {
+      a89_injectStyles();
+      a89_syncMode();
+      a89_ensureThemeSelector();
+      a89_syncMeta();
+    } catch (e) {}
+  }
+  window.a89_refresh = a89_refresh;
+
+  /* ---------------------------------------------------------------
+     ลูปเบา ๆ: setTimeout แบบ recursive + Guard Flag + visibilitychange
+     --------------------------------------------------------------- */
+  function a89_loop() {
+    a89_loopTimer = null;
+    if (document.hidden) { a89_loopActive = false; return; }
+    a89_refresh();
+    a89_loopTimer = setTimeout(a89_loop, a89_LOOP_MS);
+  }
+  function a89_startLoop() {
+    if (a89_loopTimer) clearTimeout(a89_loopTimer);
+    a89_loopActive = true;
+    a89_loopTimer = setTimeout(a89_loop, a89_LOOP_MS);
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) return;
+    a89_refresh();
+    a89_startLoop();
+  });
+
+  /* เมื่อผู้ใช้เปลี่ยนตัวเลือกธีม: ให้ส่วนที่ 65 ทำงานก่อน แล้วค่อยซิงก์ theme-color */
+  document.addEventListener('change', function (e) {
+    const id = e && e.target && e.target.id;
+    if (id === 'cozy_mode_select' || id === a89_SELECT_ID) setTimeout(a89_refresh, 40);
+    if (id === 'set_lang') setTimeout(a89_refresh, 120);
+  });
+
+  /* ---------------------------------------------------------------
+     Non-destructive Function Wrapping
+     --------------------------------------------------------------- */
+  const a89_prevBoot = window.bootApp;
+  if (typeof a89_prevBoot === 'function') {
+    window.bootApp = function () {
+      const r = a89_prevBoot.apply(this, arguments);
+      a89_refresh();
+      a89_startLoop();
+      return r;
+    };
+  }
+  const a89_prevRenderAll = window.renderAll;
+  if (typeof a89_prevRenderAll === 'function') {
+    window.renderAll = function () {
+      const r = a89_prevRenderAll.apply(this, arguments);
+      a89_refresh();
+      return r;
+    };
+  }
+  const a89_prevRenderDash = window.renderDashboard;
+  if (typeof a89_prevRenderDash === 'function') {
+    window.renderDashboard = function () {
+      const r = a89_prevRenderDash.apply(this, arguments);
+      a89_syncMeta();
+      return r;
+    };
+  }
+  const a89_prevSave = window.saveCurrentUser;
+  if (typeof a89_prevSave === 'function') {
+    window.saveCurrentUser = function () {
+      const r = a89_prevSave.apply(this, arguments);
+      /* แต้ม/HP เปลี่ยนมักตามด้วยการบันทึก — คงสถานะสีแดงวิกฤตให้ตรงกับธีมซากุระ */
+      try { if (a89_isActive()) document.documentElement.classList.toggle('cozy_critical_override', a89_isCritical()); } catch (e) {}
+      return r;
+    };
+  }
+  const a89_prevToggleLang = window.toggleAddonForceLang;
+  if (typeof a89_prevToggleLang === 'function') {
+    window.toggleAddonForceLang = function () {
+      const r = a89_prevToggleLang.apply(this, arguments);
+      setTimeout(a89_refresh, 100);
+      setTimeout(a89_refresh, 400);
+      return r;
+    };
+  }
+
+  /* เริ่มต้น */
+  a89_injectStyles();
+  a89_refresh();
+  a89_startLoop();
+})();
