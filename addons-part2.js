@@ -19235,3 +19235,923 @@
     };
   }
 })();
+
+/* =====================================================================
+   88. ระบบ "งานชั้นเรียน" (Classwork & AI Classroom Auto-Fill) (a88_)
+   - เมนู "9. งานชั้นเรียน" ใน #catMenu + หน้าต่าง #a88ClassworkModal
+   - AI Vision อ่านรูปแคปจาก Google Classroom แล้วกรอกฟอร์มอัตโนมัติ
+   - แทรกการ์ดงานใน #todayList ล่วงหน้า 3 วัน (และงานที่เลยกำหนด)
+   - ปุ่มเริ่มทำงาน (จับเวลา 24 ชม.) / ส่งหลักฐาน / หัก 1 แต้มต่อชั่วโมงที่เกิน
+   ตัวแปร/ฟังก์ชัน/คลาส CSS/ID ขึ้นต้นด้วย a88_ — ส่วนที่ 1-87 ไม่ถูกแก้ไข (Append-Only)
+   ===================================================================== */
+(function initAddon88() {
+  'use strict';
+  if (window.a88_initialized) return;
+  window.a88_initialized = true;
+
+  const a88_PTS_REWARD = 10;
+  const a88_EXP_REWARD = 25;
+  const a88_MAX_PROOF_LOGS = 9;
+  const a88_PENALTY_CHECK_MS = 30000;
+
+  let a88_loopActive = false;
+  let a88_loopTimer = null;
+  let a88_lastPenaltyCheck = 0;
+  let a88_busyAi = false;
+  let a88_busySubmit = false;
+  let a88_keyCache = '';
+  let a88_pendingProofId = null;
+  let a88_courseList = [];
+
+  /* ---------------------------------------------------------------
+     ภาษา / helper พื้นฐาน
+     --------------------------------------------------------------- */
+  function a88_lang() {
+    if (window._forceAddonLang === 'en' || window._forceAddonLang === 'th') return window._forceAddonLang;
+    try {
+      const l = String(currentUser && currentUser.settings && currentUser.settings.lang || '').toLowerCase();
+      if (l === 'en' || l === 'th') return l;
+    } catch (e) {}
+    return 'th';
+  }
+  function a88_tx(th, en) { return a88_lang() === 'en' ? en : th; }
+  function a88_esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function a88_user() {
+    try { return (typeof currentUser !== 'undefined' && currentUser) ? currentUser : null; } catch (e) { return null; }
+  }
+  function a88_list() {
+    const u = a88_user();
+    if (!u) return [];
+    if (!Array.isArray(u.classworks)) u.classworks = [];
+    return u.classworks;
+  }
+  function a88_find(id) { return a88_list().find(function (c) { return c && c.id === id; }) || null; }
+  function a88_save() {
+    try { if (typeof window.saveCurrentUser === 'function') window.saveCurrentUser(); } catch (e) {}
+  }
+  function a88_banner(title, body) {
+    try {
+      if (typeof window.showIosInAppBanner === 'function') { window.showIosInAppBanner(title, body); return; }
+    } catch (e) {}
+    try { alert(title + (body ? '\n' + body : '')); } catch (e2) {}
+  }
+  function a88_rerender() {
+    try {
+      if (typeof window.renderAll === 'function') window.renderAll();
+      else a88_injectToday();
+    } catch (e) {}
+    a88_renderList();
+  }
+  function a88_pad(n) { return String(n).padStart(2, '0'); }
+
+  /* ---------------------------------------------------------------
+     วัน/เวลา Deadline
+     --------------------------------------------------------------- */
+  function a88_parseDue(cw) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(cw.dueDate || ''));
+    if (!m) return null;
+    const tm = /^(\d{1,2}):(\d{2})$/.exec(String(cw.dueTime || '23:59')) || [null, '23', '59'];
+    return new Date(+m[1], +m[2] - 1, +m[3], +tm[1], +tm[2], 0, 0);
+  }
+  function a88_daysLeft(cw) {
+    const d = a88_parseDue(cw);
+    if (!d) return 9999;
+    const t = new Date();
+    const a = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const b = new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime();
+    return Math.round((a - b) / 86400000);
+  }
+  function a88_dueInfo(cw) {
+    const d = a88_parseDue(cw);
+    const left = a88_daysLeft(cw);
+    if (d && Date.now() > d.getTime()) {
+      return { text: a88_tx('เลยกำหนดส่งแล้ว', 'Overdue'), level: 'danger' };
+    }
+    if (left <= 0) return { text: a88_tx('ส่งวันนี้!', 'Due today!'), level: 'danger' };
+    if (left === 1) return { text: a88_tx('เหลือเวลาอีก 1 วัน ก่อนส่ง', '1 day left before deadline'), level: 'warn' };
+    return {
+      text: a88_tx('เหลือเวลาอีก ' + left + ' วัน ก่อนส่ง', left + ' days left before deadline'),
+      level: left <= 3 ? 'warn' : 'ok'
+    };
+  }
+  function a88_cdText(endMs) {
+    const remain = endMs - Date.now();
+    const abs = Math.abs(remain);
+    const h = Math.floor(abs / 3600000);
+    const m = Math.floor((abs % 3600000) / 60000);
+    const s = Math.floor((abs % 60000) / 1000);
+    const t = a88_pad(h) + ':' + a88_pad(m) + ':' + a88_pad(s);
+    return remain >= 0 ? t : '+' + t;
+  }
+
+  /* ---------------------------------------------------------------
+     CSS
+     --------------------------------------------------------------- */
+  function a88_injectStyle() {
+    if (document.getElementById('a88_style')) return;
+    const st = document.createElement('style');
+    st.id = 'a88_style';
+    st.textContent = [
+      '.a88_overlay{position:fixed;inset:0;z-index:99990;background:rgba(0,0,0,.72);display:none;align-items:stretch;justify-content:center;}',
+      '.a88_overlay.a88_open{display:flex;}',
+      '.a88_sheet{width:100%;max-width:560px;height:100dvh;max-height:100dvh;background:var(--card,#121216);color:var(--text,#f4f4f6);display:flex;flex-direction:column;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);}',
+      '@media(min-width:600px){.a88_overlay{align-items:center;}.a88_sheet{height:92dvh;max-height:92dvh;border-radius:14px;border:1px solid var(--border,#272730);}}',
+      '.a88_head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-bottom:1px solid var(--border,#272730);}',
+      '.a88_head h3{font-size:16px;margin:0;}',
+      '.a88_close{min-width:44px;min-height:44px;border-radius:10px;border:1px solid var(--border,#272730);background:var(--card-2,#1a1a20);color:var(--text,#f4f4f6);font-size:15px;cursor:pointer;padding:0 14px;}',
+      '.a88_body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:14px;}',
+      '.a88_sec{background:var(--card-2,#1a1a20);border:1px solid var(--border,#272730);border-radius:12px;padding:12px;margin-bottom:14px;}',
+      '.a88_sec h4{font-size:14px;margin:0 0 10px 0;}',
+      '.a88_field{margin-bottom:9px;}',
+      '.a88_field label{display:block;font-size:12px;color:var(--muted,#9ca3af);margin-bottom:4px;}',
+      '.a88_sheet input,.a88_sheet select,.a88_sheet textarea{font-size:16px;width:100%;padding:10px 11px;border-radius:8px;border:1px solid var(--border,#272730);background:var(--bg,#09090b);color:var(--text,#f4f4f6);outline:none;}',
+      '.a88_sheet textarea{min-height:70px;resize:vertical;}',
+      '.a88_row{display:flex;gap:8px;}',
+      '.a88_row>.a88_field{flex:1;min-width:0;}',
+      '.a88_btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:10px 14px;min-height:44px;border-radius:10px;border:1px solid var(--border,#272730);background:var(--card-2,#1a1a20);color:var(--text,#f4f4f6);font-size:14px;cursor:pointer;text-align:center;}',
+      '.a88_btn_primary{background:var(--accent,#e11d48);border-color:var(--accent,#e11d48);color:#fff;}',
+      '.a88_btn_ok{background:rgba(16,185,129,.15);border-color:var(--ok,#10b981);color:#6ee7b7;}',
+      '.a88_btn_danger{background:rgba(239,68,68,.15);border-color:var(--danger,#ef4444);color:#fca5a5;}',
+      '.a88_btn[disabled]{opacity:.55;pointer-events:none;}',
+      '.a88_btn_block{width:100%;}',
+      '.a88_ai_status{font-size:12px;margin-top:8px;min-height:16px;color:var(--muted,#9ca3af);}',
+      '.a88_ai_status.a88_err{color:#fca5a5;}.a88_ai_status.a88_good{color:#6ee7b7;}',
+      '.a88_card{border:1px solid var(--border,#272730);border-radius:12px;padding:11px;margin-bottom:10px;background:var(--card,#121216);}',
+      '.a88_card.a88_danger{border-color:var(--danger,#ef4444);}',
+      '.a88_card.a88_warn{border-color:var(--warn,#f59e0b);}',
+      '.a88_card.a88_done{opacity:.75;}',
+      '.a88_title{font-size:14px;font-weight:700;margin-bottom:2px;word-break:break-word;}',
+      '.a88_sub{font-size:12px;color:var(--muted,#9ca3af);margin-bottom:6px;word-break:break-word;}',
+      '.a88_badge{display:inline-block;font-size:11px;padding:3px 8px;border-radius:999px;border:1px solid var(--border,#272730);margin:0 6px 6px 0;}',
+      '.a88_badge.a88_danger{color:#fca5a5;border-color:var(--danger,#ef4444);background:rgba(239,68,68,.12);}',
+      '.a88_badge.a88_warn{color:#fcd34d;border-color:var(--warn,#f59e0b);background:rgba(245,158,11,.12);}',
+      '.a88_badge.a88_ok{color:#6ee7b7;border-color:var(--ok,#10b981);background:rgba(16,185,129,.12);}',
+      '.a88_cd{font-variant-numeric:tabular-nums;font-weight:700;font-size:18px;letter-spacing:.5px;margin:2px 0 8px 0;}',
+      '.a88_cd.a88_over{color:#fca5a5;}',
+      '.a88_actions{display:flex;gap:8px;flex-wrap:wrap;}',
+      '.a88_actions .a88_btn{flex:1;}',
+      '.a88_actions .a88_btn_icon{flex:0 0 auto;}',
+      '.a88_today_box{margin-bottom:12px;}',
+      '.a88_today_head{font-size:13px;font-weight:700;margin-bottom:8px;}'
+    ].join('\n');
+    document.head.appendChild(st);
+  }
+
+  /* ---------------------------------------------------------------
+     การ์ดงาน (ใช้ทั้งใน Modal และหน้าหลัก)
+     --------------------------------------------------------------- */
+  function a88_cardHtml(cw, inModal) {
+    const st = cw.status || 'pending';
+    const info = a88_dueInfo(cw);
+    const course = ((cw.code ? '[' + cw.code + '] ' : '') + (cw.courseName || '')).trim();
+    const lvl = st === 'completed' ? '' : (info.level === 'ok' ? '' : ' a88_' + info.level);
+    let h = '<div class="a88_card' + lvl + (st === 'completed' ? ' a88_done' : '') + '" data-a88-id="' + a88_esc(cw.id) + '">';
+    h += '<div class="a88_title">📚 ' + a88_esc(cw.title) + '</div>';
+    if (course) h += '<div class="a88_sub">' + a88_esc(course) + '</div>';
+    if (cw.description && inModal) h += '<div class="a88_sub">' + a88_esc(cw.description) + '</div>';
+    h += '<div class="a88_sub">' + a88_tx('กำหนดส่ง: ', 'Due: ') + a88_esc(cw.dueDate || '-') + ' ' + a88_esc(cw.dueTime || '') + '</div>';
+
+    if (st === 'completed') {
+      h += '<span class="a88_badge a88_ok">' + a88_tx('✅ ส่งงานแล้ว', '✅ Submitted') + '</span>';
+    } else {
+      h += '<span class="a88_badge a88_' + info.level + '">⏳ ' + a88_esc(info.text) + '</span>';
+      if (Number(cw.penalizedHours) > 0) {
+        h += '<span class="a88_badge a88_danger">' + a88_tx('⚠️ ถูกหัก ' + cw.penalizedHours + ' แต้มแล้ว', '⚠️ -' + cw.penalizedHours + ' pts so far') + '</span>';
+      }
+    }
+
+    if (st === 'pending') {
+      h += '<div class="a88_actions"><button class="a88_btn a88_btn_primary" onclick="a88_act(\'start\',\'' + a88_esc(cw.id) + '\')">' +
+        a88_tx('▶️ เริ่มทำงาน (จับเวลา 24 ชม.)', '▶️ Start (24h timer)') + '</button></div>';
+    } else if (st === 'in_progress') {
+      const end = Number(cw.deadline24hAt) || 0;
+      const over = end && Date.now() > end;
+      h += '<div class="a88_cd' + (over ? ' a88_over' : '') + '" data-a88-end="' + end + '">' + a88_cdText(end) + '</div>';
+      h += '<div class="a88_actions">' +
+        '<button class="a88_btn a88_btn_ok" onclick="a88_act(\'live\',\'' + a88_esc(cw.id) + '\')">' + a88_tx('📸 ส่งหลักฐานงาน', '📸 Submit proof') + '</button>' +
+        '<button class="a88_btn a88_btn_icon" title="' + a88_tx('เลือกรูปจากเครื่อง', 'Choose from gallery') + '" onclick="a88_act(\'gallery\',\'' + a88_esc(cw.id) + '\')">🖼️</button>' +
+        '</div>';
+    }
+    if (inModal) {
+      h += '<div class="a88_actions" style="margin-top:8px;"><button class="a88_btn a88_btn_danger" style="min-height:36px;padding:6px 10px;font-size:12px;" onclick="a88_act(\'delete\',\'' + a88_esc(cw.id) + '\')">🗑️ ' + a88_tx('ลบงานนี้', 'Delete') + '</button></div>';
+    }
+    h += '</div>';
+    return h;
+  }
+
+  /* ---------------------------------------------------------------
+     แทรกการ์ดใน #todayList (ล่วงหน้า 3 วัน + เลยกำหนด)
+     --------------------------------------------------------------- */
+  function a88_todayEntries() {
+    return a88_list().filter(function (cw) {
+      if (!cw || cw.status === 'completed') return false;
+      return cw.status === 'in_progress' || a88_daysLeft(cw) <= 3;
+    }).sort(function (a, b) {
+      const da = a88_parseDue(a), db = a88_parseDue(b);
+      return (da ? da.getTime() : 0) - (db ? db.getTime() : 0);
+    });
+  }
+  function a88_injectToday() {
+    const listEl = document.getElementById('todayList');
+    if (!listEl || !a88_user()) return;
+    const entries = a88_todayEntries();
+    let box = document.getElementById('a88TodayBox');
+    if (!entries.length) { if (box) box.remove(); return; }
+
+    const sig = entries.map(function (cw) {
+      return cw.id + '|' + cw.status + '|' + a88_dueInfo(cw).text + '|' + (cw.penalizedHours || 0) + '|' + a88_lang();
+    }).join(';');
+    if (box && box.parentNode === listEl && box.getAttribute('data-sig') === sig) return;
+
+    if (box) box.remove();
+    box = document.createElement('div');
+    box.id = 'a88TodayBox';
+    box.className = 'a88_today_box';
+    box.setAttribute('data-sig', sig);
+    box.innerHTML = '<div class="a88_today_head">' + a88_tx('📚 งานชั้นเรียนที่ใกล้ส่ง (ล่วงหน้า 3 วัน)', '📚 Classwork due soon (3-day window)') + '</div>' +
+      entries.map(function (cw) { return a88_cardHtml(cw, false); }).join('');
+
+    /* ลบข้อความ "ยังไม่มีรายการ" ถ้าไม่มีรายการอื่นใน todayList */
+    if (listEl.children.length === 1 && !listEl.querySelector('.item-row')) {
+      listEl.innerHTML = '';
+    }
+    listEl.insertBefore(box, listEl.firstChild);
+  }
+
+  /* ---------------------------------------------------------------
+     เมนู "9. งานชั้นเรียน"
+     --------------------------------------------------------------- */
+  function a88_ensureMenu() {
+    const catMenu = document.getElementById('catMenu');
+    if (!catMenu) return;
+    let btn = document.getElementById('a88CatItem');
+    const label = a88_tx('9. งานชั้นเรียน', '9. Classwork');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'a88CatItem';
+      btn.className = 'dropdown-item';
+      btn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg><span id="a88CatLabel"></span>';
+      btn.onclick = function () {
+        catMenu.classList.add('hidden');
+        a88_open();
+      };
+      catMenu.appendChild(btn);
+    }
+    const lb = document.getElementById('a88CatLabel');
+    if (lb && lb.textContent !== label) lb.textContent = label;
+  }
+
+  /* ---------------------------------------------------------------
+     Modal
+     --------------------------------------------------------------- */
+  function a88_modalHtml() {
+    return '' +
+      '<div class="a88_sheet" role="dialog" aria-modal="true">' +
+        '<div class="a88_head"><h3>' + a88_tx('📚 งานชั้นเรียน', '📚 Classwork') + '</h3>' +
+        '<button class="a88_close" onclick="a88_close()">✕ ' + a88_tx('ปิด', 'Close') + '</button></div>' +
+        '<div class="a88_body">' +
+          '<div class="a88_sec">' +
+            '<h4>' + a88_tx('➕ เพิ่มงานชั้นเรียน', '➕ Add classwork') + '</h4>' +
+            '<label class="a88_btn a88_btn_primary a88_btn_block" for="a88_file" id="a88_aiBtn">' + a88_tx('🤖 อัปโหลดรูปแคปจาก Google Classroom (AI กรอกให้)', '🤖 Upload Google Classroom screenshot (AI auto-fill)') + '</label>' +
+            '<input type="file" id="a88_file" accept="image/*" style="display:none" onchange="a88_onAiFile(this)">' +
+            '<div class="a88_ai_status" id="a88_aiStatus"></div>' +
+            '<div style="height:8px"></div>' +
+            '<div class="a88_field"><label>' + a88_tx('วิชา', 'Course') + '</label><select id="a88_course" onchange="a88_onCourse()"></select></div>' +
+            '<div class="a88_row">' +
+              '<div class="a88_field"><label>' + a88_tx('รหัสวิชา', 'Course code') + '</label><input id="a88_code" type="text" autocomplete="off"></div>' +
+              '<div class="a88_field"><label>' + a88_tx('ชื่อวิชา', 'Course name') + '</label><input id="a88_cname" type="text" autocomplete="off"></div>' +
+            '</div>' +
+            '<div class="a88_field"><label>' + a88_tx('ชื่อหัวข้องาน', 'Title') + '</label><input id="a88_title" type="text" autocomplete="off"></div>' +
+            '<div class="a88_field"><label>' + a88_tx('รายละเอียดงาน', 'Description') + '</label><textarea id="a88_desc"></textarea></div>' +
+            '<div class="a88_row">' +
+              '<div class="a88_field"><label>' + a88_tx('วันครบกำหนดส่ง', 'Due date') + '</label><input id="a88_due" type="date"></div>' +
+              '<div class="a88_field"><label>' + a88_tx('เวลา', 'Time') + '</label><input id="a88_time" type="time" value="23:59"></div>' +
+            '</div>' +
+            '<button class="a88_btn a88_btn_ok a88_btn_block" onclick="a88_saveNew()">' + a88_tx('💾 บันทึกงาน', '💾 Save classwork') + '</button>' +
+          '</div>' +
+          '<div class="a88_sec">' +
+            '<h4>' + a88_tx('📋 รายการงานชั้นเรียนทั้งหมด', '📋 All classwork') + '</h4>' +
+            '<div id="a88_listBox"></div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function a88_ensureModal() {
+    let m = document.getElementById('a88ClassworkModal');
+    if (m) return m;
+    a88_injectStyle();
+    m = document.createElement('div');
+    m.id = 'a88ClassworkModal';
+    m.className = 'a88_overlay';
+    m.innerHTML = a88_modalHtml();
+    m.addEventListener('click', function (e) { if (e.target === m) a88_close(); });
+    document.body.appendChild(m);
+    return m;
+  }
+
+  function a88_buildCourseOptions() {
+    const sel = document.getElementById('a88_course');
+    if (!sel) return;
+    const u = a88_user();
+    const seen = {};
+    a88_courseList = [];
+    ((u && u.items) || []).forEach(function (it) {
+      if (!it || it.type !== 'class') return;
+      const key = (it.code || '') + '|' + (it.name || '');
+      if (seen[key]) return;
+      seen[key] = true;
+      a88_courseList.push({ code: it.code || '', name: it.name || '' });
+    });
+    let h = '<option value="">' + a88_tx('— เลือกวิชาจากตาราง —', '— Choose from timetable —') + '</option>';
+    a88_courseList.forEach(function (c, i) {
+      h += '<option value="' + i + '">' + a88_esc((c.code ? '[' + c.code + '] ' : '') + c.name) + '</option>';
+    });
+    h += '<option value="__custom__">' + a88_tx('✏️ กรอกเอง (ไม่อยู่ในตาราง)', '✏️ Enter manually') + '</option>';
+    sel.innerHTML = h;
+  }
+
+  window.a88_onCourse = function () {
+    const sel = document.getElementById('a88_course');
+    if (!sel) return;
+    const code = document.getElementById('a88_code');
+    const name = document.getElementById('a88_cname');
+    if (sel.value === '__custom__') { code.value = ''; name.value = ''; code.focus(); return; }
+    const c = a88_courseList[Number(sel.value)];
+    if (sel.value !== '' && c) { code.value = c.code; name.value = c.name; }
+  };
+
+  function a88_renderList() {
+    const box = document.getElementById('a88_listBox');
+    if (!box) return;
+    const rank = { in_progress: 0, pending: 1, completed: 2 };
+    const items = a88_list().slice().sort(function (a, b) {
+      const ra = rank[a.status] != null ? rank[a.status] : 1, rb = rank[b.status] != null ? rank[b.status] : 1;
+      if (ra !== rb) return ra - rb;
+      const da = a88_parseDue(a), db = a88_parseDue(b);
+      return (da ? da.getTime() : 0) - (db ? db.getTime() : 0);
+    });
+    box.innerHTML = items.length
+      ? items.map(function (cw) { return a88_cardHtml(cw, true); }).join('')
+      : '<div class="a88_sub">' + a88_tx('ยังไม่มีงานชั้นเรียน', 'No classwork yet') + '</div>';
+  }
+
+  function a88_open() {
+    if (!a88_user()) return;
+    const m = a88_ensureModal();
+    a88_buildCourseOptions();
+    a88_renderList();
+    m.classList.add('a88_open');
+  }
+  function a88_isOpen() {
+    const m = document.getElementById('a88ClassworkModal');
+    return !!(m && m.classList.contains('a88_open'));
+  }
+  window.a88_close = function () {
+    const m = document.getElementById('a88ClassworkModal');
+    if (m) m.classList.remove('a88_open');
+  };
+  window.a88_open = a88_open;
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && a88_isOpen()) window.a88_close(); });
+
+  function a88_refreshLang() {
+    a88_ensureMenu();
+    const m = document.getElementById('a88ClassworkModal');
+    if (m) {
+      const ids = ['a88_course', 'a88_code', 'a88_cname', 'a88_title', 'a88_desc', 'a88_due', 'a88_time'];
+      const snap = {};
+      ids.forEach(function (id) { const el = document.getElementById(id); if (el) snap[id] = el.value; });
+      m.innerHTML = a88_modalHtml();
+      a88_buildCourseOptions();
+      ids.forEach(function (id) { const el = document.getElementById(id); if (el && snap[id] != null) el.value = snap[id]; });
+      a88_renderList();
+    }
+    a88_injectToday();
+  }
+
+  /* ---------------------------------------------------------------
+     บันทึกงานใหม่ / ลบ
+     --------------------------------------------------------------- */
+  window.a88_saveNew = function () {
+    const u = a88_user();
+    if (!u) return;
+    const val = function (id) { const el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
+    const cw = {
+      id: 'cw_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+      code: val('a88_code'),
+      courseName: val('a88_cname'),
+      title: val('a88_title'),
+      description: val('a88_desc'),
+      dueDate: val('a88_due'),
+      dueTime: val('a88_time') || '23:59',
+      status: 'pending',
+      createdAt: Date.now(),
+      startedAt: 0,
+      deadline24hAt: 0,
+      penalizedHours: 0
+    };
+    if (!cw.title) { alert(a88_tx('กรุณากรอกชื่อหัวข้องาน', 'Please enter the title')); return; }
+    if (!cw.code && !cw.courseName) { alert(a88_tx('กรุณาเลือกหรือกรอกวิชา', 'Please choose or enter a course')); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cw.dueDate)) { alert(a88_tx('กรุณาเลือกวันครบกำหนดส่ง', 'Please choose a due date')); return; }
+    const dup = a88_list().some(function (x) {
+      return x.status !== 'completed' && x.title === cw.title && x.code === cw.code && x.courseName === cw.courseName && x.dueDate === cw.dueDate;
+    });
+    if (dup) { alert(a88_tx('มีงานนี้อยู่ในรายการแล้ว', 'This classwork already exists')); return; }
+
+    a88_list().push(cw);
+    a88_save();
+    ['a88_code', 'a88_cname', 'a88_title', 'a88_desc', 'a88_due'].forEach(function (id) { const el = document.getElementById(id); if (el) el.value = ''; });
+    const t = document.getElementById('a88_time'); if (t) t.value = '23:59';
+    const s = document.getElementById('a88_course'); if (s) s.value = '';
+    a88_setStatus('', '');
+    a88_rerender();
+    a88_banner(a88_tx('บันทึกงานชั้นเรียนแล้ว', 'Classwork saved'), cw.title);
+  };
+
+  function a88_delete(id) {
+    const cw = a88_find(id);
+    if (!cw) return;
+    if (!confirm(a88_tx('ลบงาน "' + cw.title + '" ?', 'Delete "' + cw.title + '"?'))) return;
+    const u = a88_user();
+    u.classworks = a88_list().filter(function (c) { return c.id !== id; });
+    a88_save();
+    a88_rerender();
+  }
+
+  /* ---------------------------------------------------------------
+     เริ่มทำงาน (24-Hour Mission Timer)
+     --------------------------------------------------------------- */
+  function a88_start(id) {
+    const cw = a88_find(id);
+    if (!cw || cw.status !== 'pending') return;
+    cw.startedAt = Date.now();
+    cw.deadline24hAt = cw.startedAt + 86400000;
+    cw.status = 'in_progress';
+    cw.penalizedHours = 0;
+    a88_save();
+    a88_rerender();
+    a88_startLoop();
+    a88_banner(a88_tx('▶️ เริ่มจับเวลา 24 ชม.', '▶️ 24h timer started'), cw.title);
+  }
+
+  /* ---------------------------------------------------------------
+     บทลงโทษเมื่อเกิน 24 ชม. (-1 แต้ม / ชั่วโมงเต็มที่เกิน)
+     --------------------------------------------------------------- */
+  function a88_checkPenalties(doRender) {
+    const u = a88_user();
+    if (!u || !Array.isArray(u.classworks)) return 0;
+    const now = Date.now();
+    let total = 0;
+    const names = [];
+    u.classworks.forEach(function (cw) {
+      if (!cw || cw.status !== 'in_progress') return;
+      const end = Number(cw.deadline24hAt) || 0;
+      if (!end || now <= end) return;
+      const overdueHours = Math.floor((now - end) / 3600000);
+      const done = Math.max(0, Math.floor(Number(cw.penalizedHours) || 0));
+      if (overdueHours > done) {
+        const diffHours = overdueHours - done;
+        u.points = (Number(u.points) || 0) - diffHours;
+        cw.penalizedHours = overdueHours;
+        total += diffHours;
+        names.push(cw.title);
+      }
+    });
+    if (total > 0) {
+      a88_save();
+      a88_banner(
+        a88_tx('⏰ เกิน 24 ชม. ถูกหัก ' + total + ' แต้ม', '⏰ Over 24h: -' + total + ' pts'),
+        names.join(', ')
+      );
+      if (doRender) a88_rerender();
+    }
+    return total;
+  }
+
+  /* ---------------------------------------------------------------
+     ส่งหลักฐาน
+     --------------------------------------------------------------- */
+  function a88_loadImage(src) {
+    return new Promise(function (resolve, reject) {
+      const im = new Image();
+      im.onload = function () { resolve(im); };
+      im.onerror = function () { reject(new Error('image load failed')); };
+      im.src = src;
+    });
+  }
+  function a88_drawJpeg(img, maxW, quality, stampText) {
+    const w0 = img.naturalWidth || img.width, h0 = img.naturalHeight || img.height;
+    const scale = Math.min(1, maxW / w0);
+    const w = Math.max(1, Math.round(w0 * scale)), h = Math.max(1, Math.round(h0 * scale));
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+    if (stampText) {
+      const fs = Math.max(12, Math.round(w / 32));
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(0, h - fs * 2.6, w, fs * 2.6);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold ' + fs + 'px system-ui, sans-serif';
+      ctx.textBaseline = 'top';
+      ctx.fillText(stampText, fs * 0.6, h - fs * 2.3, w - fs * 1.2);
+      ctx.font = fs * 0.85 + 'px system-ui, sans-serif';
+      ctx.fillText(new Date().toLocaleString(a88_lang() === 'en' ? 'en-GB' : 'th-TH'), fs * 0.6, h - fs * 1.2, w - fs * 1.2);
+    }
+    const out = c.toDataURL('image/jpeg', quality);
+    c.width = 0; c.height = 0;
+    return out;
+  }
+  async function a88_fileToJpeg(file, maxW, quality, stampText) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await a88_loadImage(url);
+      return a88_drawJpeg(img, maxW, quality, stampText);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  async function a88_recompress(dataUrl) {
+    try {
+      if (!dataUrl || dataUrl.length < 350000) return dataUrl;
+      const img = await a88_loadImage(dataUrl);
+      return a88_drawJpeg(img, 1024, 0.8, '');
+    } catch (e) { return dataUrl; }
+  }
+
+  function a88_finish(cw, photo) {
+    const u = a88_user();
+    if (!u) return;
+    cw.status = 'completed';
+    cw.completedAt = Date.now();
+    u.points = (Number(u.points) || 0) + a88_PTS_REWARD;
+
+    const title = (cw.code ? '[' + cw.code + '] ' : '') + cw.title;
+    const note = 'ส่งงานชั้นเรียน: ' + (cw.courseName || cw.code || '');
+    try {
+      if (typeof pushProofRecord === 'function') {
+        pushProofRecord('งานชั้นเรียน', title, note, photo, '', a88_PTS_REWARD);
+      } else {
+        if (!Array.isArray(u.proofLogs)) u.proofLogs = [];
+        u.proofLogs.unshift({
+          id: 'pf_' + Date.now(), type: 'งานชั้นเรียน', title: title, note: note, photo: photo || '',
+          gpsStatus: '', pts: a88_PTS_REWARD, reports: [], penalized: false,
+          timeStr: new Date().toLocaleString('th-TH', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+        });
+      }
+      if (Array.isArray(u.proofLogs) && u.proofLogs.length > a88_MAX_PROOF_LOGS) u.proofLogs = u.proofLogs.slice(0, a88_MAX_PROOF_LOGS);
+    } catch (e) {}
+
+    try { if (typeof window.lfExp30GrantExp === 'function') window.lfExp30GrantExp(a88_EXP_REWARD, 'classwork'); } catch (e) {}
+    try { if (typeof fireConfetti === 'function') fireConfetti(); } catch (e) {}
+    a88_save();
+    a88_rerender();
+    a88_banner(
+      a88_tx('✅ ส่งงานสำเร็จ! +' + a88_PTS_REWARD + ' แต้ม +' + a88_EXP_REWARD + ' EXP', '✅ Submitted! +' + a88_PTS_REWARD + ' pts +' + a88_EXP_REWARD + ' EXP'),
+      cw.title
+    );
+  }
+
+  /* ถ่ายรูปสด: ต้องเรียกกล้องทันทีใน gesture ของผู้ใช้ (ห้ามมี await ก่อนหน้า) */
+  async function a88_submitLive(id) {
+    const cw = a88_find(id);
+    if (!cw || cw.status !== 'in_progress' || a88_busySubmit) return;
+    if (typeof window.captureLivePhotoWithStamp !== 'function') { a88_pickGallery(id); return; }
+    a88_busySubmit = true;
+    try {
+      let photo = await window.captureLivePhotoWithStamp(a88_tx('งานชั้นเรียน: ', 'Classwork: ') + cw.title);
+      if (!photo) return;
+      photo = await a88_recompress(photo);
+      const again = a88_find(id);
+      if (again && again.status === 'in_progress') a88_finish(again, photo);
+    } catch (e) {
+      alert(a88_tx('ส่งหลักฐานไม่สำเร็จ: ', 'Could not submit proof: ') + (e && e.message ? e.message : e));
+    } finally {
+      a88_busySubmit = false;
+    }
+  }
+
+  function a88_pickGallery(id) {
+    const cw = a88_find(id);
+    if (!cw || cw.status !== 'in_progress') return;
+    let el = document.getElementById('a88_proofFile');
+    if (!el) {
+      el = document.createElement('input');
+      el.type = 'file';
+      el.accept = 'image/*';
+      el.id = 'a88_proofFile';
+      el.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;font-size:16px;';
+      el.addEventListener('change', a88_onProofFile);
+      document.body.appendChild(el);
+    }
+    a88_pendingProofId = id;
+    el.value = '';
+    el.click();
+  }
+
+  async function a88_onProofFile(ev) {
+    const el = ev.target;
+    const file = el.files && el.files[0];
+    el.value = '';
+    const id = a88_pendingProofId;
+    a88_pendingProofId = null;
+    if (!file || !id || a88_busySubmit) return;
+    const cw = a88_find(id);
+    if (!cw || cw.status !== 'in_progress') return;
+    a88_busySubmit = true;
+    try {
+      const photo = await a88_fileToJpeg(file, 1024, 0.8, a88_tx('งานชั้นเรียน: ', 'Classwork: ') + cw.title);
+      const again = a88_find(id);
+      if (again && again.status === 'in_progress') a88_finish(again, photo);
+    } catch (e) {
+      alert(a88_tx('อ่านรูปไม่สำเร็จ กรุณาลองใหม่', 'Could not read the image, please try again'));
+    } finally {
+      a88_busySubmit = false;
+    }
+  }
+
+  window.a88_act = function (action, id) {
+    try {
+      if (action === 'start') return a88_start(id);
+      if (action === 'live') return a88_submitLive(id);
+      if (action === 'gallery') return a88_pickGallery(id);
+      if (action === 'delete') return a88_delete(id);
+    } catch (e) {}
+  };
+
+  /* ---------------------------------------------------------------
+     AI Vision: อ่านรูปแคปจาก Google Classroom
+     --------------------------------------------------------------- */
+  function a88_dbUrl() {
+    try { if (typeof FIREBASE_DB_URL === 'string' && FIREBASE_DB_URL.trim()) return FIREBASE_DB_URL.trim().replace(/\/+$/, ''); } catch (e) {}
+    if (typeof window.FIREBASE_DB_URL === 'string' && window.FIREBASE_DB_URL.trim()) return window.FIREBASE_DB_URL.trim().replace(/\/+$/, '');
+    return '';
+  }
+  async function a88_getKey() {
+    const u = a88_user();
+    const local = (u && u.settings && u.settings.apiKey) ? String(u.settings.apiKey).trim() : '';
+    if (local) return local;
+    if (a88_keyCache) return a88_keyCache;
+    const base = a88_dbUrl();
+    if (!base) return '';
+    const nodes = ['geminiApiKey', 'openrouterApiKey'];
+    for (let i = 0; i < nodes.length; i++) {
+      try {
+        const r = await fetch(base + '/systemConfig/' + nodes[i] + '.json').catch(function () { return null; });
+        if (r && r.ok) {
+          const v = await r.json();
+          const k = typeof v === 'string' ? v.trim() : (v && typeof v.key === 'string' ? v.key.trim() : '');
+          if (k) { a88_keyCache = k; return k; }
+        }
+      } catch (e) {}
+    }
+    return '';
+  }
+
+  function a88_setStatus(text, kind) {
+    const el = document.getElementById('a88_aiStatus');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'a88_ai_status' + (kind === 'err' ? ' a88_err' : kind === 'ok' ? ' a88_good' : '');
+  }
+
+  function a88_buildPrompt() {
+    const t = new Date();
+    const today = t.getFullYear() + '-' + a88_pad(t.getMonth() + 1) + '-' + a88_pad(t.getDate());
+    return [
+      'You read a screenshot of a Google Classroom assignment (Thai or English UI).',
+      'Extract the assignment details and reply ONLY with strict JSON (no markdown, no explanation) in exactly this shape:',
+      '{"code":"","courseName":"","title":"","description":"","dueDate":"YYYY-MM-DD","dueTime":"HH:MM"}',
+      'Rules:',
+      '- Today is ' + today + '. dueDate must be a Gregorian date YYYY-MM-DD. If the year is missing, use the nearest upcoming date. If it is a Buddhist Era year (e.g. 2569), convert to Gregorian (subtract 543).',
+      '- dueTime is 24-hour HH:MM (e.g. "11:59 PM" -> "23:59"). If no time is shown, use "23:59".',
+      '- code is the course code (e.g. "ENG101") if visible, otherwise "".',
+      '- courseName is the class/course name shown in the screenshot, otherwise "".',
+      '- title is the assignment title. description is the assignment instructions, shortened to at most 300 characters.',
+      '- Use "" for anything you cannot read. Never invent values.'
+    ].join('\n');
+  }
+
+  async function a88_askVision(dataUrl, key) {
+    const m = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+    if (!m) throw new Error('bad image');
+    const mime = m[1], b64 = m[2];
+    const prompt = a88_buildPrompt();
+
+    if (key.indexOf('sk-or-') === 0) {
+      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key },
+        body: JSON.stringify({
+          model: 'google/gemini-2.0-flash-001',
+          messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: dataUrl } }] }]
+        })
+      });
+      if (!res.ok) throw new Error('OpenRouter HTTP ' + res.status);
+      const data = await res.json();
+      const txt = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+      if (!txt) throw new Error('empty response');
+      return String(txt);
+    }
+    if (key.indexOf('gsk_') === 0) throw new Error('NO_VISION');
+
+    const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+    let lastErr = null;
+    for (let i = 0; i < models.length; i++) {
+      try {
+        const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + models[i] + ':generateContent?key=' + encodeURIComponent(key), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }, { inlineData: { mimeType: mime, data: b64 } }] }],
+            generationConfig: { temperature: 0.1 }
+          })
+        });
+        if (!res.ok) { lastErr = new Error('Gemini HTTP ' + res.status); continue; }
+        const data = await res.json();
+        const parts = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
+        const txt = Array.isArray(parts) ? parts.map(function (p) { return p && p.text ? p.text : ''; }).join('') : '';
+        if (txt) return txt;
+        lastErr = new Error('empty response');
+      } catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error('AI failed');
+  }
+
+  function a88_applyExtract(raw) {
+    const mm = String(raw).match(/\{[\s\S]*\}/);
+    if (!mm) return 0;
+    let o;
+    try { o = JSON.parse(mm[0]); } catch (e) { return 0; }
+    if (!o || typeof o !== 'object') return 0;
+    let filled = 0;
+    const set = function (id, v) {
+      const el = document.getElementById(id);
+      v = v == null ? '' : String(v).trim();
+      if (el && v) { el.value = v; filled++; }
+    };
+    set('a88_code', o.code);
+    set('a88_cname', o.courseName);
+    set('a88_title', o.title);
+    set('a88_desc', o.description);
+
+    let d = String(o.dueDate || '').trim();
+    const dm = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(d);
+    if (dm) {
+      let y = +dm[1];
+      if (y > 2400) y -= 543;
+      set('a88_due', y + '-' + a88_pad(+dm[2]) + '-' + a88_pad(+dm[3]));
+    }
+    const tm = /^(\d{1,2}):(\d{2})/.exec(String(o.dueTime || '').trim());
+    if (tm && +tm[1] < 24 && +tm[2] < 60) set('a88_time', a88_pad(+tm[1]) + ':' + tm[2]);
+
+    /* จับคู่วิชากับ Dropdown อัตโนมัติ */
+    const sel = document.getElementById('a88_course');
+    if (sel) {
+      const code = String(o.code || '').trim().toLowerCase();
+      const cname = String(o.courseName || '').trim().toLowerCase();
+      let hit = -1;
+      a88_courseList.forEach(function (c, i) {
+        if (hit >= 0) return;
+        if ((code && c.code.toLowerCase() === code) || (cname && c.name.toLowerCase() === cname)) hit = i;
+      });
+      sel.value = hit >= 0 ? String(hit) : ((code || cname) ? '__custom__' : '');
+    }
+    return filled;
+  }
+
+  window.a88_onAiFile = async function (input) {
+    const file = input && input.files && input.files[0];
+    if (input) input.value = '';
+    if (!file || a88_busyAi) return;
+    a88_busyAi = true;
+    const btn = document.getElementById('a88_aiBtn');
+    if (btn) btn.setAttribute('disabled', 'disabled');
+    try {
+      a88_setStatus(a88_tx('⏳ กำลังย่อรูป...', '⏳ Compressing image...'), '');
+      const dataUrl = await a88_fileToJpeg(file, 1024, 0.8, '');
+      a88_setStatus(a88_tx('🤖 AI กำลังอ่านรูปจาก Classroom...', '🤖 AI is reading the Classroom screenshot...'), '');
+      const key = await a88_getKey();
+      if (!key) throw new Error('NO_KEY');
+      const raw = await a88_askVision(dataUrl, key);
+      const n = a88_applyExtract(raw);
+      if (!n) throw new Error('PARSE');
+      a88_setStatus(a88_tx('✅ AI กรอกข้อมูลให้แล้ว ' + n + ' ช่อง กรุณาตรวจสอบก่อนบันทึก', '✅ AI filled ' + n + ' fields. Please review before saving.'), 'ok');
+    } catch (e) {
+      const msg = String(e && e.message || e);
+      let th, en;
+      if (msg === 'NO_KEY') { th = '❌ ไม่พบ API Key (ตั้งค่าใน Settings หรือรอคีย์กลาง)'; en = '❌ No API key found (set one in Settings)'; }
+      else if (msg === 'NO_VISION') { th = '❌ คีย์ Groq อ่านรูปไม่ได้ กรุณาใช้ Gemini หรือ OpenRouter'; en = '❌ Groq keys cannot read images; use Gemini or OpenRouter'; }
+      else if (msg === 'PARSE') { th = '❌ AI อ่านข้อมูลจากรูปไม่สำเร็จ ลองรูปที่ชัดขึ้นหรือกรอกเอง'; en = '❌ AI could not read the image; try a clearer one or fill manually'; }
+      else { th = '❌ อ่านรูปไม่สำเร็จ (' + msg + ') กรอกเองได้เลย'; en = '❌ Could not read the image (' + msg + '); fill in manually'; }
+      a88_setStatus(a88_tx(th, en), 'err');
+    } finally {
+      a88_busyAi = false;
+      if (btn) btn.removeAttribute('disabled');
+    }
+  };
+
+  /* ---------------------------------------------------------------
+     ลูปเบื้องหลัง: setTimeout แบบ recursive + Guard Flag + visibilitychange
+     --------------------------------------------------------------- */
+  function a88_loop() {
+    a88_loopTimer = null;
+    if (document.hidden) { a88_loopActive = false; return; }
+    let hasCd = false;
+    try {
+      const els = document.querySelectorAll('[data-a88-end]');
+      hasCd = els.length > 0;
+      els.forEach(function (el) {
+        const end = Number(el.getAttribute('data-a88-end')) || 0;
+        if (!end) return;
+        el.textContent = a88_cdText(end);
+        el.classList.toggle('a88_over', Date.now() > end);
+      });
+      const now = Date.now();
+      if (now - a88_lastPenaltyCheck >= a88_PENALTY_CHECK_MS) {
+        a88_lastPenaltyCheck = now;
+        a88_checkPenalties(true);
+        a88_ensureMenu();
+        a88_injectToday();
+      }
+    } catch (e) {}
+    a88_loopTimer = setTimeout(a88_loop, hasCd ? 1000 : 5000);
+  }
+  function a88_startLoop() {
+    if (a88_loopTimer) clearTimeout(a88_loopTimer);
+    a88_loopActive = true;
+    a88_loopTimer = setTimeout(a88_loop, 1000);
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) return;
+    try {
+      a88_lastPenaltyCheck = Date.now();
+      a88_checkPenalties(true);
+      a88_injectToday();
+    } catch (e) {}
+    a88_startLoop();
+  });
+
+  /* ---------------------------------------------------------------
+     Non-destructive Function Wrapping
+     --------------------------------------------------------------- */
+  function a88_afterBoot() {
+    if (!a88_user()) return;
+    a88_list();
+    a88_injectStyle();
+    a88_ensureMenu();
+    a88_lastPenaltyCheck = Date.now();
+    a88_checkPenalties(true);
+    a88_injectToday();
+    a88_startLoop();
+  }
+
+  const a88_prevBoot = window.bootApp;
+  if (typeof a88_prevBoot === 'function') {
+    window.bootApp = function () {
+      const r = a88_prevBoot.apply(this, arguments);
+      try { a88_afterBoot(); } catch (e) {}
+      return r;
+    };
+  }
+
+  const a88_prevRenderDash = window.renderDashboard;
+  if (typeof a88_prevRenderDash === 'function') {
+    window.renderDashboard = function () {
+      const r = a88_prevRenderDash.apply(this, arguments);
+      try { a88_injectToday(); } catch (e) {}
+      return r;
+    };
+  }
+
+  const a88_prevRenderAll = window.renderAll;
+  if (typeof a88_prevRenderAll === 'function') {
+    window.renderAll = function () {
+      const r = a88_prevRenderAll.apply(this, arguments);
+      try { a88_injectToday(); } catch (e) {}
+      return r;
+    };
+  }
+
+  const a88_prevToggleLang = window.toggleAddonForceLang;
+  if (typeof a88_prevToggleLang === 'function') {
+    window.toggleAddonForceLang = function () {
+      const r = a88_prevToggleLang.apply(this, arguments);
+      setTimeout(a88_refreshLang, 80);
+      return r;
+    };
+  }
+  document.addEventListener('change', function (e) {
+    if (e && e.target && e.target.id === 'set_lang') setTimeout(a88_refreshLang, 120);
+  });
+
+  /* เริ่มต้น: เมนู + (ถ้าล็อกอินอยู่แล้ว) ตรวจบทลงโทษทันที */
+  a88_injectStyle();
+  a88_ensureMenu();
+  setTimeout(function () { try { a88_afterBoot(); } catch (e) {} }, 600);
+})();
